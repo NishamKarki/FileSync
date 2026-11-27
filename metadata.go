@@ -9,13 +9,13 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Sets up the metadata database. Creates the file if it doesn't already exist.
+// InitDatabase opens the metadata database and creates required tables when absent.
 func InitDatabase(syncFolderPath string) (*sql.DB, error) {
 
-	// Store the database file next to the synced file folder
+	// Store the database file next to the Synced Files folder.
 	dbPath := filepath.Join(filepath.Dir(syncFolderPath), "filesync.db")
 
-	// Open a connection to the database (creates the file if missing)
+	// Open the database, creating its file when it does not exist.
 	database, databaseOpenError := sql.Open("sqlite", dbPath)
 	if databaseOpenError != nil {
 		return nil, databaseOpenError
@@ -35,13 +35,13 @@ func InitDatabase(syncFolderPath string) (*sql.DB, error) {
 		return nil, journalModeSettingError
 	}
 
-	// Check that the connection actually works
+	// Verify the configured connection before creating metadata tables.
 	pingError := database.Ping()
 	if pingError != nil {
 		return nil, pingError
 	}
 
-	// Create the tables id that do not exists yet
+	// Create every required table without replacing existing records.
 	tableError := createTables(database)
 	if tableError != nil {
 		return nil, tableError
@@ -57,7 +57,7 @@ func InitDatabase(syncFolderPath string) (*sql.DB, error) {
 	return database, nil
 }
 
-// Creates the three tables fileSync needs : files, file_versions, and chunks
+// createTables creates the metadata tables used for files, versions, chunks, and conflicts.
 func createTables(database *sql.DB) error {
 
 	// files: one row per synced file, tracking its current version
@@ -73,7 +73,7 @@ func createTables(database *sql.DB) error {
 		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);`
 
-	// file_versions: every version of every file, inclusing which version
+	// file_versions: every version of every file, including which version
 	// it came from (based_on_version is what powers conflict detection)
 	versionsTable := `
 	CREATE TABLE IF NOT EXISTS file_versions (

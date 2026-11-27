@@ -11,12 +11,13 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+// main creates the Wails desktop application and starts its event loop.
 func main() {
 
-	// Create an instance of the app structure
+	// Create the application state before Wails starts lifecycle callbacks.
 	app := NewApp()
 
-	// Create application with options
+	// Configure the desktop window, embedded assets, and Go bindings.
 	applicationRunError := wails.Run(&options.App{
 		Title:  "FileSync",
 		Width:  920,

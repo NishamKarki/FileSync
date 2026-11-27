@@ -9,10 +9,13 @@ import (
 	"time"
 )
 
+// processCPUTime returns the CPU time used by this process on non-Windows systems.
 func processCPUTime() time.Duration {
+	// Read the current process resource usage from the operating system.
 	var resourceUsage syscall.Rusage
 	if resourceUsageError := syscall.Getrusage(syscall.RUSAGE_SELF, &resourceUsage); resourceUsageError != nil {
 		return 0
 	}
+	// Combine user-mode and system-mode CPU time.
 	return time.Duration(resourceUsage.Utime.Nano() + resourceUsage.Stime.Nano())
 }

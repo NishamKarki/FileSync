@@ -13,7 +13,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// Implement file Watcher, automatically Checks for any changes within Synced Files folder
+// FileWatcher watches Synced Files and schedules work after local file changes.
 func (app *App) FileWatcher(syncFolderPath string) error {
 
 	// Initialize a file Watcher system
@@ -45,7 +45,7 @@ func (app *App) FileWatcher(syncFolderPath string) error {
 
 }
 
-// This funciton processes file system events detected by the watcher
+// HandleFileEvent filters filesystem events, updates local caches, and notifies the UI.
 func (app *App) HandleFileEvent(fileWatcherEvent fsnotify.Event) {
 	// Get file name for most recently modified file
 	fileName := filepath.Base(fileWatcherEvent.Name)
@@ -203,7 +203,7 @@ func (app *App) HandleFileEvent(fileWatcherEvent fsnotify.Event) {
 
 }
 
-// This funciton waits briefly after the last change to a file before actually processing it
+// ScheduleFileProcessing waits briefly after the last change before processing a file.
 // Some application produce serveral create and/or write event during one save
 // so this function timer prevent FileSync from creating multiple version of a single write/modification event
 func (app *App) ScheduleFileProcessing(filePath string) {
@@ -306,9 +306,11 @@ func (app *App) ScheduleFileProcessing(filePath string) {
 // cleanupLocalFileRecord deletes file metadata, version history, remote hash marker,
 // and refreshes the coordinator chunk inventory after a rename or delete.
 func (app *App) cleanupLocalFileRecord(relativePath, fullPath string) {
+	// Remove the remote-application marker for this local path.
 	if app.remoteFileHashes != nil {
 		delete(app.remoteFileHashes, filepath.Clean(fullPath))
 	}
+	// Delete dependent metadata before removing the parent file row.
 	if app.db != nil {
 		_, _ = app.db.Exec("DELETE FROM chunks WHERE file_version_id IN (SELECT id FROM file_versions WHERE file_id = ?)", relativePath)
 		_, _ = app.db.Exec("DELETE FROM file_versions WHERE file_id = ?", relativePath)
@@ -316,5 +318,6 @@ func (app *App) cleanupLocalFileRecord(relativePath, fullPath string) {
 			fmt.Println("File metadata removal error:", err)
 		}
 	}
+	// Update the coordinator after this device no longer stores the file chunks.
 	app.scheduleLocalChunkInventoryReport()
 }

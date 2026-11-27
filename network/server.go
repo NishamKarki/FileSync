@@ -75,6 +75,7 @@ func StartServer(serverContext context.Context, serverPort string, completeTrans
 
 // StartServerAtRoot serves FileSync over HTTPS with mutual TLS from an explicit root and listener.
 func StartServerAtRoot(serverContext context.Context, listener net.Listener, projectDirectory string, completeTransfer func(FileMetadata, string) error, registry *DeviceRegistry, transferAccepted func(), getFileMetadata ...func(string) (FileMetadata, error)) {
+	// Reuse the registry index or create one for accepted chunk files.
 	chunkIndex := registry.ChunkFileIndex()
 	if chunkIndex == nil {
 		chunkIndex = NewChunkFileIndex(filepath.Join(projectDirectory, "File Chunks"))
@@ -210,26 +211,32 @@ func validateFileMetadata(metadata FileMetadata) error {
 	return nil
 }
 
+// fileMetadataHandler serves authenticated file metadata for pull synchronization.
 func fileMetadataHandler(provider func(string) (FileMetadata, error), registry *DeviceRegistry) http.HandlerFunc {
 	return func(responseWriter http.ResponseWriter, request *http.Request) {
+		// Allow only read requests for peer metadata.
 		if request.Method != http.MethodGet {
 			responseWriter.Header().Set("Allow", http.MethodGet)
 			http.Error(responseWriter, "Only GET requests are allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		// Require an authorized mTLS peer before exposing file identities.
 		if _, authErr := authenticatePeerMTLS(registry, request, ""); authErr != nil {
 			http.Error(responseWriter, authErr.Error(), http.StatusUnauthorized)
 			return
 		}
+		// Stop when the application did not provide a metadata snapshot callback.
 		if provider == nil {
 			http.Error(responseWriter, "File metadata pull unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		// Validate the plain file name before it reaches local file handling.
 		fileName := request.URL.Query().Get("name")
 		if fileName == "" || fileName == "." || fileName == ".." || strings.ContainsAny(fileName, "/\\:\x00") {
 			http.Error(responseWriter, "Invalid file name", http.StatusBadRequest)
 			return
 		}
+		// Read the stable metadata snapshot and return a JSON response.
 		metadata, err := provider(fileName)
 		if err != nil {
 			http.Error(responseWriter, err.Error(), http.StatusNotFound)

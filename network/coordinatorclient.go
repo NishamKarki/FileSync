@@ -347,6 +347,7 @@ func (registry *DeviceRegistry) scheduleRetryLocked() {
 	}
 }
 
+// bootstrapRegistryRequest sends an initial pairing request with certificate pinning.
 func (registry *DeviceRegistry) bootstrapRegistryRequest(
 	requestContext context.Context,
 	coordinatorAddress string,
@@ -356,8 +357,10 @@ func (registry *DeviceRegistry) bootstrapRegistryRequest(
 	pinnedCertOut **x509.Certificate,
 	result interface{},
 ) error {
+	// Create a temporary TLS client that verifies the expected coordinator certificate.
 	client := bootstrapTLSHTTPClient(expectedFingerprint, 5*time.Second, pinnedCertOut)
 	defer client.CloseIdleConnections()
+	// Reuse the common request encoder and response validator.
 	return registry.executeCoordinatorRequest(requestContext, client, coordinatorAddress, requestPath, requestData, result)
 }
 
@@ -373,6 +376,7 @@ func (registry *DeviceRegistry) registryRequest(
 	return registry.executeCoordinatorRequest(requestContext, registry.CoordinatorHTTPClient(), coordinatorAddress, requestPath, requestData, result)
 }
 
+// executeCoordinatorRequest signs, sends, and decodes one coordinator API request.
 func (registry *DeviceRegistry) executeCoordinatorRequest(
 	requestContext context.Context,
 	httpClient *http.Client,
@@ -381,12 +385,14 @@ func (registry *DeviceRegistry) executeCoordinatorRequest(
 	requestData interface{},
 	result interface{},
 ) error {
+	// Default to a signed read-only GET when no request body is provided.
 	// Use GET for reads and POST when request data is present.
 	requestMethod := http.MethodGet
 	var requestBody io.Reader
 	var encodedRequest []byte
 
 	// Encode request data and switch to POST when a body is present.
+	// Encode command data before creating the signed POST request.
 	if requestData != nil {
 		var requestEncodingError error
 		encodedRequest, requestEncodingError = json.Marshal(requestData)
@@ -398,6 +404,7 @@ func (registry *DeviceRegistry) executeCoordinatorRequest(
 	}
 
 	// Create the HTTPS coordinator request with the caller's timeout context.
+	// Build the request with the caller context for cancellation and timeouts.
 	httpRequest, coordinatorRequestCreationError := http.NewRequestWithContext(
 		requestContext,
 		requestMethod,
@@ -407,18 +414,22 @@ func (registry *DeviceRegistry) executeCoordinatorRequest(
 	if coordinatorRequestCreationError != nil {
 		return coordinatorRequestCreationError
 	}
+	// Require JSON for every coordinator request that carries data.
 	// Mark the request body as JSON for coordinator endpoints.
 	httpRequest.Header.Set("Content-Type", "application/json")
+	// Read identity values briefly, then release the lock before network I/O.
 	// Read the persistent identity without holding the lock during network work.
 	registry.mutex.Lock()
 	deviceID := registry.settings.DeviceID
 	registrationKey := registry.settings.RegistrationKey
 	registry.mutex.Unlock()
+	// Authenticate the request with the device-specific registration secret.
 	// Sign every coordinator request with this installation's private secret.
 	if requestSigningError := signCoordinatorRequest(httpRequest, encodedRequest, deviceID, registrationKey); requestSigningError != nil {
 		return requestSigningError
 	}
 
+	// Submit the request and translate transport failures into coordinator errors.
 	// Send the request through the selected coordinator client.
 	httpResponse, coordinatorRequestError := httpClient.Do(httpRequest)
 	if coordinatorRequestError != nil {
