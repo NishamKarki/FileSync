@@ -122,10 +122,15 @@ func (app *App) useIncomingVersion(conflict ConflictRecord) (string, error) {
 	}
 
 	// 1. Back up the user's version in Synced Files Conflict.
-	// The hash in the name means the same version is only backed up once.
+	// The first 8 characters of the hash keep the name short but unique, and
+	// mean the same version is only backed up once.
 	conflictFolder := filepath.Dir(copyPath)
 	extension := filepath.Ext(conflict.FileID)
-	backupName := strings.TrimSuffix(conflict.FileID, extension) + ".replaced-" + conflict.LocalHash + extension
+	shortHash := conflict.LocalHash
+	if len(shortHash) > 8 {
+		shortHash = shortHash[:8]
+	}
+	backupName := strings.TrimSuffix(conflict.FileID, extension) + ".replaced-" + shortHash + extension
 	backupPath := filepath.Join(conflictFolder, backupName)
 
 	// Save the current local version before replacing it.

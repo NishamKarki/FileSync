@@ -1,205 +1,497 @@
 /* Author: Santosh Tripathee
    Conflict notification interface
-   Styles for the Conflicts button, the conflict panel, and the pop-up
-   notice shown when a new conflict is detected. Colors follow the
-   conflict-window prototype (conflict-window.css). */
+   The CONFLICT DETECTED banner, the conflict panel and the notice shown
+   after a choice. Colors: dark red for the alert, blue for this device,
+   purple for the other device and green for Keep both and success. */
 
-/* Conflicts button when conflicts are waiting for a decision */
+/* Icons inherit the text color */
+.conflict-banner svg,
+.conflict-panel svg,
+.conflict-done svg {
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+/* Conflicts button while conflicts are waiting for a decision */
 #conflicts-button.has-conflicts {
-    background: #8a5a00;
-    border-color: #e0a030;
+    background: #8b1414;
+    border-color: #b71c1c;
 }
 
 #conflicts-button.has-conflicts:hover {
-    background: #6f4800;
+    background: #6f1010;
 }
 
-/* Dark layer covering the main window while the panel is open */
-.conflict-overlay {
+/* ---------- Blurred background ---------- */
+
+/* Covers the whole app while the banner or the panel is open, so nothing
+   behind it can be clicked */
+.conflict-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 10;
-
-    /* Centers the panel in the window */
-    display: flex;
-    align-items: center;
-    justify-content: center;
-
-    padding: 16px;
-    background: rgba(0, 0, 0, 0.6);
+    z-index: 30;
+    background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
 }
 
-/* display: flex above would override the hidden attribute without this */
-.conflict-overlay[hidden],
-.conflict-notification[hidden] {
+/* ---------- Banner ---------- */
+
+.conflict-banner {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: min(440px, calc(100% - 32px));
+    padding: 22px 28px 24px;
+    background: #1f1f1f;
+    border: 1px solid #3a3a3a;
+    border-top: 4px solid #8b1414;
+    border-radius: 0 0 16px 16px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    text-align: center;
+    transform: translateX(-50%);
+    animation: conflict-slide-down 0.25s ease-out;
+}
+
+@keyframes conflict-slide-down {
+    from { transform: translate(-50%, -100%); }
+    to { transform: translate(-50%, 0); }
+}
+
+.conflict-backdrop[hidden],
+.conflict-done[hidden] {
     display: none;
 }
 
-/* The panel itself */
-.conflict-panel {
-    width: min(720px, 100%);
-    max-height: 85vh;
-
-    /* Scrolls inside the panel when there are many conflicts */
-    overflow-y: auto;
-
-    background: #1f1f1f;
-    border: 1px solid #444;
-    border-radius: 8px;
-}
-
-/* Title bar with the close button */
-.conflict-panel-title {
+.conflict-banner-icon {
+    width: 52px;
+    height: 52px;
+    margin: 0 auto 12px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 14px 22px;
-    border-bottom: 1px solid #444;
+    justify-content: center;
+    background: #8b1414;
+    border-radius: 50%;
+    color: #fff;
 }
 
-.conflict-panel-title h2 {
-    margin: 0;
-    font-size: 18px;
+.conflict-banner-icon svg {
+    width: 26px;
+    height: 26px;
 }
 
-/* Result or error message after a choice */
-#conflict-panel-status {
-    margin: 0;
-    padding: 0 22px;
-    overflow-wrap: anywhere;
+.conflict-banner-title {
+    margin: 0 0 18px;
+    color: #d32f2f;
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: 2px;
 }
 
-#conflict-panel-status:not(:empty) {
-    padding: 12px 22px;
-    border-bottom: 1px solid #444;
+.conflict-banner-actions {
+    display: flex;
+    justify-content: center;
+    gap: 10px;
 }
 
-#conflict-panel-status.conflict-status-error {
-    color: #ff9b9b;
+/* ---------- Buttons ---------- */
+
+.conflict-button-danger,
+.conflict-button-primary,
+.conflict-button-plain {
+    padding: 8px 20px;
+    border-radius: 999px;
+    font-size: 14px;
+    cursor: pointer;
 }
 
-.conflict-empty {
-    padding: 22px;
-    margin: 0;
-    color: #aaa;
+.conflict-button-danger {
+    background: #8b1414;
+    border: 1px solid #8b1414;
+    color: #fff;
+    font-weight: 600;
 }
 
-/* One conflict */
-.conflict-card {
-    padding: 18px 22px;
-    border-bottom: 1px solid #444;
+.conflict-button-danger:hover {
+    background: #6f1010;
 }
 
-.conflict-card:last-child {
-    border-bottom: none;
+.conflict-button-primary {
+    background: #3b82f6;
+    border: 1px solid #3b82f6;
+    color: #fff;
+    font-weight: 600;
 }
 
-.conflict-label {
-    margin: 0 0 4px 0;
-    color: #999;
+.conflict-button-primary:hover {
+    background: #2f6fd6;
+}
+
+.conflict-button-plain {
+    background: transparent;
+    border: 1px solid #555;
+    color: #e6e6e6;
+}
+
+.conflict-button-plain:hover {
+    background: #2c2c2c;
+}
+
+.conflict-panel button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+/* ---------- Panel ---------- */
+
+.conflict-overlay {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+}
+
+.conflict-panel {
+    width: min(780px, 100%);
+    max-height: 90vh;
+    overflow-y: auto;
+    padding: 20px 22px;
+    background: #1f1f1f;
+    border: 1px solid #3a3a3a;
+    border-radius: 16px;
+}
+
+.conflict-muted {
+    color: #a8a8a8;
+}
+
+.conflict-small {
+    margin: 2px 0 0;
     font-size: 12px;
 }
 
-.conflict-card h3 {
-    margin: 0;
-    font-size: 17px;
-    overflow-wrap: anywhere;
+/* Header: icon, title, file name, counter */
+.conflict-header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
 }
 
-.conflict-notice {
-    color: #ccc;
+.conflict-header-icon {
+    flex: 0 0 46px;
+    height: 46px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #8b1414;
+    border-radius: 10px;
+    color: #fff;
+}
+
+.conflict-header-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.conflict-header-text h2 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+}
+
+.conflict-file-line {
+    margin: 4px 0 0;
     font-size: 14px;
 }
 
-/* The two versions side by side */
+.conflict-file-name {
+    padding: 2px 8px;
+    background: #2b2b2b;
+    border-radius: 6px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    overflow-wrap: anywhere;
+}
+
+.conflict-counter {
+    padding: 3px 10px;
+    background: #2b2b2b;
+    border-radius: 999px;
+    color: #a8a8a8;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+/* Both versions side by side */
 .conflict-versions {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 12px;
+    margin-top: 18px;
 }
 
 .conflict-version {
-    padding: 14px 16px;
-    background: #292929;
-    border: 1px solid #414141;
-    border-radius: 7px;
-    overflow-wrap: anywhere;
+    overflow: hidden;
+    background: #262626;
+    border: 1px solid #383838;
+    border-top-width: 4px;
+    border-radius: 12px;
 }
 
-.conflict-version p {
+.conflict-version.owner-mine {
+    border-top-color: #3b82f6;
+}
+
+.conflict-version.owner-other {
+    border-top-color: #9b7bff;
+}
+
+.conflict-version-body {
+    padding: 12px 14px;
+}
+
+.conflict-version-label {
     margin: 0;
-}
-
-.conflict-version .conflict-version-title {
-    color: #999;
-    font-size: 11px;
-    text-transform: uppercase;
-}
-
-.conflict-version .conflict-version-device {
-    margin: 6px 0;
+    font-size: 12px;
     font-weight: 600;
 }
 
-.conflict-version .conflict-version-content {
-    color: #aaa;
+.owner-mine .conflict-version-label,
+.conflict-saved-owner.owner-mine {
+    color: #6ea8ff;
+}
+
+.owner-other .conflict-version-label,
+.conflict-saved-owner.owner-other {
+    color: #b49cff;
+}
+
+.conflict-version-meta {
+    margin: 2px 0 0;
     font-size: 13px;
 }
 
-.conflict-detected-time,
-.conflict-choice-help {
-    color: #aaa;
-    font-size: 13px;
-}
-
-.conflict-choice-help {
-    margin-bottom: 0;
-}
-
-/* The three choice buttons */
-.conflict-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    margin-top: 12px;
-}
-
-.conflict-actions button:disabled {
-    opacity: 0.55;
-    cursor: default;
-}
-
-/* Pop-up notice when a new conflict is detected */
-.conflict-notification {
-    position: fixed;
-    top: 16px;
-    right: 16px;
-    z-index: 20;
-    max-width: min(380px, calc(100% - 32px));
-
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-
-    padding: 14px 16px;
-    background: #3a2a00;
-    border: 1px solid #e0a030;
-    border-radius: 6px;
+.conflict-preview {
+    margin: 10px 0 0;
+    padding: 8px 10px;
+    background: #1a1a1a;
+    border-radius: 8px;
+    color: #c8c8c8;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
 
-.conflict-notification p {
-    margin: 0;
+.conflict-preview-none {
+    color: #888;
+    font-family: inherit;
 }
 
-.conflict-notification div {
+/* The three choices, grouped in one box */
+.conflict-choices {
+    margin-top: 14px;
+    overflow: hidden;
+    border: 1px solid #383838;
+    border-radius: 12px;
+}
+
+.conflict-choice {
     display: flex;
-    gap: 8px;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    background: #262626;
 }
 
-/* One column for the two versions in a narrow window */
-@media (max-width: 560px) {
+.conflict-choice + .conflict-choice {
+    border-top: 1px solid #333;
+}
+
+.conflict-choice-icon {
+    flex: 0 0 36px;
+    height: 36px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 10px;
+}
+
+.tone-green {
+    background: rgba(46, 160, 67, 0.18);
+    color: #4ade80;
+}
+
+.tone-blue {
+    background: rgba(59, 130, 246, 0.18);
+    color: #6ea8ff;
+}
+
+.tone-purple {
+    background: rgba(155, 123, 255, 0.18);
+    color: #b49cff;
+}
+
+.conflict-choice-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.conflict-choice-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.conflict-recommended {
+    margin-left: 8px;
+    padding: 2px 8px;
+    background: rgba(46, 160, 67, 0.18);
+    border-radius: 999px;
+    color: #4ade80;
+    font-size: 11px;
+    font-weight: 500;
+}
+
+/* Error message if a choice fails */
+#conflict-panel-status {
+    margin: 10px 0 0;
+    color: #ff9b9b;
+    font-size: 13px;
+}
+
+#conflict-panel-status:empty {
+    display: none;
+}
+
+/* Footer: "Nothing is deleted" and Decide later */
+.conflict-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 14px;
+}
+
+.conflict-safe {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.conflict-safe svg {
+    width: 15px;
+    height: 15px;
+}
+
+/* Shown when every conflict is handled */
+.conflict-empty {
+    padding: 24px 0 8px;
+    text-align: center;
+    color: #a8a8a8;
+}
+
+.conflict-empty p {
+    margin: 4px 0;
+}
+
+.conflict-empty-title {
+    color: #f1f1f1;
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.conflict-empty button {
+    margin-top: 14px;
+}
+
+/* ---------- Notice after a choice ---------- */
+
+/* At the top center, between the title line and the next line */
+.conflict-done {
+    position: fixed;
+    top: 73px;
+    left: 50%;
+    z-index: 40;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    width: min(440px, calc(100% - 32px));
+    padding: 9px 16px;
+    background: #1f1f1f;
+    border: 1px solid #3a3a3a;
+    border-radius: 16px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    transform: translateX(-50%);
+    animation: conflict-fade-in 0.2s ease-out;
+}
+
+@keyframes conflict-fade-in {
+    from { opacity: 0; transform: translate(-50%, -8px); }
+    to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+.conflict-done-icon {
+    flex: 0 0 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(46, 160, 67, 0.18);
+    border-radius: 50%;
+    color: #4ade80;
+}
+
+.conflict-done-icon svg {
+    width: 16px;
+    height: 16px;
+}
+
+.conflict-done-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.conflict-done-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.conflict-saved-list {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 5px 10px;
+    align-items: center;
+    margin-top: 6px;
+    font-size: 13px;
+}
+
+.conflict-saved-owner {
+    font-weight: 600;
+}
+
+.conflict-saved-path {
+    padding: 2px 8px;
+    background: #2b2b2b;
+    border-radius: 6px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+/* Narrow window: versions on top of each other */
+@media (max-width: 600px) {
     .conflict-versions {
         grid-template-columns: 1fr;
+    }
+
+    .conflict-choice {
+        flex-wrap: wrap;
     }
 }

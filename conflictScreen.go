@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 )
 
 // Called by the screen (the Conflicts button) to get the conflicts that
@@ -29,6 +30,15 @@ const (
 type ConflictResolution struct {
 	FileID  string `json:"fileId"`
 	Message string `json:"message"`
+	// Where each version ended up, for the "Saved:" notice
+	Saved []SavedVersion `json:"saved"`
+}
+
+// One version and where it is now, for example
+// {Owner: "mine", Path: "Synced Files\notes.txt"}
+type SavedVersion struct {
+	Owner string `json:"owner"` // "mine" or "other"
+	Path  string `json:"path"`
 }
 
 // Called by the screen when the user clicks Keep mine, Use incoming or
@@ -65,6 +75,10 @@ func (app *App) ResolveConflict(conflictID int64, choice string) (ConflictResolu
 		// No files change: the user's file stays, and the other device's
 		// version stays archived in Synced Files Conflict
 		resultMessage = fmt.Sprintf("Kept your version of %s. The other device's version stays archived in Synced Files Conflict.", conflict.FileID)
+		resolution.Saved = []SavedVersion{
+			{Owner: "mine", Path: filepath.Join("Synced Files", conflict.FileID)},
+			{Owner: "other", Path: conflict.ConflictCopy},
+		}
 
 	case UseIncomingChoice:
 		backupName, useIncomingError := app.useIncomingVersion(conflict)
@@ -72,6 +86,10 @@ func (app *App) ResolveConflict(conflictID int64, choice string) (ConflictResolu
 			return resolution, useIncomingError
 		}
 		resultMessage = fmt.Sprintf("%s now has the other device's version. Your previous version was saved as %s in Synced Files Conflict.", conflict.FileID, backupName)
+		resolution.Saved = []SavedVersion{
+			{Owner: "other", Path: filepath.Join("Synced Files", conflict.FileID)},
+			{Owner: "mine", Path: filepath.Join("Synced Files Conflict", backupName)},
+		}
 
 	case KeepBothChoice:
 		newFileName, keepBothError := app.keepBothVersions(conflict)
@@ -79,6 +97,10 @@ func (app *App) ResolveConflict(conflictID int64, choice string) (ConflictResolu
 			return resolution, keepBothError
 		}
 		resultMessage = fmt.Sprintf("Kept both: your version stays as %s, and the other device's version is now %s.", conflict.FileID, newFileName)
+		resolution.Saved = []SavedVersion{
+			{Owner: "mine", Path: filepath.Join("Synced Files", conflict.FileID)},
+			{Owner: "other", Path: filepath.Join("Synced Files", newFileName)},
+		}
 
 	default:
 		return resolution, fmt.Errorf("unknown choice %q", choice)
