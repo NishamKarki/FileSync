@@ -21,6 +21,7 @@ import './main-window.css'; // CSS Style for this main window
 import { setupConflictPanel } from './conflict-panel' ;
 // Santosh Tripathee - archive panel and settings window
 import { setupArchivePanel } from './archive-panel';
+import { setupSettingsPage } from './settings-page';
 
 document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     <div class="app">
@@ -572,3 +573,4 @@ window.addEventListener('beforeunload', () => window.clearInterval(registrationR
 // Santosh Tripathee - conflict notification interface ( conflict-panel.ts)
 setupConflictPanel();
 setupArchivePanel();
+setupSettingsPage();

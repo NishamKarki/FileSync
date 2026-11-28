@@ -1,0 +1,218 @@
+/* Author: Santosh Tripathee
+   Settings page
+   Same layout idea as the Windows Settings app: a small top bar, the group
+   list on the left, and the options on the right as rows. */
+
+/* Covers the whole window while Settings is open */
+.settings-page {
+    position: fixed;
+    inset: 0;
+    z-index: 15;
+    display: flex;
+    flex-direction: column;
+    background: #1c1c1c;
+    color: #f1f1f1;
+}
+
+.settings-page[hidden] {
+    display: none;
+}
+
+/* Icons inherit the text color */
+.settings-icon svg,
+.settings-back svg {
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+/* Top bar: back arrow and "Settings" */
+.settings-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    font-size: 13px;
+}
+
+.settings-back {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 30px;
+    padding: 0;
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: #f1f1f1;
+}
+
+.settings-back:hover {
+    background: #2d2d2d;
+}
+
+.settings-back svg {
+    width: 16px;
+    height: 16px;
+}
+
+/* Group list on the left, options on the right */
+.settings-body {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+}
+
+.settings-nav {
+    flex: 0 0 260px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px 12px 12px 14px;
+}
+
+.settings-nav-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: 100%;
+    padding: 10px 14px;
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: #f1f1f1;
+    font-size: 14px;
+    text-align: left;
+}
+
+.settings-nav-item:hover {
+    background: #2a2a2a;
+}
+
+.settings-nav-item.selected {
+    background: #2d2d2d;
+}
+
+/* Small blue bar on the left of the open group, like Windows */
+.settings-nav-item.selected::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 50%;
+    width: 3px;
+    height: 18px;
+    background: #4cc2ff;
+    border-radius: 2px;
+    transform: translateY(-50%);
+}
+
+.settings-nav-item .settings-icon {
+    color: #4cc2ff;
+}
+
+/* Options area */
+.settings-content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 40px 32px 24px;
+}
+
+.settings-content h1 {
+    margin: 4px 0 22px;
+    font-size: 28px;
+    font-weight: 600;
+}
+
+/* One setting: icon, title and description on the left, control on the right */
+.settings-row {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    max-width: 980px;
+    min-height: 68px;
+    margin-bottom: 4px;
+    padding: 12px 18px;
+    background: #2b2b2b;
+    border: 1px solid #333;
+    border-radius: 6px;
+}
+
+.settings-row .settings-icon {
+    display: flex;
+    color: #e6e6e6;
+}
+
+.settings-row-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.settings-row-text label,
+.settings-row-title {
+    display: block;
+    margin: 0;
+    font-size: 14px;
+}
+
+.settings-row-text p {
+    margin: 2px 0 0;
+    color: #a8a8a8;
+    font-size: 12px;
+}
+
+.settings-row-text .settings-row-title {
+    color: #f1f1f1;
+    font-size: 14px;
+}
+
+.settings-row select {
+    min-width: 160px;
+    padding: 7px 10px;
+    background: #373737;
+    border: 1px solid #454545;
+    border-radius: 5px;
+    color: #f1f1f1;
+    font-size: 14px;
+}
+
+.settings-row select:hover {
+    background: #3d3d3d;
+}
+
+/* Rows that only explain something are a bit quieter */
+.settings-row-info {
+    background: #262626;
+}
+
+/* "Saved" note next to the dropdown */
+.settings-saved {
+    color: #9fd9a8;
+    font-size: 13px;
+}
+
+.settings-saved-error {
+    color: #ff9b9b;
+}
+
+/* Narrow window: put the group list on top */
+@media (max-width: 720px) {
+    .settings-body {
+        flex-direction: column;
+    }
+
+    .settings-nav {
+        flex: none;
+        flex-direction: row;
+        overflow-x: auto;
+    }
+
+    .settings-content {
+        padding: 8px 18px 24px;
+    }
+}

@@ -1,10 +1,9 @@
 // Author: Santosh Tripathee
-// Archive panel and Settings window
+// Archive panel
 // The Archive button opens a list of files that were deleted, renamed or
 // moved out of Synced Files. Each one shows whether its copy is verified,
 // how long it is locked, and buttons to restore or delete it.
-// The Settings button opens a window to choose whether archived files are
-// deleted automatically after 15, 30 or 45 days, or kept (Off).
+// The auto-delete choice is on the Settings page (settings-page.ts).
 // The Go side is in archive.go.
 
 import {
@@ -13,34 +12,20 @@ import {
     GetArchivedFiles,
     GetArchiveSettings,
     RestoreArchivedFile,
-    SaveArchiveSettings,
 } from '../wailsjs/go/main/App';
 import { main } from '../wailsjs/go/models';
 import { EventsOn } from '../wailsjs/runtime/runtime';
 
 import './archive-panel.css';
 
-// Settings dropdown choices. The values match archiveAutoDeleteChoices in archive.go.
-const autoDeleteChoices = [
-    { value: 'off', label: 'Off' },
-    { value: '15', label: '15 days' },
-    { value: '30', label: '30 days' },
-    { value: '45', label: '45 days' },
-];
-
 let archiveButton: HTMLButtonElement | null = null;
-let settingsButton: HTMLButtonElement | null = null;
 let archiveOverlay: HTMLDivElement | null = null;
-let settingsOverlay: HTMLDivElement | null = null;
 let lastCheckTime: Date | null = null;
-let settingsStatusTimer: number | undefined;
 
 // Called once by main-window.ts, after the main window is on the screen
 export function setupArchivePanel() {
     archiveButton = document.querySelector<HTMLButtonElement>('#archive-button');
-    settingsButton = document.querySelector<HTMLButtonElement>('#settings-button');
     archiveButton?.addEventListener('click', () => { void openArchivePanel(); });
-    settingsButton?.addEventListener('click', () => { void openSettings(); });
 
     // Archive panel, hidden until the Archive button is clicked
     archiveOverlay = createOverlay(`
@@ -66,36 +51,9 @@ export function setupArchivePanel() {
     document.getElementById('archive-panel-close')?.addEventListener('click', () => closeOverlay(archiveOverlay, archiveButton));
     document.getElementById('archive-check-button')?.addEventListener('click', () => { void runArchiveCheck(); });
 
-    // Settings window, hidden until the Settings button is clicked
-    settingsOverlay = createOverlay(`
-        <div class="archive-panel settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-heading">
-            <div class="archive-panel-title">
-                <h2 id="settings-heading">Settings</h2>
-                <button class="archive-close" id="settings-close" type="button" aria-label="Close">×</button>
-            </div>
-            <div class="settings-section">
-                <h3>Archive</h3>
-                <label for="archive-auto-delete">Delete archived files automatically after</label>
-                <select id="archive-auto-delete">
-                    ${autoDeleteChoices.map(choice => `<option value="${choice.value}">${choice.label}</option>`).join('')}
-                </select>
-                <p class="settings-help">Archived files stay locked for at least 15 days. A shorter period only applies to newly archived files.</p>
-                <div class="settings-actions">
-                    <button id="settings-save" class="archive-primary" type="button">Save</button>
-                    <span id="settings-status" role="status"></span>
-                </div>
-            </div>
-        </div>`);
-    document.getElementById('settings-close')?.addEventListener('click', () => closeOverlay(settingsOverlay, settingsButton));
-    document.getElementById('settings-save')?.addEventListener('click', () => { void saveSettings(); });
-    // A new choice isn't saved yet, so clear "Saved"
-    document.getElementById('archive-auto-delete')?.addEventListener('change', () => setText('settings-status', ''));
-
-    // Escape closes whichever window is open
+    // Esc closes the panel
     document.addEventListener('keydown', (keyEvent) => {
-        if (keyEvent.key !== 'Escape') return;
-        if (archiveOverlay && !archiveOverlay.hidden) closeOverlay(archiveOverlay, archiveButton);
-        if (settingsOverlay && !settingsOverlay.hidden) closeOverlay(settingsOverlay, settingsButton);
+        if (keyEvent.key === 'Escape' && archiveOverlay && !archiveOverlay.hidden) closeOverlay(archiveOverlay, archiveButton);
     });
 
     // Sent by archive.go whenever something is archived, restored or deleted
@@ -110,7 +68,7 @@ export function setupArchivePanel() {
     void refreshArchiveCount();
 }
 
-// Builds a hidden dark overlay with a window inside it
+// Builds the hidden dark overlay with the panel inside it
 function createOverlay(innerHTML: string): HTMLDivElement {
     const overlay = document.createElement('div');
     overlay.className = 'archive-overlay';
@@ -321,34 +279,6 @@ async function runArchiveCheck() {
         }
     }
     await renderArchiveList();
-}
-
-async function openSettings() {
-    if (!settingsOverlay) return;
-    settingsOverlay.hidden = false;
-    setText('settings-status', '');
-    const dropdown = document.querySelector<HTMLSelectElement>('#archive-auto-delete');
-    try {
-        const settings = await GetArchiveSettings();
-        if (dropdown) dropdown.value = settings.autoDeleteDays;
-    } catch (loadError) {
-        setText('settings-status', `Can't load settings: ${loadError}`);
-    }
-    dropdown?.focus();
-}
-
-async function saveSettings() {
-    const dropdown = document.querySelector<HTMLSelectElement>('#archive-auto-delete');
-    if (!dropdown) return;
-    try {
-        await SaveArchiveSettings(dropdown.value);
-        setText('settings-status', 'Saved');
-        // Hide "Saved" again after 2 seconds
-        window.clearTimeout(settingsStatusTimer);
-        settingsStatusTimer = window.setTimeout(() => setText('settings-status', ''), 2000);
-    } catch (saveError) {
-        setText('settings-status', `Couldn't save: ${saveError}`);
-    }
 }
 
 function setText(elementID: string, text: string) {

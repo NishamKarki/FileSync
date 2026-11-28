@@ -1,9 +1,9 @@
 /* Author: Santosh Tripathee
-   Archive panel and Settings window
+   Archive panel
    Same dark look as the conflict panel: a dark layer over the app with a
    centered window, a summary row, and one row per archived file. */
 
-/* Dark layer covering the main window while a window is open */
+/* Dark layer covering the main window while the panel is open */
 .archive-overlay {
     position: fixed;
     inset: 0;
@@ -28,10 +28,6 @@
     background: #1f1f1f;
     border: 1px solid #444;
     border-radius: 10px;
-}
-
-.settings-panel {
-    width: min(520px, 100%);
 }
 
 /* Title, short explanation and close button */
@@ -284,50 +280,6 @@
     color: #f1f1f1;
     font-size: 16px;
     font-weight: 600;
-}
-
-/* Settings window */
-.settings-section {
-    padding: 18px 22px 22px;
-}
-
-.settings-section h3 {
-    margin: 0 0 12px;
-    font-size: 15px;
-}
-
-.settings-section label {
-    display: block;
-    margin-bottom: 6px;
-    color: #ccc;
-    font-size: 14px;
-}
-
-.settings-section select {
-    width: 100%;
-    padding: 9px 10px;
-    background: #292929;
-    border: 1px solid #555;
-    border-radius: 6px;
-    color: #f1f1f1;
-    font-size: 14px;
-}
-
-.settings-help {
-    margin: 10px 0 16px;
-    color: #999;
-    font-size: 13px;
-}
-
-.settings-actions {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-}
-
-#settings-status {
-    color: #9fd9a8;
-    font-size: 13px;
 }
 
 /* Narrow window: stack the summary tiles and the buttons */
