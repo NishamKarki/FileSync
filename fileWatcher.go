@@ -89,9 +89,12 @@ func (app *App) HandleFileEvent(fileWatcherEvent fsnotify.Event) {
 		)
 
 		// Notify the frontend the file created event
-		runtime.EventsEmit(
-			app.ctx, "file-change", "Created: "+fileName,
-		)
+		// Santosh Tripathee: a restored file already gets a "Restored" line
+		if !wasJustRestored(fileWatcherEvent.Name) {
+			runtime.EventsEmit(
+				app.ctx, "file-change", "Created: "+fileName,
+			)
+		}
 	}
 
 	// Check for Files Write (modified) event
@@ -117,13 +120,7 @@ func (app *App) HandleFileEvent(fileWatcherEvent fsnotify.Event) {
 	if fileWatcherEvent.Op&fsnotify.Rename != 0 {
 		fmt.Println("RENAME:", fileName)
 		app.scheduleArchiveCheck(fileWatcherEvent.Name, "renamed or moved")
-
-		// Notify the frontend.
-		runtime.EventsEmit(
-			app.ctx,
-			"file-change",
-			"Renamed: "+fileName,
-		)
+		// Recent Activity gets one line from archive.go once the file is archived
 	}
 
 	// Check for Files delete event
@@ -133,11 +130,7 @@ func (app *App) HandleFileEvent(fileWatcherEvent fsnotify.Event) {
 		// Santosh Tripathee: keep the database row and archive the file
 		// instead of deleting its record.
 		app.scheduleArchiveCheck(fileWatcherEvent.Name, "deleted")
-
-		// Notify the frontend the file deleted event
-		runtime.EventsEmit(
-			app.ctx, "file-change", "Removed: "+fileName,
-		)
+		// Recent Activity gets one line from archive.go once the file is archived
 	}
 
 }

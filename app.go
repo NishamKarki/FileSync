@@ -353,14 +353,8 @@ func (app *App) startup(ctx context.Context) {
 	// Reconstruction implementation: Nisham Karki
 	go network.StartServer(serviceCtx, "8080", app.completeIncomingTransfer, app.deviceRegistry)
 
-	// Santosh Tripathee: check that every archived copy is still unchanged
-	go func() {
-		// Wait a moment so startup work, like device registration, finishes writing first.
-		time.Sleep(5 * time.Second)
-		if _, archiveCheckError := app.CheckArchive(); archiveCheckError != nil {
-			fmt.Println("Archive check error:", archiveCheckError)
-		}
-	}()
+	// Santosh Tripathee: check the archive and remove expired copies, now and every hour
+	go app.runArchiveMaintenance(serviceCtx.Done())
 }
 
 // Rabindra Neupane

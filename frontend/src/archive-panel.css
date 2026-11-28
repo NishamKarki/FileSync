@@ -1,0 +1,342 @@
+/* Author: Santosh Tripathee
+   Archive panel and Settings window
+   Same dark look as the conflict panel: a dark layer over the app with a
+   centered window, a summary row, and one row per archived file. */
+
+/* Dark layer covering the main window while a window is open */
+.archive-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.6);
+}
+
+/* display: flex above would override the hidden attribute without this */
+.archive-overlay[hidden] {
+    display: none;
+}
+
+/* The window itself */
+.archive-panel {
+    width: min(760px, 100%);
+    max-height: 85vh;
+    overflow-y: auto;
+    background: #1f1f1f;
+    border: 1px solid #444;
+    border-radius: 10px;
+}
+
+.settings-panel {
+    width: min(520px, 100%);
+}
+
+/* Title, short explanation and close button */
+.archive-panel-title {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 18px 22px 14px;
+    border-bottom: 1px solid #383838;
+}
+
+.archive-panel-title h2 {
+    margin: 0;
+    font-size: 19px;
+    font-weight: 600;
+}
+
+#archive-panel-subtitle {
+    margin: 4px 0 0;
+    color: #aaa;
+    font-size: 13px;
+}
+
+.archive-close {
+    padding: 2px 10px;
+    background: transparent;
+    border: 1px solid #444;
+    border-radius: 6px;
+    color: #ccc;
+    font-size: 18px;
+    line-height: 1.4;
+}
+
+.archive-close:hover {
+    background: #2c2c2c;
+}
+
+/* Three summary tiles under the title */
+.archive-summary {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1.4fr;
+    gap: 10px;
+    padding: 16px 22px;
+}
+
+.archive-tile {
+    padding: 10px 14px;
+    background: #292929;
+    border-radius: 8px;
+}
+
+.archive-tile p {
+    margin: 0;
+}
+
+.archive-tile p:first-child {
+    color: #999;
+    font-size: 12px;
+}
+
+.archive-tile p:last-child {
+    font-size: 20px;
+    font-weight: 600;
+}
+
+.archive-check-tile {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.archive-check-tile p:last-child {
+    font-size: 14px;
+}
+
+.archive-check-tile button {
+    padding: 6px 12px;
+    background: transparent;
+    border: 1px solid #555;
+    border-radius: 6px;
+    font-size: 13px;
+}
+
+.archive-good {
+    color: #7fd18b;
+}
+
+/* Result or error message after an action */
+#archive-panel-status {
+    margin: 0 22px;
+    font-size: 13px;
+    color: #9fd9a8;
+}
+
+#archive-panel-status:not(:empty) {
+    margin-bottom: 10px;
+}
+
+#archive-panel-status.archive-status-error {
+    color: #ff9b9b;
+}
+
+/* One archived file */
+.archive-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 22px;
+    border-top: 1px solid #333;
+}
+
+/* File type chip, for example TXT */
+.archive-type {
+    flex: 0 0 44px;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #2b2b2b;
+    border: 1px solid #3d3d3d;
+    border-radius: 8px;
+    color: #bbb;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+}
+
+.archive-type-problem {
+    border-color: #7a3434;
+    color: #ff9b9b;
+}
+
+.archive-details {
+    flex: 1;
+    min-width: 0;
+}
+
+.archive-name-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.archive-name {
+    font-size: 15px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.archive-meta {
+    margin: 3px 0 0;
+    color: #aaa;
+    font-size: 13px;
+}
+
+.archive-lock {
+    margin: 4px 0 0;
+    color: #888;
+    font-size: 12px;
+}
+
+.archive-lock-problem {
+    color: #ff9b9b;
+}
+
+/* Verified / Saved / Changed / Missing badges */
+.archive-badge {
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.archive-badge-good {
+    background: #1f3a24;
+    color: #7fd18b;
+}
+
+.archive-badge-info {
+    background: #1e2f45;
+    color: #8bb8ec;
+}
+
+.archive-badge-warn {
+    background: #3a2a00;
+    color: #e0a030;
+}
+
+.archive-badge-bad {
+    background: #3a1f1f;
+    color: #ff9b9b;
+}
+
+/* Restore and Delete buttons */
+.archive-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.archive-primary {
+    padding: 8px 16px;
+    background: #f1f1f1;
+    border: 1px solid #f1f1f1;
+    border-radius: 6px;
+    color: #181818;
+    font-weight: 600;
+}
+
+.archive-primary:hover {
+    background: #d6d6d6;
+}
+
+.archive-delete {
+    padding: 8px 14px;
+    background: transparent;
+    border: 1px solid #555;
+    border-radius: 6px;
+    color: #ddd;
+}
+
+.archive-delete-confirm {
+    border-color: #c44;
+    color: #ff9b9b;
+}
+
+.archive-primary:disabled,
+.archive-delete:disabled {
+    background: transparent;
+    border-color: #3a3a3a;
+    color: #777;
+    cursor: default;
+}
+
+/* Shown when the archive is empty */
+.archive-empty {
+    padding: 28px 22px 32px;
+    text-align: center;
+    color: #aaa;
+    border-top: 1px solid #333;
+}
+
+.archive-empty p {
+    margin: 4px 0;
+}
+
+.archive-empty-title {
+    color: #f1f1f1;
+    font-size: 16px;
+    font-weight: 600;
+}
+
+/* Settings window */
+.settings-section {
+    padding: 18px 22px 22px;
+}
+
+.settings-section h3 {
+    margin: 0 0 12px;
+    font-size: 15px;
+}
+
+.settings-section label {
+    display: block;
+    margin-bottom: 6px;
+    color: #ccc;
+    font-size: 14px;
+}
+
+.settings-section select {
+    width: 100%;
+    padding: 9px 10px;
+    background: #292929;
+    border: 1px solid #555;
+    border-radius: 6px;
+    color: #f1f1f1;
+    font-size: 14px;
+}
+
+.settings-help {
+    margin: 10px 0 16px;
+    color: #999;
+    font-size: 13px;
+}
+
+.settings-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+#settings-status {
+    color: #9fd9a8;
+    font-size: 13px;
+}
+
+/* Narrow window: stack the summary tiles and the buttons */
+@media (max-width: 600px) {
+    .archive-summary {
+        grid-template-columns: 1fr;
+    }
+
+    .archive-row {
+        flex-wrap: wrap;
+    }
+}

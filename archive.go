@@ -5,8 +5,10 @@
 // rebuilt from the stored chunks, checked against the SHA-256 hash in the
 // database, and marked read-only. The database keeps the record of every
 // archived file, and every archive action is written to archive_events.
-// Archived files can be restored at any time, but can only be deleted for good
-// after the retention period below.
+// Archived files can be restored at any time. In Settings the user picks
+// whether archived files are deleted automatically after 15, 30 or 45 days,
+// or kept until they delete them (Off). Either way a copy is locked for at
+// least 15 days before it can be deleted.
 
 package main
 
@@ -28,8 +30,15 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// How long an archived file is locked before it can be deleted permanently.
-const archiveRetentionDays = 30
+// Shortest time an archived copy is locked before it can be deleted.
+const minimumArchiveLockDays = 15
+
+// Settings key and the choices offered in the Settings dropdown.
+// "off" keeps archived files until the user deletes them.
+const archiveAutoDeleteSettingKey = "archive_auto_delete_days"
+const archiveAutoDeleteDefault = "off"
+
+var archiveAutoDeleteChoices = map[string]int{"off": 0, "15": 15, "30": 30, "45": 45}
 
 // How long to wait after a delete or rename before archiving. Apps like Word
 // save by renaming the old file and writing a new one with the same name, so
@@ -59,6 +68,12 @@ type ArchivedFile struct {
 	CanDeletePermanently bool   `json:"canDeletePermanently"`
 	Status               string `json:"status"`
 	MatchesOriginal      bool   `json:"matchesOriginal"`
+	AutoDelete           bool   `json:"autoDelete"`
+}
+
+// ArchiveSettings is what the Settings window shows and saves.
+type ArchiveSettings struct {
+	AutoDeleteDays string `json:"autoDeleteDays"` // "off", "15", "30" or "45"
 }
 
 // ArchiveCheckSummary is the result of checking every archived copy.
@@ -75,6 +90,24 @@ var (
 	archiveTimerMutex sync.Mutex
 	archiveTimers     = map[string]*time.Timer{}
 )
+
+// Files that Restore just put back. The file watcher skips its own "Created"
+// line for these, so Recent Activity shows one "Restored" line instead of two.
+var (
+	restoredPathsMutex sync.Mutex
+	restoredPaths      = map[string]bool{}
+)
+
+// wasJustRestored reports (once) whether this path was put back by Restore.
+func wasJustRestored(filePath string) bool {
+	restoredPathsMutex.Lock()
+	defer restoredPathsMutex.Unlock()
+	if restoredPaths[filePath] {
+		delete(restoredPaths, filePath)
+		return true
+	}
+	return false
+}
 
 // createArchiveTables adds the archive tables next to the other FileSync tables.
 func createArchiveTables(database *sql.DB) error {
@@ -93,6 +126,7 @@ func createArchiveTables(database *sql.DB) error {
 		archived_at TEXT NOT NULL,
 		retain_until TEXT NOT NULL,
 		status TEXT NOT NULL,
+		auto_delete INTEGER NOT NULL DEFAULT 0,
 		restored_as TEXT,
 		finished_at TEXT
 	);`
@@ -109,10 +143,20 @@ func createArchiveTables(database *sql.DB) error {
 		FOREIGN KEY (archived_file_id) REFERENCES archived_files(id)
 	);`
 
-	if tableError := executeTableCreation(database, archivedFilesTable); tableError != nil {
-		return tableError
+	// app_settings: simple name/value settings saved on this device
+	appSettingsTable := `
+	CREATE TABLE IF NOT EXISTS app_settings (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	);`
+
+	for _, tableQuery := range []string{archivedFilesTable, archiveEventsTable, appSettingsTable} {
+		if tableError := executeTableCreation(database, tableQuery); tableError != nil {
+			return tableError
+		}
 	}
-	return executeTableCreation(database, archiveEventsTable)
+	// Archives made before the Settings option was added get the new column.
+	return addColumnIfMissing(database, "archived_files", "auto_delete", "INTEGER NOT NULL DEFAULT 0")
 }
 
 // archiveFolderPath is the Archive folder next to Synced Files.
@@ -151,6 +195,7 @@ func (app *App) scheduleArchiveCheck(filePath string, reason string) {
 		defer app.fileProcessingMutex.Unlock()
 		if archiveError := app.archiveRemovedFile(filePath, reason); archiveError != nil {
 			fmt.Println("Archive error:", archiveError)
+			app.notifyArchiveChange("Removed: " + filepath.Base(filePath) + " (couldn't archive)")
 		}
 	})
 }
@@ -221,12 +266,18 @@ func (app *App) archiveRemovedFile(filePath string, reason string) error {
 		return transactionError
 	}
 	defer databaseTransaction.Rollback()
+	// The lock lasts for the chosen period, or the 15-day minimum when auto-delete is off.
+	autoDeleteDays := archiveAutoDeleteChoices[app.getAppSetting(archiveAutoDeleteSettingKey, archiveAutoDeleteDefault)]
+	lockDays := autoDeleteDays
+	if lockDays < minimumArchiveLockDays {
+		lockDays = minimumArchiveLockDays
+	}
 	archivedAtText := archivedAt.UTC().Format(time.RFC3339)
-	retainUntilText := archivedAt.Add(archiveRetentionDays * 24 * time.Hour).UTC().Format(time.RFC3339)
+	retainUntilText := archivedAt.Add(time.Duration(lockDays) * 24 * time.Hour).UTC().Format(time.RFC3339)
 	insertResult, insertError := databaseTransaction.Exec(`INSERT INTO archived_files
-		(file_id, file_name, archive_path, size, content_hash, matches_original, reason, device_id, archived_at, retain_until, status)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		relativePath, fileName, archivePath, copySize, copyHash, boolToInt(matchesOriginal), reason, deviceID, archivedAtText, retainUntilText, archiveStatusOK)
+		(file_id, file_name, archive_path, size, content_hash, matches_original, reason, device_id, archived_at, retain_until, status, auto_delete)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		relativePath, fileName, archivePath, copySize, copyHash, boolToInt(matchesOriginal), reason, deviceID, archivedAtText, retainUntilText, archiveStatusOK, boolToInt(autoDeleteDays > 0))
 	if insertError != nil {
 		return insertError
 	}
@@ -250,7 +301,11 @@ func (app *App) archiveRemovedFile(filePath string, reason string) error {
 	os.Remove(filepath.Join(app.reconstructedFilesPath, fileName))
 
 	fmt.Println("ARCHIVED:", fileName, "->", archivePath)
-	app.notifyArchiveChange("Archived: " + fileName)
+	if reason == "deleted" {
+		app.notifyArchiveChange("Deleted: " + fileName + " (archived)")
+	} else {
+		app.notifyArchiveChange("Renamed or moved: " + fileName + " (archived)")
+	}
 	return nil
 }
 
@@ -269,7 +324,7 @@ func (app *App) GetArchivedFiles() ([]ArchivedFile, error) {
 		return nil, fmt.Errorf("database is not ready")
 	}
 	rows, queryError := app.db.Query(`SELECT id, file_id, file_name, size, reason, COALESCE(device_id, ''),
-		archived_at, retain_until, status, matches_original
+		archived_at, retain_until, status, matches_original, auto_delete
 		FROM archived_files WHERE status IN (?, ?, ?) ORDER BY archived_at DESC`,
 		archiveStatusOK, archiveStatusChanged, archiveStatusMissing)
 	if queryError != nil {
@@ -281,13 +336,14 @@ func (app *App) GetArchivedFiles() ([]ArchivedFile, error) {
 	now := time.Now()
 	for rows.Next() {
 		var archivedFile ArchivedFile
-		var matchesOriginal int
+		var matchesOriginal, autoDelete int
 		if scanError := rows.Scan(&archivedFile.ID, &archivedFile.OriginalPath, &archivedFile.FileName, &archivedFile.SizeBytes,
 			&archivedFile.Reason, &archivedFile.DeviceID, &archivedFile.ArchivedAt, &archivedFile.RetainUntil,
-			&archivedFile.Status, &matchesOriginal); scanError != nil {
+			&archivedFile.Status, &matchesOriginal, &autoDelete); scanError != nil {
 			return nil, scanError
 		}
 		archivedFile.MatchesOriginal = matchesOriginal == 1
+		archivedFile.AutoDelete = autoDelete == 1
 		retainUntil, _ := time.Parse(time.RFC3339, archivedFile.RetainUntil)
 		if hoursLeft := retainUntil.Sub(now).Hours(); hoursLeft > 0 {
 			archivedFile.DaysUntilUnlock = int(math.Ceil(hoursLeft / 24))
@@ -326,7 +382,11 @@ func (app *App) RestoreArchivedFile(archiveID int64) (string, error) {
 		return "", copyError
 	}
 	os.Chmod(temporaryPath, 0644)
+	restoredPathsMutex.Lock()
+	restoredPaths[restoredPath] = true
+	restoredPathsMutex.Unlock()
 	if renameError := os.Rename(temporaryPath, restoredPath); renameError != nil {
+		wasJustRestored(restoredPath)
 		os.Remove(temporaryPath)
 		return "", renameError
 	}
@@ -361,16 +421,146 @@ func (app *App) DeleteArchivedFilePermanently(archiveID int64) error {
 	if time.Now().Before(retainUntil) {
 		return fmt.Errorf("%s is locked until %s", fileName, retainUntil.Local().Format("Jan 2, 2006"))
 	}
+	return app.removeArchivedCopy(archiveID, archivePath, fileName, "deleted", "Deleted by the user after the lock ended")
+}
 
+// removeArchivedCopy deletes the copy on disk and marks the record as deleted.
+// The database row and its history are kept.
+func (app *App) removeArchivedCopy(archiveID int64, archivePath string, fileName string, event string, details string) error {
 	os.Chmod(archivePath, 0644)
 	if removeError := os.Remove(archivePath); removeError != nil && !os.IsNotExist(removeError) {
 		return removeError
 	}
 	app.db.Exec("UPDATE archived_files SET status = ?, finished_at = ? WHERE id = ?",
 		archiveStatusDeleted, time.Now().UTC().Format(time.RFC3339), archiveID)
-	app.logArchiveEventNow(archiveID, "deleted", "Deleted after the retention period")
+	app.logArchiveEventNow(archiveID, event, details)
 	app.notifyArchiveChange("Permanently deleted: " + fileName)
 	return nil
+}
+
+// GetArchiveSettings returns the auto-delete choice for the Settings window.
+func (app *App) GetArchiveSettings() ArchiveSettings {
+	return ArchiveSettings{AutoDeleteDays: app.getAppSetting(archiveAutoDeleteSettingKey, archiveAutoDeleteDefault)}
+}
+
+// SaveArchiveSettings saves the auto-delete choice.
+// A longer period (or Off) also applies to files already in the archive.
+// A shorter period only applies to files archived from now on, so nothing
+// is ever deleted earlier than the user was told.
+func (app *App) SaveArchiveSettings(autoDeleteDays string) error {
+	newDays, validChoice := archiveAutoDeleteChoices[autoDeleteDays]
+	if !validChoice {
+		return fmt.Errorf("unknown archive setting %q", autoDeleteDays)
+	}
+	if app.db == nil {
+		return fmt.Errorf("database is not ready")
+	}
+	if _, saveError := app.db.Exec(`INSERT INTO app_settings (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, archiveAutoDeleteSettingKey, autoDeleteDays); saveError != nil {
+		return saveError
+	}
+
+	if newDays == 0 {
+		// Off: nothing in the archive is deleted automatically any more.
+		app.db.Exec("UPDATE archived_files SET auto_delete = 0 WHERE status IN (?, ?, ?)",
+			archiveStatusOK, archiveStatusChanged, archiveStatusMissing)
+	} else {
+		// Push auto-delete dates later when the new period is longer. Files that
+		// were kept with Off stay kept, because switching from Off is shorter.
+		rows, queryError := app.db.Query("SELECT id, archived_at, retain_until FROM archived_files WHERE auto_delete = 1 AND status IN (?, ?, ?)",
+			archiveStatusOK, archiveStatusChanged, archiveStatusMissing)
+		if queryError != nil {
+			return queryError
+		}
+		type extension struct {
+			id          int64
+			retainUntil string
+		}
+		var extensions []extension
+		for rows.Next() {
+			var archiveID int64
+			var archivedAtText, retainUntilText string
+			if rows.Scan(&archiveID, &archivedAtText, &retainUntilText) != nil {
+				continue
+			}
+			archivedAt, _ := time.Parse(time.RFC3339, archivedAtText)
+			currentUntil, _ := time.Parse(time.RFC3339, retainUntilText)
+			if newUntil := archivedAt.Add(time.Duration(newDays) * 24 * time.Hour); newUntil.After(currentUntil) {
+				extensions = append(extensions, extension{archiveID, newUntil.UTC().Format(time.RFC3339)})
+			}
+		}
+		rows.Close()
+		for _, longer := range extensions {
+			app.db.Exec("UPDATE archived_files SET retain_until = ? WHERE id = ?", longer.retainUntil, longer.id)
+		}
+	}
+	app.notifyArchiveChange("")
+	return nil
+}
+
+// cleanUpExpiredArchives deletes copies whose auto-delete date has passed.
+func (app *App) cleanUpExpiredArchives() {
+	if app.db == nil {
+		return
+	}
+	rows, queryError := app.db.Query(`SELECT id, archive_path, file_name FROM archived_files
+		WHERE auto_delete = 1 AND status IN (?, ?, ?) AND retain_until <= ?`,
+		archiveStatusOK, archiveStatusChanged, archiveStatusMissing, time.Now().UTC().Format(time.RFC3339))
+	if queryError != nil {
+		fmt.Println("Archive cleanup error:", queryError)
+		return
+	}
+	type expiredCopy struct {
+		id                    int64
+		archivePath, fileName string
+	}
+	var expiredCopies []expiredCopy
+	for rows.Next() {
+		var copyRow expiredCopy
+		if rows.Scan(&copyRow.id, &copyRow.archivePath, &copyRow.fileName) == nil {
+			expiredCopies = append(expiredCopies, copyRow)
+		}
+	}
+	rows.Close()
+	for _, copyRow := range expiredCopies {
+		app.removeArchivedCopy(copyRow.id, copyRow.archivePath, copyRow.fileName, "auto-deleted", "Deleted automatically after the archive period")
+	}
+}
+
+// runArchiveMaintenance checks the archive and removes expired copies at
+// startup and then every hour, until the app closes.
+func (app *App) runArchiveMaintenance(stopSignal <-chan struct{}) {
+	// Wait a moment so startup work, like device registration, finishes first.
+	select {
+	case <-time.After(5 * time.Second):
+	case <-stopSignal:
+		return
+	}
+	hourlyTicker := time.NewTicker(time.Hour)
+	defer hourlyTicker.Stop()
+	for {
+		if _, archiveCheckError := app.CheckArchive(); archiveCheckError != nil {
+			fmt.Println("Archive check error:", archiveCheckError)
+		}
+		app.cleanUpExpiredArchives()
+		select {
+		case <-hourlyTicker.C:
+		case <-stopSignal:
+			return
+		}
+	}
+}
+
+// getAppSetting reads one saved setting, or returns the default.
+func (app *App) getAppSetting(key string, defaultValue string) string {
+	if app.db == nil {
+		return defaultValue
+	}
+	var value string
+	if app.db.QueryRow("SELECT value FROM app_settings WHERE key = ?", key).Scan(&value) != nil {
+		return defaultValue
+	}
+	return value
 }
 
 // CheckArchive re-hashes every archived copy and reports whether it is
@@ -458,13 +648,16 @@ func logArchiveEvent(databaseTransaction *sql.Tx, archiveID int64, event string,
 	return insertError
 }
 
-// notifyArchiveChange tells the frontend to refresh the archive and activity list.
+// notifyArchiveChange tells the frontend to refresh the archive, and adds one
+// line to Recent Activity when there is a message.
 func (app *App) notifyArchiveChange(message string) {
 	if app.ctx == nil {
 		return
 	}
 	runtime.EventsEmit(app.ctx, "archive-change")
-	runtime.EventsEmit(app.ctx, "file-change", message)
+	if message != "" {
+		runtime.EventsEmit(app.ctx, "file-change", message)
+	}
 }
 
 // writeChunksInOrder writes chunk_0, chunk_1, ... into the output file
