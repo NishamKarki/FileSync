@@ -261,17 +261,19 @@ func (app *App) archiveRemovedFile(filePath string, reason string) error {
 
 	// Record the archive and mark the file as archived (never delete the row).
 	deviceID := app.localDeviceID()
-	databaseTransaction, transactionError := app.db.Begin()
-	if transactionError != nil {
-		return transactionError
-	}
-	defer databaseTransaction.Rollback()
+	// Read the setting before the transaction starts. The database allows only one
+	// connection, so a read through app.db inside the transaction would wait forever.
 	// The lock lasts for the chosen period, or the 15-day minimum when auto-delete is off.
 	autoDeleteDays := archiveAutoDeleteChoices[app.getAppSetting(archiveAutoDeleteSettingKey, archiveAutoDeleteDefault)]
 	lockDays := autoDeleteDays
 	if lockDays < minimumArchiveLockDays {
 		lockDays = minimumArchiveLockDays
 	}
+	databaseTransaction, transactionError := app.db.Begin()
+	if transactionError != nil {
+		return transactionError
+	}
+	defer databaseTransaction.Rollback()
 	archivedAtText := archivedAt.UTC().Format(time.RFC3339)
 	retainUntilText := archivedAt.Add(time.Duration(lockDays) * 24 * time.Hour).UTC().Format(time.RFC3339)
 	insertResult, insertError := databaseTransaction.Exec(`INSERT INTO archived_files
