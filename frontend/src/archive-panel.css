@@ -1,0 +1,272 @@
+/* Author: Santosh Tripathee
+   Obsidian-slate native <dialog> styling for Archived files */
+
+.archive-dialog {
+    width: min(780px, calc(100vw - 32px));
+    max-height: min(740px, calc(100vh - 48px));
+    margin: auto;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
+    background: #13161d;
+    color: #f3f4f6;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    transition: opacity 140ms ease, transform 140ms ease, display 140ms allow-discrete, overlay 140ms allow-discrete;
+}
+@starting-style {
+    .archive-dialog[open] {
+        opacity: 0;
+        transform: translateY(6px) scale(0.985);
+    }
+}
+.archive-dialog:not([open]) {
+    display: none;
+}
+.archive-dialog::backdrop {
+    background: rgba(8, 10, 14, 0.74);
+    backdrop-filter: blur(5px);
+}
+
+.archive-panel-shell {
+    display: flex;
+    flex-direction: column;
+    max-height: min(740px, calc(100vh - 48px));
+}
+.archive-panel-title {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 18px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    background: #101319;
+}
+.archive-title-left {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+}
+.archive-title-icon {
+    margin-top: 2px;
+    color: #3b82f6;
+}
+.archive-panel-title h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: #f3f4f6;
+}
+#archive-panel-subtitle {
+    margin: 3px 0 0;
+    color: #9ca3af;
+    font-size: 12px;
+}
+.archive-close {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    background: #181c25;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    color: #d1d5db;
+}
+.archive-close:hover {
+    color: #f3f4f6;
+    background: rgba(255, 255, 255, 0.06);
+}
+
+/* Three summary tiles */
+.archive-summary {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1.4fr;
+    gap: 10px;
+    padding: 14px 18px;
+}
+.archive-tile {
+    padding: 10px 12px;
+    background: #0c0e12;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+}
+.archive-tile p { margin: 0; }
+.archive-tile p:first-child { color: #9ca3af; font-size: 11px; font-weight: 500; }
+.archive-tile p:last-child {
+    margin-top: 2px;
+    font-size: 17px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.archive-check-tile {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.archive-check-tile p:last-child { font-size: 13px; }
+.archive-check-tile button {
+    height: 28px;
+    padding: 0 11px;
+    background: #181c25;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    color: #f3f4f6;
+    font-size: 12px;
+    font-weight: 500;
+}
+.archive-check-tile button:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.archive-good { color: #34d399; }
+
+#archive-panel-status {
+    margin: 0 18px;
+    font-size: 12.5px;
+    color: #34d399;
+}
+#archive-panel-status:not(:empty) { margin-bottom: 10px; }
+#archive-panel-status.archive-status-error { color: #fca5a5; }
+
+.archive-list {
+    overflow-y: auto;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* One archived file row */
+.archive-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 18px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.archive-type {
+    flex: 0 0 40px;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #0c0e12;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 7px;
+    color: #9ca3af;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+}
+.archive-type-problem {
+    border-color: color-mix(in srgb, #ef4444 45%, transparent);
+    color: #fca5a5;
+}
+
+.archive-details { flex: 1; min-width: 0; }
+.archive-name-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.archive-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #f3f4f6;
+    overflow-wrap: anywhere;
+}
+.archive-meta {
+    margin: 3px 0 0;
+    color: #9ca3af;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+.archive-lock {
+    margin: 3px 0 0;
+    color: #6b7280;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+}
+.archive-lock-problem { color: #fca5a5; }
+
+/* Status badges */
+.archive-badge {
+    padding: 1px 8px;
+    border-radius: 9999px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.archive-badge-good {
+    background: color-mix(in srgb, #10b981 16%, transparent);
+    color: #34d399;
+}
+.archive-badge-info {
+    background: color-mix(in srgb, #3b82f6 16%, transparent);
+    color: #60a5fa;
+}
+.archive-badge-warn {
+    background: color-mix(in srgb, #f59e0b 16%, transparent);
+    color: #fbbf24;
+}
+.archive-badge-bad {
+    background: color-mix(in srgb, #ef4444 16%, transparent);
+    color: #fca5a5;
+}
+
+/* Restore and Delete buttons */
+.archive-actions { display: flex; gap: 8px; }
+.archive-primary {
+    height: 30px;
+    padding: 0 12px;
+    background: #3b82f6;
+    border: 1px solid color-mix(in srgb, #ffffff 14%, #3b82f6);
+    border-radius: 6px;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+}
+.archive-primary:hover:not(:disabled) { background: #2563eb; }
+
+.archive-delete {
+    height: 30px;
+    padding: 0 11px;
+    background: #181c25;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    color: #d1d5db;
+    font-size: 12px;
+    font-weight: 500;
+}
+.archive-delete:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
+.archive-delete-confirm {
+    border-color: color-mix(in srgb, #ef4444 55%, transparent);
+    color: #fca5a5;
+    background: color-mix(in srgb, #ef4444 14%, #181c25);
+}
+.archive-primary:disabled,
+.archive-delete:disabled {
+    background: transparent;
+    border-color: rgba(255, 255, 255, 0.08);
+    color: #6b7280;
+    cursor: default;
+}
+
+.archive-empty {
+    padding: 32px 18px;
+    text-align: center;
+    color: #9ca3af;
+}
+.archive-empty p { margin: 4px 0; font-size: 12.5px; }
+.archive-empty-title {
+    color: #f3f4f6;
+    font-size: 14px !important;
+    font-weight: 600;
+}
+
+@media (max-width: 600px) {
+    .archive-summary { grid-template-columns: 1fr; }
+    .archive-row { flex-wrap: wrap; }
+}

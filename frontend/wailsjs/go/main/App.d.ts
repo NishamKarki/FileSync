@@ -7,9 +7,13 @@ import {fsnotify} from '../models';
 
 export function AddFiles():Promise<main.FileImportResult>;
 
+export function CheckArchive():Promise<main.ArchiveCheckSummary>;
+
 export function ChunkFile(arg1:string):Promise<Array<main.Chunk>>;
 
 export function ConfigureCoordinator(arg1:boolean,arg2:string,arg3:string):Promise<void>;
+
+export function DeleteArchivedFilePermanently(arg1:number):Promise<void>;
 
 export function DiscoverDevices():Promise<Array<network.Device>>;
 
@@ -17,9 +21,15 @@ export function FetchMissingChunkFromPeers(arg1:context.Context,arg2:string,arg3
 
 export function FileWatcher(arg1:string):Promise<void>;
 
+export function GetArchiveSettings():Promise<main.ArchiveSettings>;
+
+export function GetArchivedFiles():Promise<Array<main.ArchivedFile>>;
+
 export function GetAutoSync():Promise<boolean>;
 
 export function GetChunkSize():Promise<number>;
+
+export function GetConflictDetails(arg1:number):Promise<main.ConflictDetails>;
 
 export function GetConflicts():Promise<Array<main.ConflictRecord>>;
 
@@ -42,6 +52,10 @@ export function ReconstructFile(arg1:string):Promise<void>;
 export function RemoveRegisteredDevice(arg1:string):Promise<void>;
 
 export function ResolveConflict(arg1:number,arg2:string):Promise<main.ConflictResolution>;
+
+export function RestoreArchivedFile(arg1:number):Promise<string>;
+
+export function SaveArchiveSettings(arg1:string):Promise<void>;
 
 export function ScheduleFileProcessing(arg1:string):Promise<void>;
 

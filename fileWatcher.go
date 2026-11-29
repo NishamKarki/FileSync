@@ -89,9 +89,12 @@ func (app *App) HandleFileEvent(fileWatcherEvent fsnotify.Event) {
 		)
 
 		// Notify the frontend the file created event
-		runtime.EventsEmit(
-			app.ctx, "file-change", "Created: "+fileName,
-		)
+		// Santosh Tripathee: a restored file already gets a "Restored" line
+		if !wasJustRestored(fileWatcherEvent.Name) {
+			runtime.EventsEmit(
+				app.ctx, "file-change", "Created: "+fileName,
+			)
+		}
 	}
 
 	// Check for Files Write (modified) event
@@ -111,94 +114,23 @@ func (app *App) HandleFileEvent(fileWatcherEvent fsnotify.Event) {
 	}
 
 	// Check for Files rename event
-	// Check for file rename event.
+	// Santosh Tripathee: a rename, a move out of the folder, or a delete to the
+	// Recycle Bin all show up as a rename. Instead of deleting the old chunks and
+	// the database row, the file is archived if it is still gone after a moment.
 	if fileWatcherEvent.Op&fsnotify.Rename != 0 {
-
-		fmt.Println(
-			"RENAME:",
-			fileName,
-		)
-
-		// Remove the old chunk folder.
-		oldChunkFolder :=
-			filepath.Join(
-				app.chunkStoragePath,
-				fileName,
-			)
-
-		chunkFolderRemovalError :=
-			os.RemoveAll(oldChunkFolder)
-		if app.chunkIndex != nil {
-			app.chunkIndex.RemoveDir(oldChunkFolder)
-		}
-
-		if chunkFolderRemovalError != nil {
-			fmt.Println(
-				"Old chunk folder removal error:",
-				chunkFolderRemovalError,
-			)
-		}
-
-		// Remove the old reconstructed copy if one exists.
-		oldReconstructedFile :=
-			filepath.Join(
-				app.reconstructedFilesPath,
-				fileName,
-			)
-
-		reconstructedFileRemovalError :=
-			os.Remove(oldReconstructedFile)
-
-		if reconstructedFileRemovalError != nil &&
-			!os.IsNotExist(reconstructedFileRemovalError) {
-
-			fmt.Println(
-				"Old reconstructed file removal error:",
-				reconstructedFileRemovalError,
-			)
-		}
-
-		// Remove metadata belonging to the old file name.
-		relativePath, relativePathError :=
-			filepath.Rel(
-				app.syncFolderPath,
-				fileWatcherEvent.Name,
-			)
-
-		if relativePathError == nil {
-			app.cleanupLocalFileRecord(relativePath, fileWatcherEvent.Name)
-		}
-
-		// Notify the frontend.
-		runtime.EventsEmit(
-			app.ctx,
-			"file-change",
-			"Renamed: "+fileName,
-		)
+		fmt.Println("RENAME:", fileName)
+		app.scheduleArchiveCheck(fileWatcherEvent.Name, "renamed or moved")
+		// Recent Activity gets one line from archive.go once the file is archived
 	}
 
 	// Check for Files delete event
 	if fileWatcherEvent.Op&fsnotify.Remove != 0 {
 		fmt.Println("REMOVE:", fileName)
 
-		// Remove local chunk cache, reconstructed copy, and metadata for the deleted file.
-		removedChunkDir := filepath.Join(app.chunkStoragePath, fileName)
-		_ = os.RemoveAll(removedChunkDir)
-		if app.chunkIndex != nil {
-			app.chunkIndex.RemoveDir(removedChunkDir)
-		}
-		if err := os.Remove(filepath.Join(app.reconstructedFilesPath, fileName)); err != nil && !os.IsNotExist(err) {
-			fmt.Println("Removed file cleanup error:", err)
-		}
-		relativePath, relativePathError := filepath.Rel(app.syncFolderPath, fileWatcherEvent.Name)
-		if relativePathError == nil {
-			app.cleanupLocalFileRecord(relativePath, fileWatcherEvent.Name)
-		}
-
-		// Notify the frontend the file deleted event
-		runtime.EventsEmit(
-			app.ctx, "file-change", "Removed: "+fileName,
-		)
+		// Santosh Tripathee: keep the database row and archive the file
+		// instead of deleting its record.
+		app.scheduleArchiveCheck(fileWatcherEvent.Name, "deleted")
+		// Recent Activity gets one line from archive.go once the file is archived
 	}
 
 }
@@ -280,6 +212,9 @@ func (app *App) ScheduleFileProcessing(filePath string) {
 				return
 			}
 
+			// Santosh Tripathee: the file exists again, so its record is active.
+			app.clearArchivedMark(fileName)
+
 			// Reconstruct the complete file from the stored chunks.
 			reconstructionError :=
 				app.ReconstructFile(fileName)
@@ -301,23 +236,4 @@ func (app *App) ScheduleFileProcessing(filePath string) {
 
 	// Allow other go routine to access the timer
 	app.timerMutex.Unlock()
-}
-
-// cleanupLocalFileRecord deletes file metadata, version history, remote hash marker,
-// and refreshes the coordinator chunk inventory after a rename or delete.
-func (app *App) cleanupLocalFileRecord(relativePath, fullPath string) {
-	// Remove the remote-application marker for this local path.
-	if app.remoteFileHashes != nil {
-		delete(app.remoteFileHashes, filepath.Clean(fullPath))
-	}
-	// Delete dependent metadata before removing the parent file row.
-	if app.db != nil {
-		_, _ = app.db.Exec("DELETE FROM chunks WHERE file_version_id IN (SELECT id FROM file_versions WHERE file_id = ?)", relativePath)
-		_, _ = app.db.Exec("DELETE FROM file_versions WHERE file_id = ?", relativePath)
-		if _, err := app.db.Exec("DELETE FROM files WHERE id = ?", relativePath); err != nil {
-			fmt.Println("File metadata removal error:", err)
-		}
-	}
-	// Update the coordinator after this device no longer stores the file chunks.
-	app.scheduleLocalChunkInventoryReport()
 }

@@ -432,6 +432,9 @@ func (app *App) startup(ctx context.Context) {
 	// Start the local HTTP Server
 	// Reconstruction implementation: Nisham Karki
 	go network.StartServer(serviceCtx, "8080", app.completeIncomingTransfer, app.deviceRegistry, app.scheduleLocalChunkInventoryReport, app.prepareFileMetadataForPeer)
+
+	// Santosh Tripathee: check the archive and remove expired copies, now and every hour
+	go app.runArchiveMaintenance(serviceCtx.Done())
 }
 
 // Rabindra Neupane

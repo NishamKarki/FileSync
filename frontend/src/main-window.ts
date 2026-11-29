@@ -32,6 +32,7 @@ import './main-window.css';
 import {
     Activity,
     AlertTriangle,
+    Archive,
     ArrowLeftRight,
     CheckCircle2,
     ChevronDown,
@@ -43,6 +44,7 @@ import {
     RefreshCw,
     Search,
     Send,
+    Settings,
     SlidersHorizontal,
     Trash2,
     createLucideIcon,
@@ -51,6 +53,9 @@ import {
 
 // Santosh Tripathee - conflict notification and modal dialog
 import { setupConflictPanel } from './conflict-panel';
+// Santosh Tripathee - archive panel and settings page
+import { setupArchivePanel } from './archive-panel';
+import { setupSettingsPage } from './settings-page';
 
 // Desktop utility shell markup
 document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
@@ -74,6 +79,14 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                 <button id="conflicts-button" class="sidebar-conflicts" type="button">
                     <span id="nav-conflicts-icon" class="nav-icon-slot"></span>
                     <span>Conflicts</span>
+                </button>
+                <button id="archive-button" class="sidebar-action" type="button">
+                    <span id="nav-archive-icon" class="nav-icon-slot"></span>
+                    <span>Archive</span>
+                </button>
+                <button id="settings-button" class="sidebar-action" type="button">
+                    <span id="nav-settings-icon" class="nav-icon-slot"></span>
+                    <span>Settings</span>
                 </button>
             </nav>
             <section class="local-node-card" aria-label="Local FileSync node">
@@ -294,6 +307,8 @@ mountIcon('#brand-icon', ArrowLeftRight, { size: 16, strokeWidth: 2 });
 mountIcon('#nav-sync-icon', FolderSync, { size: 16 });
 mountIcon('#nav-connections-icon', Network, { size: 16 });
 mountIcon('#nav-conflicts-icon', AlertTriangle, { size: 16 });
+mountIcon('#nav-archive-icon', Archive, { size: 16 });
+mountIcon('#nav-settings-icon', Settings, { size: 16 });
 mountIcon('#banner-alert-icon', AlertTriangle, { size: 16 });
 mountIcon('#add-files-icon', Plus, { size: 16 });
 mountIcon('#empty-state-icon', FileIcon, { size: 22, strokeWidth: 1.5 });
@@ -1544,3 +1559,5 @@ window.addEventListener('beforeunload', () => {
 
 // Santosh Tripathee - sets up the Conflicts button, modal dialog, and toast notice (conflict-panel.ts)
 setupConflictPanel();
+setupArchivePanel();
+setupSettingsPage();
