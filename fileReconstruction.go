@@ -97,6 +97,7 @@ func (app *App) ReconstructFile(fileName string) error {
 		"FILE INTEGRITY VERIFIED:",
 		fileName,
 	)
+	app.emitSystemLog("info", "Integrity", "Reconstructed and SHA-256 verified "+fileName)
 
 	return nil
 }

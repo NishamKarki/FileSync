@@ -83,6 +83,30 @@ func (app *App) SyncFile(address, fileName string) (*SyncResult, error) {
 // sendPreparedFile prepares one stable snapshot and runs incremental or benchmark transfer.
 // Both modes use Santosh's conflict metadata and verified acknowledgements.
 func (app *App) sendPreparedFile(address, fileName string, whole bool) (syncResult *SyncResult, syncError error) {
+	// Record one start and one outcome entry instead of logging thousands of individual chunks.
+	transferMode := "incremental"
+	if whole {
+		transferMode = "whole-file benchmark"
+	}
+	app.emitSystemLog("info", "Transfer", fmt.Sprintf("Started %s sync of %s to %s", transferMode, fileName, address))
+	defer func() {
+		if syncError != nil {
+			app.emitSystemLog("error", "Transfer", fmt.Sprintf("%s sync of %s failed: %v", transferMode, fileName, syncError))
+			return
+		}
+		if syncResult == nil {
+			return
+		}
+		if syncResult.ConflictFile != "" {
+			app.emitSystemLog("warn", "Conflict", fmt.Sprintf("Sync of %s preserved both versions as %s", fileName, syncResult.ConflictFile))
+			return
+		}
+		if syncResult.KeepLocal {
+			app.emitSystemLog("warn", "Transfer", fmt.Sprintf("Peer kept its newer version of %s", fileName))
+			return
+		}
+		app.emitSystemLog("info", "Transfer", fmt.Sprintf("Verified %s: sent %d of %d chunks (%d bytes), base updated: %t", fileName, syncResult.ChunksSent, syncResult.TotalChunks, syncResult.ChunkBytesSent, syncResult.BaseUpdated))
+	}()
 	// Lock transfer work so two outgoing syncs cannot mix progress and state.
 	if !app.transferMutex.TryLock() {
 		return nil, fmt.Errorf("another file transfer is already running")
@@ -504,6 +528,7 @@ func (app *App) startup(ctx context.Context) {
 
 	if databaseInitializationError != nil {
 		fmt.Println("Database setup failed:", databaseInitializationError)
+		app.emitSystemLog("error", "Startup", "Database initialization failed: "+databaseInitializationError.Error())
 		return
 	}
 	app.db = database
@@ -516,6 +541,7 @@ func (app *App) startup(ctx context.Context) {
 	}
 	if deviceRegistryOpeningError != nil {
 		fmt.Println("Device registration setup failed:", deviceRegistryOpeningError)
+		app.emitSystemLog("error", "Startup", "Device registration setup failed: "+deviceRegistryOpeningError.Error())
 	}
 
 	// Initialize FileWatcher function and start monitoring "Synced Files" folder at startup
@@ -527,6 +553,7 @@ func (app *App) startup(ctx context.Context) {
 
 	// Santosh Tripathee: check the archive and remove expired copies, now and every hour
 	go app.runArchiveMaintenance(serviceContext.Done())
+	app.emitSystemLog("info", "Startup", fmt.Sprintf("FileSync ready; watching %s with %d-byte chunks", app.syncFolderPath, app.effectiveChunkSize()))
 }
 
 // Rabindra Neupane
@@ -537,7 +564,17 @@ func (app *App) ConfigureCoordinator(coordinator bool, address string, pairingCo
 		return fmt.Errorf("device registration is unavailable; check startup logs")
 	}
 	// Save the new role or coordinator address.
-	return app.deviceRegistry.Configure(coordinator, address, pairingCode)
+	configurationError := app.deviceRegistry.Configure(coordinator, address, pairingCode)
+	if configurationError != nil {
+		app.emitSystemLog("error", "Registration", "Role configuration failed: "+configurationError.Error())
+		return configurationError
+	}
+	if coordinator {
+		app.emitSystemLog("info", "Registration", "This device started as the coordinator")
+	} else {
+		app.emitSystemLog("info", "Registration", "This device switched to client mode")
+	}
+	return nil
 }
 
 // Rabindra Neupane
@@ -548,7 +585,13 @@ func (app *App) StartCoordinatorPairing() (network.PairingStatus, error) {
 		return network.PairingStatus{}, fmt.Errorf("device registration is unavailable")
 	}
 	// Open the secure pairing window on the local coordinator.
-	return app.deviceRegistry.StartPairing()
+	pairingStatus, pairingError := app.deviceRegistry.StartPairing()
+	if pairingError != nil {
+		app.emitSystemLog("error", "Pairing", "Could not open pairing window: "+pairingError.Error())
+		return pairingStatus, pairingError
+	}
+	app.emitSystemLog("info", "Pairing", "Secure pairing window opened for two minutes")
+	return pairingStatus, nil
 }
 
 // Rabindra Neupane
@@ -570,7 +613,13 @@ func (app *App) RemoveRegisteredDevice(deviceID string) error {
 		return fmt.Errorf("device registration is unavailable")
 	}
 	// Remove the selected device and invalidate its future signed requests.
-	return app.deviceRegistry.RevokeDevice(deviceID)
+	revocationError := app.deviceRegistry.RevokeDevice(deviceID)
+	if revocationError != nil {
+		app.emitSystemLog("error", "Registration", "Device revocation failed: "+revocationError.Error())
+		return revocationError
+	}
+	app.emitSystemLog("warn", "Registration", "A registered device was revoked")
+	return nil
 }
 
 // Rabindra Neupane
@@ -621,14 +670,22 @@ func (app *App) shutdown(ctx context.Context) {
 // completeIncomingTransfer applies a receiver transfer after chunk verification.
 func (app *App) completeIncomingTransfer(metadata network.FileMetadata, chunkRoot string) error {
 	// Apply the verified staged chunks through receiver conflict handling.
-	return app.applyIncomingTransfer(metadata, chunkRoot)
+	applyError := app.applyIncomingTransfer(metadata, chunkRoot)
+	if applyError != nil {
+		app.emitSystemLog("error", "Receiver", fmt.Sprintf("Incoming %s could not be applied: %v", metadata.FileName, applyError))
+		return applyError
+	}
+	app.emitSystemLog("info", "Receiver", fmt.Sprintf("Received and SHA-256 verified %s (%d chunks)", metadata.FileName, len(metadata.ChunkHashes)))
+	return nil
 }
 
 // Rabindra Neupane
 // DiscoverDevices scans the local subnet for FileSync devices.
 func (app *App) DiscoverDevices() []network.Device {
 	// Scan the local subnet through the network package.
-	return network.DiscoverDevices()
+	devices := network.DiscoverDevices()
+	app.emitSystemLog("info", "Discovery", fmt.Sprintf("LAN discovery found %d FileSync device(s)", len(devices)))
+	return devices
 }
 
 // Rabindra Neupane
@@ -645,6 +702,11 @@ func (app *App) SetAutoSync(enabled bool, targetAddress string) {
 	app.autoSyncEnabled = enabled
 	app.autoSyncTarget = strings.TrimSpace(targetAddress)
 	app.autoSyncMutex.Unlock()
+	if enabled {
+		app.emitSystemLog("info", "Auto-Sync", "Automatic sync enabled")
+	} else {
+		app.emitSystemLog("info", "Auto-Sync", "Automatic sync disabled")
+	}
 }
 
 // Rabindra Neupane
@@ -816,6 +878,7 @@ func (app *App) PullFile(address string, fileName string) (*SyncResult, error) {
 		app.scheduleLocalChunkInventoryReport()
 	}
 	result.BaseUpdated = true
+	app.emitSystemLog("info", "Peer Pull", fmt.Sprintf("Fetched and verified %s: downloaded %d of %d chunks (%d bytes)", fileName, result.ChunksSent, result.TotalChunks, result.ChunkBytesSent))
 	return result, nil
 }
 

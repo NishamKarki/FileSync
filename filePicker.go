@@ -65,6 +65,14 @@ func (app *App) importFiles(selectedFilePaths []string) *FileImportResult {
 			seen[name] = true
 		}
 	}
+	// Record one summary for the complete import operation without exposing source paths.
+	if len(selectedFilePaths) > 0 {
+		level := "info"
+		if len(result.Errors) > 0 {
+			level = "warn"
+		}
+		app.emitSystemLog(level, "Workspace", fmt.Sprintf("Imported %d of %d selected file(s)", len(result.Names), len(selectedFilePaths)))
+	}
 	// Return all successful imports and individual failures.
 	return result
 }
@@ -272,6 +280,7 @@ func (app *App) SaveSyncedFileToComputer(fileName string) (string, error) {
 	if fileSavingError := copyFileToComputer(sourcePath, destinationPath, sourceInformation.Mode()); fileSavingError != nil {
 		return "", fileSavingError
 	}
+	app.emitSystemLog("info", "Workspace", "Downloaded "+fileName+" to the computer")
 	return destinationPath, nil
 }
 

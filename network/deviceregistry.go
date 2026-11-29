@@ -394,11 +394,17 @@ func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress
 	// Normalize the value entered by the user.
 	coordinatorAddress = strings.TrimSpace(coordinatorAddress)
 	pairingCode = strings.TrimSpace(pairingCode)
-	// Clear the address in coordinator mode or validate a remote address.
+	// Clear the address in coordinator mode or validate an optional remote address.
 	if isCoordinator {
 		coordinatorAddress = ""
-	} else if coordinatorAddressValidationError := validateCoordinatorAddress(coordinatorAddress); coordinatorAddressValidationError != nil {
-		return coordinatorAddressValidationError
+	} else if coordinatorAddress != "" {
+		if coordinatorAddressValidationError := validateCoordinatorAddress(coordinatorAddress); coordinatorAddressValidationError != nil {
+			return coordinatorAddressValidationError
+		}
+	}
+	// Require a coordinator address whenever a client submits a pairing code.
+	if !isCoordinator && pairingCode != "" && coordinatorAddress == "" {
+		return fmt.Errorf("enter a coordinator address before using a pairing code")
 	}
 	// Validate the optional code before saving client configuration.
 	if !isCoordinator && pairingCode != "" {
@@ -428,6 +434,12 @@ func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress
 	}
 	// Store the selected role and coordinator address in the copied settings.
 	updatedSettings.Coordinator, updatedSettings.CoordinatorAddress = isCoordinator, coordinatorAddress
+	// Close every coordinator-only pairing window immediately when changing to Client.
+	if !isCoordinator {
+		registry.activePairingCode = ""
+		registry.activePairingUntil = time.Time{}
+		registry.pairingAttempts = make(map[string]pairingAttempt)
+	}
 	// Save the updated settings before exposing them to the running service.
 	if settingsSavingError := registry.saveSettingsLocked(updatedSettings); settingsSavingError != nil {
 		return settingsSavingError
@@ -448,7 +460,12 @@ func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress
 	registry.registered = false
 	registry.registrationState = RegistrationRegistering
 	registry.lastError = "Registering..."
-	if !isCoordinator && pairingCode == "" && (updatedSettings.DeviceID == "" || previousRegistrationState == RegistrationRevoked) {
+	// Leave an address-less client inactive until the user selects a coordinator.
+	if !isCoordinator && coordinatorAddress == "" {
+		registry.registrationState = RegistrationNotConfigured
+		registry.pairingRetryPaused = false
+		registry.lastError = "Choose a coordinator to connect"
+	} else if !isCoordinator && pairingCode == "" && (updatedSettings.DeviceID == "" || previousRegistrationState == RegistrationRevoked) {
 		registry.registrationState = RegistrationPairingNeeded
 		registry.pairingRetryPaused = true
 		registry.lastError = "A pairing code is required"

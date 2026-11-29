@@ -102,7 +102,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
             <nav class="dashboard-tabs" aria-label="Monitoring sections">
                 <button id="activity-tab" class="dashboard-tab" type="button" aria-controls="activity-panel" aria-selected="false">
                     <span id="nav-activity-icon" class="nav-icon-slot"></span>
-                    <span>Live Activity</span>
+                    <span>Activity History</span>
                     <span class="activity-pulse sidebar-live-dot">Live</span>
                 </button>
                 <button id="system-logs-tab" class="dashboard-tab" type="button" aria-controls="system-logs-panel" aria-selected="false">
@@ -126,13 +126,14 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                     </details>
                 </div>
             </details>
-            <section class="local-node-card" aria-label="Local FileSync node">
+            <section class="local-node-card" aria-label="Open this device's connection settings" role="button" tabindex="0">
                 <span class="local-node-label">LOCAL NODE</span>
                 <strong id="sidebar-device-name">Loading device...</strong>
                 <span id="sidebar-device-address">Checking connection...</span>
                 <span id="sidebar-role" class="role-badge">Client</span>
             </section>
         </aside>
+        <div id="sidebar-resize-handle" class="sidebar-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
         <div class="workspace-shell">
             <header class="workspace-header">
                 <div>
@@ -469,7 +470,7 @@ mountIcon('#file-filter-icon', SlidersHorizontal, { size: 14 });
 
 const liveActivityCard = document.getElementById('live-activity-card');
 const workspaceActivityAnchor = document.getElementById('workspace-activity-anchor');
-const localNodeCard = document.querySelector('.local-node-card');
+const localNodeCard = document.querySelector<HTMLElement>('.local-node-card');
 const responsiveActivityMediaQuery = window.matchMedia('(max-width: 720px)');
 
 // placeLiveActivity keeps activity in the sidebar on desktop and in the workspace on compact layouts.
@@ -542,6 +543,72 @@ document.getElementById('open-connections-button')?.addEventListener('click', ()
 document.getElementById('activity-tab')?.addEventListener('click', () => showDashboardTab('activity'));
 document.getElementById('system-logs-tab')?.addEventListener('click', () => showDashboardTab('logs'));
 
+// Opens Connections and focuses the local node's active role setting without changing it.
+function openLocalNodeSettings() {
+    // Show the Connections view before locating its role selector.
+    showDashboardTab('connections');
+    // Choose the role reported by the backend instead of a pending unsaved UI selection.
+    const roleInput = document.querySelector<HTMLInputElement>(ownDeviceIsCoordinator ? '#coordinator-mode' : '#client-mode');
+    const roleCard = roleInput?.closest<HTMLElement>('.role-card');
+    // Scroll the selected role into view and briefly highlight it for orientation.
+    window.requestAnimationFrame(() => {
+        roleCard?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        roleCard?.classList.add('role-card-target');
+        roleInput?.focus({ preventScroll: true });
+        window.setTimeout(() => roleCard?.classList.remove('role-card-target'), 1400);
+    });
+}
+
+localNodeCard?.addEventListener('click', openLocalNodeSettings);
+localNodeCard?.addEventListener('keydown', (keyEvent: KeyboardEvent) => {
+    // Support keyboard activation for the shortcut card.
+    if (keyEvent.key !== 'Enter' && keyEvent.key !== ' ') return;
+    keyEvent.preventDefault();
+    openLocalNodeSettings();
+});
+
+const sidebarResizeHandle = document.getElementById('sidebar-resize-handle');
+const minimumSidebarWidth = 200;
+const maximumSidebarWidth = 380;
+
+// Stores the preferred sidebar width so the desktop layout stays familiar after a restart.
+function setSidebarWidth(nextWidth: number) {
+    // Clamp the requested width so the navigation remains usable without crowding the workspace.
+    const sidebarWidth = Math.min(maximumSidebarWidth, Math.max(minimumSidebarWidth, Math.round(nextWidth)));
+    document.documentElement.style.setProperty('--sidebar-width', `${sidebarWidth}px`);
+    window.localStorage.setItem('filesync-sidebar-width', String(sidebarWidth));
+}
+
+// Restore a previously selected sidebar width when the desktop window starts.
+const savedSidebarWidth = Number(window.localStorage.getItem('filesync-sidebar-width'));
+if (Number.isFinite(savedSidebarWidth)) setSidebarWidth(savedSidebarWidth);
+
+sidebarResizeHandle?.addEventListener('pointerdown', pointerEvent => {
+    // Ignore resizing on compact layouts where the sidebar becomes a top bar.
+    if (window.matchMedia('(max-width: 720px)').matches) return;
+    // Track pointer movement until the mouse or finger is released.
+    sidebarResizeHandle.setPointerCapture(pointerEvent.pointerId);
+    document.body.classList.add('is-resizing-sidebar');
+    const resizeSidebar = (moveEvent: PointerEvent) => setSidebarWidth(moveEvent.clientX);
+    const stopResizingSidebar = () => {
+        document.body.classList.remove('is-resizing-sidebar');
+        sidebarResizeHandle.removeEventListener('pointermove', resizeSidebar);
+        sidebarResizeHandle.removeEventListener('pointerup', stopResizingSidebar);
+        sidebarResizeHandle.removeEventListener('pointercancel', stopResizingSidebar);
+    };
+    sidebarResizeHandle.addEventListener('pointermove', resizeSidebar);
+    sidebarResizeHandle.addEventListener('pointerup', stopResizingSidebar);
+    sidebarResizeHandle.addEventListener('pointercancel', stopResizingSidebar);
+});
+
+sidebarResizeHandle?.addEventListener('keydown', (keyEvent: KeyboardEvent) => {
+    // Support precise keyboard resizing for accessibility.
+    if (keyEvent.key !== 'ArrowLeft' && keyEvent.key !== 'ArrowRight') return;
+    keyEvent.preventDefault();
+    const currentWidth = Number.parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width'), 10) || 220;
+    setSidebarWidth(currentWidth + (keyEvent.key === 'ArrowRight' ? 12 : -12));
+});
+
 // Rabindra Neupane
 // Scans the local network for a coordinator when the user clicks Find Coordinator.
 async function findCoordinator() {
@@ -581,6 +648,7 @@ let activePairingCode = '';
 let pairingBlockedUntil = 0;
 let pairingAttemptsRemaining = 5;
 let registrationTabInitialized = false;
+let lastLoggedRegistrationState = '';
 let latestRegisteredDevices: ListedDevice[] = [];
 let registrationRetryUntil = 0;
 let localRegistrationIsReady = false;
@@ -979,13 +1047,10 @@ function renderRegistrationStatus(
         : 0;
     renderPairingLockout();
 
-    if (!registrationStatus.configured) {
-        registrationContainer.textContent = 'Choose Coordinator role or enter a coordinator address.';
-        return;
-    }
-
     const stateMessages: Record<string, string> = {
-        'not-configured': 'Not configured',
+        'not-configured': registrationStatus.coordinator
+            ? 'Not started — click Start Coordinator'
+            : 'Not connected — choose a coordinator',
         'pairing-required': pairingBlockedUntil > Date.now()
             ? 'Registration temporarily blocked'
             : pairingAttemptsRemaining < 5
@@ -1003,7 +1068,7 @@ function renderRegistrationStatus(
     appendDetailRows(registrationContainer, [
         ['Role', registrationStatus.coordinator ? 'Coordinator' : 'Client'],
         ['Device name', registrationStatus.deviceName || 'Unknown device'],
-        ['Coordinator', registrationStatus.coordinatorAddress || 'Connecting'],
+        ['Coordinator', registrationStatus.coordinator ? registrationStatus.coordinatorAddress || 'This device' : registrationStatus.coordinatorAddress || 'Not selected'],
         ['Status', statusLabel],
         ['Device ID', registrationStatus.deviceId || 'Not assigned']
     ]);
@@ -1070,6 +1135,25 @@ async function refreshRegistration() {
         ownDeviceIsCoordinator = registrationStatus.coordinator;
         localRegistrationIsReady = registrationStatus.registered;
 
+        // Log registration only when its meaningful state changes, not on every five-second refresh.
+        const registrationStateKey = [
+            registrationStatus.coordinator ? 'coordinator' : 'client',
+            registrationStatus.configured ? 'configured' : 'not-configured',
+            registrationStatus.registered ? 'registered' : 'not-registered',
+            registrationStatus.state || '',
+        ].join(':');
+        if (registrationStateKey !== lastLoggedRegistrationState) {
+            lastLoggedRegistrationState = registrationStateKey;
+            const roleName = registrationStatus.coordinator ? 'Coordinator' : 'Client';
+            if (registrationStatus.registered) {
+                appendSystemLog('info', `${roleName} registration is active and authenticated`);
+            } else if (registrationStatus.configured) {
+                appendSystemLog('warn', `${roleName} registration is configured but not connected`);
+            } else {
+                appendSystemLog('info', `${roleName} role selected; registration is not configured`);
+            }
+        }
+
         const sidebarDeviceName = document.getElementById('sidebar-device-name');
         const sidebarDeviceAddress = document.getElementById('sidebar-device-address');
         const sidebarRoleBadge = document.getElementById('sidebar-role');
@@ -1112,6 +1196,12 @@ async function refreshRegistration() {
         if (registrationStatus.coordinator) await refreshPairingStatus();
     } catch (registrationError) {
         localRegistrationIsReady = false;
+        const registrationErrorMessage = friendlyConnectionError(registrationError);
+        const registrationErrorKey = `error:${registrationErrorMessage}`;
+        if (registrationErrorKey !== lastLoggedRegistrationState) {
+            lastLoggedRegistrationState = registrationErrorKey;
+            appendSystemLog('error', `Registration: ${registrationErrorMessage}`);
+        }
         if (registrationStatusLabel) registrationStatusLabel.textContent = friendlyConnectionError(registrationError);
         showConnectionHelp(registrationError);
         if (!showingDiscovery) {
@@ -1223,7 +1313,7 @@ function updateCoordinatorSecurityControls(isCoordinator: boolean) {
         saveCoordinatorButton.textContent = isCoordinator ? 'Start Coordinator' : 'Connect';
         saveCoordinatorButton.hidden = coordinatorStarted;
         if (isCoordinator && coordinatorControls) coordinatorControls.before(saveCoordinatorButton);
-        if (!isCoordinator && clientControls) clientControls.after(saveCoordinatorButton);
+        if (!isCoordinator && clientControls) clientControls.append(saveCoordinatorButton);
     }
     showPendingRole(isCoordinator);
 }
@@ -1277,10 +1367,37 @@ coordinatorModeInput?.addEventListener('change', () => {
     registrationSettingsEdited = true;
     updateCoordinatorSecurityControls(coordinatorModeInput.checked);
 });
+
+// Stops coordinator-only services as soon as the user intentionally selects Client.
+async function switchToClientMode() {
+    // Keep the role controls stable while the backend saves the new client state.
+    if (saveCoordinatorButton) saveCoordinatorButton.disabled = true;
+    try {
+        // Clear the local coordinator configuration before the user chooses a remote coordinator.
+        await ConfigureCoordinator(false, '', '');
+        registrationSettingsEdited = false;
+        showingDiscovery = false;
+        if (pairingCodeInput) pairingCodeInput.value = '';
+        // Reload Local Node and role details from the backend's confirmed state.
+        await refreshRegistration();
+    } catch (roleChangeError) {
+        // Restore the coordinator option when the requested role transition cannot be saved.
+        if (coordinatorModeInput) coordinatorModeInput.checked = true;
+        if (clientModeInput) clientModeInput.checked = false;
+        updateCoordinatorSecurityControls(true);
+        const registrationStatusLabel = document.getElementById('registration-status');
+        if (registrationStatusLabel) registrationStatusLabel.textContent = friendlyConnectionError(roleChangeError);
+    } finally {
+        // Re-enable the action after the saved role is reflected in the interface.
+        if (saveCoordinatorButton) saveCoordinatorButton.disabled = false;
+    }
+}
+
 clientModeInput?.addEventListener('change', () => {
     registrationSettingsEdited = true;
     if (clientModeInput.checked && coordinatorAddressInput) coordinatorAddressInput.value = '';
     updateCoordinatorSecurityControls(!clientModeInput.checked);
+    if (clientModeInput.checked) void switchToClientMode();
 });
 coordinatorAddressInput?.addEventListener('input', () => {
     registrationSettingsEdited = true;
@@ -2373,6 +2490,12 @@ interface SystemLogEntry {
     message: string;
 }
 
+interface BackendSystemLogEvent {
+    level: SystemLogLevel;
+    source: string;
+    message: string;
+}
+
 const MAX_MONITORING_ENTRIES = 200;
 const activityFeedEntries: ActivityFeedEntry[] = [];
 const systemLogEntries: SystemLogEntry[] = [];
@@ -2558,6 +2681,17 @@ if (hasWailsRuntime()) {
         const dropElement = document.elementFromPoint(dropX, dropY);
         if (dropElement?.closest('.file-details')) void addDroppedFilesToWorkspace(filePaths);
     }, true);
+
+    // Display important backend milestones without exposing secrets or per-chunk noise.
+    EventsOn('system-log', (logEvent: BackendSystemLogEvent) => {
+        const level: SystemLogLevel = ['info', 'warn', 'error'].includes(logEvent.level)
+            ? logEvent.level
+            : 'info';
+        const source = logEvent.source?.trim();
+        const message = logEvent.message?.trim();
+        if (!message) return;
+        appendSystemLog(level, source ? `[${source}] ${message}` : message);
+    });
 
     // Show backend chunk telemetry while a file transfer is running.
     EventsOn('transfer-progress', (progress: TransferProgressEvent) => {

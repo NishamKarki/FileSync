@@ -343,6 +343,7 @@ func (app *App) ArchiveSyncedFile(fileName string) error {
 	if removeError := os.Remove(filePath); removeError != nil && !os.IsNotExist(removeError) {
 		return removeError
 	}
+	app.emitSystemLog("info", "Archive", "Archived "+fileName+" before removing it from the workspace")
 	return nil
 }
 
@@ -439,6 +440,7 @@ func (app *App) RestoreArchivedFile(archiveID int64) (string, error) {
 	}
 	app.logArchiveEventNow(archiveID, "restored", "Restored as "+restoredName)
 	app.notifyArchiveChange("Restored: " + restoredName)
+	app.emitSystemLog("info", "Archive", "Restored "+restoredName+" to Synced Files")
 	return restoredName, nil
 }
 
@@ -472,6 +474,7 @@ func (app *App) removeArchivedCopy(archiveID int64, archivePath string, fileName
 		archiveStatusDeleted, time.Now().UTC().Format(time.RFC3339), archiveID)
 	app.logArchiveEventNow(archiveID, event, details)
 	app.notifyArchiveChange("Permanently deleted: " + fileName)
+	app.emitSystemLog("warn", "Archive", "Permanently deleted archived file "+fileName)
 	return nil
 }
 

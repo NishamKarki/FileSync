@@ -114,5 +114,6 @@ func (app *App) ResolveConflict(conflictID int64, choice string) (ConflictResolu
 	// Return the resolved file and instructions for sharing the decision.
 	resolution.FileID = conflict.FileID
 	resolution.Message = resultMessage + fmt.Sprintf(" Sync %s to the other device so it gets your decision.", conflict.FileID)
+	app.emitSystemLog("info", "Conflict", fmt.Sprintf("Resolved conflict for %s using %s", conflict.FileID, choice))
 	return resolution, nil
 }

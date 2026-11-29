@@ -271,6 +271,34 @@ func TestSecurityRoutesRequireVerifiedMTLS(t *testing.T) {
 	}
 }
 
+// TestSwitchingCoordinatorToClientStopsCoordinatorState verifies that a role switch closes pairing and disables coordinator behavior.
+func TestSwitchingCoordinatorToClientStopsCoordinatorState(t *testing.T) {
+	// Start one isolated coordinator so it has active coordinator-only state to clear.
+	node := startTestNode(t, nil)
+	if configureError := node.registry.Configure(true, "", ""); configureError != nil {
+		t.Fatal(configureError)
+	}
+	waitForRegistered(t, node.registry)
+	if _, pairingError := node.registry.StartPairing(); pairingError != nil {
+		t.Fatal(pairingError)
+	}
+
+	// Switch to an unconfigured client and require all coordinator-only state to stop.
+	if configureError := node.registry.Configure(false, "", ""); configureError != nil {
+		t.Fatal(configureError)
+	}
+	status := node.registry.Status()
+	if status.Coordinator || status.Configured || status.Registered || status.State != string(RegistrationNotConfigured) {
+		t.Fatalf("client switch left coordinator state active: %+v", status)
+	}
+	if pairingStatus := node.registry.GetPairingStatus(); pairingStatus.Active {
+		t.Fatalf("client switch left pairing open: %+v", pairingStatus)
+	}
+	if _, pairingError := node.registry.StartPairing(); pairingError == nil {
+		t.Fatal("client mode must not create a coordinator pairing code")
+	}
+}
+
 func TestRevokedDeviceRejectedAcrossCoordinatorAndPeersAndSecretsProtected(t *testing.T) {
 	coord := startTestNode(t, nil)
 	if err := coord.registry.Configure(true, "", ""); err != nil {
