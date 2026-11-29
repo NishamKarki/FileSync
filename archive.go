@@ -496,6 +496,10 @@ func (app *App) SaveArchiveSettings(autoDeleteDays string) error {
 				extensions = append(extensions, extension{archiveID, newUntil.UTC().Format(time.RFC3339)})
 			}
 		}
+		if rowIterationError := rows.Err(); rowIterationError != nil {
+			rows.Close()
+			return rowIterationError
+		}
 		rows.Close()
 		for _, longer := range extensions {
 			app.db.Exec("UPDATE archived_files SET retain_until = ? WHERE id = ?", longer.retainUntil, longer.id)
@@ -527,6 +531,11 @@ func (app *App) cleanUpExpiredArchives() {
 		if rows.Scan(&copyRow.id, &copyRow.archivePath, &copyRow.fileName) == nil {
 			expiredCopies = append(expiredCopies, copyRow)
 		}
+	}
+	if rowIterationError := rows.Err(); rowIterationError != nil {
+		fmt.Println("Archive cleanup error:", rowIterationError)
+		rows.Close()
+		return
 	}
 	rows.Close()
 	for _, copyRow := range expiredCopies {
@@ -592,6 +601,10 @@ func (app *App) CheckArchive() (ArchiveCheckSummary, error) {
 		if scanError := rows.Scan(&row.id, &row.archivePath, &row.hash, &row.status); scanError == nil {
 			archiveRows = append(archiveRows, row)
 		}
+	}
+	if rowIterationError := rows.Err(); rowIterationError != nil {
+		rows.Close()
+		return summary, rowIterationError
 	}
 	rows.Close()
 

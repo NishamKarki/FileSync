@@ -1,5 +1,6 @@
 //go:build windows
 
+// Author: Rabindra Neupane
 package network
 
 import (
@@ -13,66 +14,59 @@ import (
 
 const dpapiPrefix = "DPAPIv1:"
 
-// protectLocalSecret encrypts sensitive key material for the current Windows user with DPAPI.
+// Rabindra Neupane
+// protectLocalSecret encrypts a local key with Windows DPAPI for the signed-in user.
 func protectLocalSecret(plaintext []byte) ([]byte, error) {
-	// Keep an empty optional secret empty.
 	if len(plaintext) == 0 {
 		return nil, nil
 	}
-	// Wrap the secret for the Windows DPAPI call.
-	inBlob := windows.DataBlob{
+	inputBlob := windows.DataBlob{
 		Size: uint32(len(plaintext)),
 		Data: &plaintext[0],
 	}
-	// Encrypt the secret for the current Windows user without showing UI.
-	var outBlob windows.DataBlob
-	if err := windows.CryptProtectData(&inBlob, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &outBlob); err != nil {
-		return nil, fmt.Errorf("DPAPI protect failed: %w", err)
+	var outputBlob windows.DataBlob
+	if encryptionError := windows.CryptProtectData(&inputBlob, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &outputBlob); encryptionError != nil {
+		return nil, fmt.Errorf("DPAPI protect failed: %w", encryptionError)
 	}
-	defer windows.LocalFree(windows.Handle(unsafe.Pointer(outBlob.Data)))
+	defer windows.LocalFree(windows.Handle(unsafe.Pointer(outputBlob.Data)))
 
-	// Encode the protected bytes so they can be stored as text-safe data.
-	protectedBytes := unsafe.Slice(outBlob.Data, outBlob.Size)
-	encoded := base64.StdEncoding.EncodeToString(protectedBytes)
-	return []byte(dpapiPrefix + encoded), nil
+	protectedBytes := unsafe.Slice(outputBlob.Data, outputBlob.Size)
+	encodedSecret := base64.StdEncoding.EncodeToString(protectedBytes)
+	return []byte(dpapiPrefix + encodedSecret), nil
 }
 
-// unprotectLocalSecret decrypts Windows DPAPI-protected key material.
-func unprotectLocalSecret(stored []byte) ([]byte, error) {
-	// Keep an empty optional secret empty.
-	if len(stored) == 0 {
+// Rabindra Neupane
+// unprotectLocalSecret decrypts Windows DPAPI key bytes and falls back cleanly for legacy plaintext keys.
+func unprotectLocalSecret(storedBytes []byte) ([]byte, error) {
+	if len(storedBytes) == 0 {
 		return nil, nil
 	}
-	if !bytes.HasPrefix(stored, []byte(dpapiPrefix)) {
-		// Allow one-time migration of legacy unencrypted local secrets.
-		out := make([]byte, len(stored))
-		copy(out, stored)
-		return out, nil
+	if !bytes.HasPrefix(storedBytes, []byte(dpapiPrefix)) {
+		copiedSecret := make([]byte, len(storedBytes))
+		copy(copiedSecret, storedBytes)
+		return copiedSecret, nil
 	}
-	// Remove the storage prefix before decoding the protected bytes.
-	encoded := string(stored[len(dpapiPrefix):])
-	cipherBytes, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		return nil, fmt.Errorf("decode DPAPI secret: %w", err)
+	encodedSecret := string(storedBytes[len(dpapiPrefix):])
+	cipherBytes, decodeError := base64.StdEncoding.DecodeString(encodedSecret)
+	if decodeError != nil {
+		return nil, fmt.Errorf("decode DPAPI secret: %w", decodeError)
 	}
 	if len(cipherBytes) == 0 {
 		return nil, nil
 	}
-	// Wrap the protected bytes for the Windows DPAPI call.
-	inBlob := windows.DataBlob{
+	inputBlob := windows.DataBlob{
 		Size: uint32(len(cipherBytes)),
 		Data: &cipherBytes[0],
 	}
-	// Decrypt the secret for the current Windows user without showing UI.
-	var outBlob windows.DataBlob
-	if err := windows.CryptUnprotectData(&inBlob, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &outBlob); err != nil {
-		return nil, fmt.Errorf("DPAPI unprotect failed: %w", err)
+	var outputBlob windows.DataBlob
+	if decryptionError := windows.CryptUnprotectData(&inputBlob, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &outputBlob); decryptionError != nil {
+		return nil, fmt.Errorf("DPAPI unprotect failed: %w", decryptionError)
 	}
-	defer windows.LocalFree(windows.Handle(unsafe.Pointer(outBlob.Data)))
+	defer windows.LocalFree(windows.Handle(unsafe.Pointer(outputBlob.Data)))
 
-	// Copy the Windows-owned result into Go-managed memory before freeing it.
-	decryptedBytes := unsafe.Slice(outBlob.Data, outBlob.Size)
-	result := make([]byte, len(decryptedBytes))
-	copy(result, decryptedBytes)
-	return result, nil
+	// Copy the bytes into Go memory before freeing the Windows buffer.
+	decryptedSlice := unsafe.Slice(outputBlob.Data, outputBlob.Size)
+	decryptedSecret := make([]byte, len(decryptedSlice))
+	copy(decryptedSecret, decryptedSlice)
+	return decryptedSecret, nil
 }

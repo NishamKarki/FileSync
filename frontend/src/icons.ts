@@ -1,3 +1,5 @@
+// Author: Rabindra Neupane
+// Shared Lucide icon helpers so all buttons and nav items use consistent stroke icons.
 import {
     Activity,
     AlertTriangle,

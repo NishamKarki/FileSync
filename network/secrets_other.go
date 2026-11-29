@@ -1,27 +1,26 @@
 //go:build !windows
 
+// Author: Rabindra Neupane
 package network
 
-// protectLocalSecret stores key material with owner-only file permissions on non-Windows platforms.
+// Rabindra Neupane
+// protectLocalSecret copies secret bytes unchanged on macOS/Linux where 0600 permissions protect the file.
 func protectLocalSecret(plaintext []byte) ([]byte, error) {
-	// Keep an empty optional secret empty.
 	if len(plaintext) == 0 {
 		return nil, nil
 	}
-	// Copy the caller-owned bytes before returning them for file storage.
-	out := make([]byte, len(plaintext))
-	copy(out, plaintext)
-	return out, nil
+	copiedSecret := make([]byte, len(plaintext))
+	copy(copiedSecret, plaintext)
+	return copiedSecret, nil
 }
 
-// unprotectLocalSecret returns local key material stored on non-Windows platforms.
-func unprotectLocalSecret(stored []byte) ([]byte, error) {
-	// Keep an empty optional secret empty.
-	if len(stored) == 0 {
+// Rabindra Neupane
+// unprotectLocalSecret returns the secret bytes read from local protected storage.
+func unprotectLocalSecret(storedBytes []byte) ([]byte, error) {
+	if len(storedBytes) == 0 {
 		return nil, nil
 	}
-	// Copy the stored bytes before returning them to the caller.
-	out := make([]byte, len(stored))
-	copy(out, stored)
-	return out, nil
+	copiedSecret := make([]byte, len(storedBytes))
+	copy(copiedSecret, storedBytes)
+	return copiedSecret, nil
 }

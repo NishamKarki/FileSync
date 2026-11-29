@@ -69,48 +69,50 @@ func newTransferReceiver(root string, reconstruct func(FileMetadata, string) err
 	}
 }
 
-// NewTransferHandlerWithContext runs the mTLS transfer handler and a background
-// cleanup ticker tied to ctx to purge expired staging folders.
-func NewTransferHandlerWithContext(ctx context.Context, root string, reconstruct func(FileMetadata, string) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex) http.Handler {
+// Rabindra Neupane
+// NewTransferHandlerWithContext sets up the mTLS transfer routes and runs background staging cleanup.
+func NewTransferHandlerWithContext(cleanupContext context.Context, root string, reconstruct func(FileMetadata, string) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex) http.Handler {
 	receiver := newTransferReceiver(root, reconstruct, transferAccepted, registry, chunkIndex)
-	if ctx != nil {
-		go receiver.cleanupLoop(ctx)
+	if cleanupContext != nil {
+		go receiver.cleanupLoop(cleanupContext)
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/transfer/start", receiver.start)
-	mux.HandleFunc("/transfer/chunk", receiver.chunk)
-	mux.HandleFunc("/transfer/complete", receiver.complete)
-	return mux
+	transferRoutes := http.NewServeMux()
+	transferRoutes.HandleFunc("/transfer/start", receiver.start)
+	transferRoutes.HandleFunc("/transfer/chunk", receiver.chunk)
+	transferRoutes.HandleFunc("/transfer/complete", receiver.complete)
+	return transferRoutes
 }
 
-func (receiver *transferReceiver) cleanupLoop(ctx context.Context) {
-	interval := receiver.cleanupInterval
-	if interval <= 0 {
-		interval = defaultTransferCleanupInterval
+// cleanupLoop periodically clears expired or abandoned staging folders.
+func (receiver *transferReceiver) cleanupLoop(cleanupContext context.Context) {
+	cleanupInterval := receiver.cleanupInterval
+	if cleanupInterval <= 0 {
+		cleanupInterval = defaultTransferCleanupInterval
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	cleanupTicker := time.NewTicker(cleanupInterval)
+	defer cleanupTicker.Stop()
 	for {
 		select {
-		case <-ctx.Done():
+		case <-cleanupContext.Done():
 			return
-		case <-ticker.C:
+		case <-cleanupTicker.C:
 			receiver.cleanupExpiredAndStaleStaging()
 		}
 	}
 }
 
+// cleanupExpiredAndStaleStaging deletes expired in-memory transfers and leftover staging folders.
 func (receiver *transferReceiver) cleanupExpiredAndStaleStaging() {
-	now := time.Now()
-	ttl := receiver.stagingTTL
-	if ttl <= 0 {
-		ttl = defaultTransferStagingTTL
+	currentTime := time.Now()
+	stagingTTL := receiver.stagingTTL
+	if stagingTTL <= 0 {
+		stagingTTL = defaultTransferStagingTTL
 	}
 
 	receiver.mutex.Lock()
 	activeRoots := make(map[string]bool)
 	for transferID, transfer := range receiver.transfers {
-		if now.After(transfer.expires) {
+		if currentTime.After(transfer.expires) {
 			os.RemoveAll(transfer.root)
 			delete(receiver.transfers, transferID)
 			continue
@@ -122,21 +124,21 @@ func (receiver *transferReceiver) cleanupExpiredAndStaleStaging() {
 	receiver.mutex.Unlock()
 
 	stagingParent := filepath.Join(receiver.projectRoot, "File Chunks", ".transfers")
-	entries, err := os.ReadDir(stagingParent)
-	if err != nil {
+	folderEntries, folderReadError := os.ReadDir(stagingParent)
+	if folderReadError != nil {
 		return
 	}
-	for _, entry := range entries {
+	for _, entry := range folderEntries {
 		if !entry.IsDir() {
 			continue
 		}
-		candidate := filepath.Clean(filepath.Join(stagingParent, entry.Name()))
-		if activeRoots[candidate] {
+		candidateFolder := filepath.Clean(filepath.Join(stagingParent, entry.Name()))
+		if activeRoots[candidateFolder] {
 			continue
 		}
-		info, infoErr := entry.Info()
-		if infoErr == nil && now.Sub(info.ModTime()) > ttl {
-			_ = os.RemoveAll(candidate)
+		entryInfo, infoReadError := entry.Info()
+		if infoReadError == nil && currentTime.Sub(entryInfo.ModTime()) > stagingTTL {
+			_ = os.RemoveAll(candidateFolder)
 		}
 	}
 }
@@ -151,9 +153,9 @@ func (receiver *transferReceiver) start(responseWriter http.ResponseWriter, requ
 		http.Error(responseWriter, "Only POST requests are allowed", 405)
 		return
 	}
-	certDeviceID, authErr := authenticatePeerMTLS(receiver.registry, request, "")
-	if authErr != nil {
-		http.Error(responseWriter, authErr.Error(), http.StatusUnauthorized)
+	certificateDeviceID, authenticationError := authenticatePeerMTLS(receiver.registry, request, "")
+	if authenticationError != nil {
+		http.Error(responseWriter, authenticationError.Error(), http.StatusUnauthorized)
 		return
 	}
 
@@ -168,7 +170,7 @@ func (receiver *transferReceiver) start(responseWriter http.ResponseWriter, requ
 		http.Error(responseWriter, metadataValidationError.Error(), 400)
 		return
 	}
-	if metadata.DeviceID != certDeviceID {
+	if metadata.DeviceID != certificateDeviceID {
 		http.Error(responseWriter, "Sender device identity does not match authenticated mTLS certificate", http.StatusUnauthorized)
 		return
 	}
@@ -178,19 +180,18 @@ func (receiver *transferReceiver) start(responseWriter http.ResponseWriter, requ
 		return
 	}
 
-	// Lock active transfer state while cleaning and creating an entry.
+	// Lock active transfer state while cleaning expired entries and checking per-peer limits.
 	receiver.mutex.Lock()
 	defer receiver.mutex.Unlock()
-	// Remove expired IDs and their staging folders so abandoned transfers do not leak disk space.
-	now := time.Now()
+	currentTime := time.Now()
 	activeForSender := 0
 	for transferID, transfer := range receiver.transfers {
-		if now.After(transfer.expires) {
+		if currentTime.After(transfer.expires) {
 			os.RemoveAll(transfer.root)
 			delete(receiver.transfers, transferID)
 			continue
 		}
-		if transfer.senderKey == certDeviceID && !transfer.completed {
+		if transfer.senderKey == certificateDeviceID && !transfer.completed {
 			activeForSender++
 		}
 	}
@@ -245,11 +246,11 @@ func (receiver *transferReceiver) start(responseWriter http.ResponseWriter, requ
 		name := fmt.Sprintf("chunk_%d.chunk", index)
 		// Read cached bytes only when their size and hash match this file version.
 		_, storedChunkReadingError := readVerifiedChunk(filepath.Join(receiver.projectRoot, "File Chunks", metadata.FileName, name), metadata, index)
-		// If not in accepted cache, attempt to resume from an earlier interrupted staging folder.
+		// Check older staging folders in case an earlier interrupted transfer already saved this chunk.
 		if os.IsNotExist(storedChunkReadingError) || storedChunkReadingError == errChunkMismatch {
 			if resumedData, resumed := readResumedStagedChunk(previousStagingFolders, metadata, index); resumed {
 				stagedPath := filepath.Join(folder, name)
-				if writeErr := os.WriteFile(stagedPath, resumedData, 0644); writeErr == nil {
+				if stagedWriteError := os.WriteFile(stagedPath, resumedData, 0644); stagedWriteError == nil {
 					continue
 				}
 			}
@@ -264,12 +265,12 @@ func (receiver *transferReceiver) start(responseWriter http.ResponseWriter, requ
 		// Remember verified cached data without copying it during transfer startup.
 		reusedChunks[index] = true
 	}
-	// Save the active transfer and respond with only the required indexes.
-	ttl := receiver.stagingTTL
-	if ttl <= 0 {
-		ttl = defaultTransferStagingTTL
+	// Save the active transfer and reply with only the missing chunk indexes.
+	stagingTTL := receiver.stagingTTL
+	if stagingTTL <= 0 {
+		stagingTTL = defaultTransferStagingTTL
 	}
-	receiver.transfers[transferID] = &incomingTransfer{senderKey: certDeviceID, metadata: metadata, root: root, reusedChunks: reusedChunks, expires: time.Now().Add(ttl)}
+	receiver.transfers[transferID] = &incomingTransfer{senderKey: certificateDeviceID, metadata: metadata, root: root, reusedChunks: reusedChunks, expires: time.Now().Add(stagingTTL)}
 	writeTransferJSON(responseWriter, TransferPlan{TransferID: transferID, NeededChunks: needed})
 }
 
@@ -319,12 +320,12 @@ func (receiver *transferReceiver) chunk(responseWriter http.ResponseWriter, requ
 		http.Error(responseWriter, "Only POST requests are allowed", 405)
 		return
 	}
-	certDeviceID, authErr := authenticatePeerMTLS(receiver.registry, request, "")
-	if authErr != nil {
-		http.Error(responseWriter, authErr.Error(), http.StatusUnauthorized)
+	certificateDeviceID, authenticationError := authenticatePeerMTLS(receiver.registry, request, "")
+	if authenticationError != nil {
+		http.Error(responseWriter, authenticationError.Error(), http.StatusUnauthorized)
 		return
 	}
-	// Look up the active transfer briefly, then allow concurrent chunk uploads under RLock.
+	// Look up the transfer briefly, then share a read lock while uploads run in parallel.
 	receiver.mutex.Lock()
 	transfer := receiver.transfers[request.URL.Query().Get("transferId")]
 	receiver.mutex.Unlock()
@@ -334,7 +335,7 @@ func (receiver *transferReceiver) chunk(responseWriter http.ResponseWriter, requ
 	}
 	transfer.mu.RLock()
 	defer transfer.mu.RUnlock()
-	if transfer.senderKey != certDeviceID {
+	if transfer.senderKey != certificateDeviceID {
 		http.Error(responseWriter, "Transfer belongs to a different peer", http.StatusUnauthorized)
 		return
 	}
@@ -398,9 +399,9 @@ func (receiver *transferReceiver) complete(responseWriter http.ResponseWriter, h
 		http.Error(responseWriter, "Only POST requests are allowed", 405)
 		return
 	}
-	certDeviceID, authErr := authenticatePeerMTLS(receiver.registry, httpRequest, "")
-	if authErr != nil {
-		http.Error(responseWriter, authErr.Error(), http.StatusUnauthorized)
+	certificateDeviceID, authenticationError := authenticatePeerMTLS(receiver.registry, httpRequest, "")
+	if authenticationError != nil {
+		http.Error(responseWriter, authenticationError.Error(), http.StatusUnauthorized)
 		return
 	}
 	// Read the transfer ID from one strict JSON object.
@@ -412,7 +413,7 @@ func (receiver *transferReceiver) complete(responseWriter http.ResponseWriter, h
 		http.Error(responseWriter, "Invalid completion request", 400)
 		return
 	}
-	// Look up the transfer briefly, then lock it exclusively so no chunk upload races completion.
+	// Look up the transfer briefly, then take its write lock until completion finishes.
 	receiver.mutex.Lock()
 	transfer := receiver.transfers[completionRequest.TransferID]
 	receiver.mutex.Unlock()
@@ -422,7 +423,7 @@ func (receiver *transferReceiver) complete(responseWriter http.ResponseWriter, h
 	}
 	transfer.mu.Lock()
 	defer transfer.mu.Unlock()
-	if transfer.senderKey != certDeviceID {
+	if transfer.senderKey != certificateDeviceID {
 		http.Error(responseWriter, "Transfer belongs to a different peer", http.StatusUnauthorized)
 		return
 	}
@@ -458,9 +459,9 @@ func (receiver *transferReceiver) complete(responseWriter http.ResponseWriter, h
 		chunkPath := filepath.Join(transfer.root, transfer.metadata.FileName, fmt.Sprintf("chunk_%d.chunk", index))
 		if _, chunkVerificationError := readVerifiedChunk(chunkPath, transfer.metadata, index); chunkVerificationError != nil {
 			if receiver.registry != nil && receiver.registry.Status().Registered {
-				if peerData, _, peerErr := receiver.registry.RetrieveChunk(httpRequest.Context(), transfer.metadata.ChunkHashes[index]); peerErr == nil {
-					if writeErr := os.WriteFile(chunkPath, peerData, 0644); writeErr == nil {
-						if _, recheckErr := readVerifiedChunk(chunkPath, transfer.metadata, index); recheckErr == nil {
+				if peerChunkData, _, peerRetrievalError := receiver.registry.RetrieveChunk(httpRequest.Context(), transfer.metadata.ChunkHashes[index]); peerRetrievalError == nil {
+					if stagedWriteError := os.WriteFile(chunkPath, peerChunkData, 0644); stagedWriteError == nil {
+						if _, recheckError := readVerifiedChunk(chunkPath, transfer.metadata, index); recheckError == nil {
 							continue
 						}
 					}
@@ -516,41 +517,42 @@ func (receiver *transferReceiver) complete(responseWriter http.ResponseWriter, h
 	writeTransferJSON(responseWriter, TransferCompletion{TransferID: completionRequest.TransferID, Completed: true, FileHash: transfer.metadata.FileHash})
 }
 
+// findPriorStagingFolders returns older staging directories for the same file so transfers can resume cleanly.
 func findPriorStagingFolders(stagingRoot, prefix, currentRoot string) []string {
-	entries, err := os.ReadDir(stagingRoot)
-	if err != nil {
+	folderEntries, directoryReadError := os.ReadDir(stagingRoot)
+	if directoryReadError != nil {
 		return nil
 	}
-	var folders []string
-	for _, entry := range entries {
+	var matchingFolders []string
+	for _, entry := range folderEntries {
 		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), prefix) {
 			continue
 		}
-		candidate := filepath.Join(stagingRoot, entry.Name())
-		if filepath.Clean(candidate) != filepath.Clean(currentRoot) {
-			folders = append(folders, candidate)
+		candidateFolder := filepath.Join(stagingRoot, entry.Name())
+		if filepath.Clean(candidateFolder) != filepath.Clean(currentRoot) {
+			matchingFolders = append(matchingFolders, candidateFolder)
 		}
 	}
-	return folders
+	return matchingFolders
 }
 
-func readResumedStagedChunk(folders []string, metadata FileMetadata, index int) ([]byte, bool) {
-	chunkName := fmt.Sprintf("chunk_%d.chunk", index)
-	for _, folder := range folders {
-		chunkPath := filepath.Join(folder, metadata.FileName, chunkName)
-		if data, err := readVerifiedChunk(chunkPath, metadata, index); err == nil {
-			return data, true
+func readResumedStagedChunk(priorFolders []string, metadata FileMetadata, chunkIndex int) ([]byte, bool) {
+	chunkName := fmt.Sprintf("chunk_%d.chunk", chunkIndex)
+	for _, folderPath := range priorFolders {
+		chunkPath := filepath.Join(folderPath, metadata.FileName, chunkName)
+		if chunkData, verifyError := readVerifiedChunk(chunkPath, metadata, chunkIndex); verifyError == nil {
+			return chunkData, true
 		}
 	}
 	return nil, false
 }
 
 func cleanupFileStagingFolders(stagingRoot, prefix string) {
-	entries, err := os.ReadDir(stagingRoot)
-	if err != nil {
+	folderEntries, directoryReadError := os.ReadDir(stagingRoot)
+	if directoryReadError != nil {
 		return
 	}
-	for _, entry := range entries {
+	for _, entry := range folderEntries {
 		if entry.IsDir() && strings.HasPrefix(entry.Name(), prefix) {
 			_ = os.RemoveAll(filepath.Join(stagingRoot, entry.Name()))
 		}

@@ -35,13 +35,12 @@ var transferHTTPClient = &http.Client{
 	},
 }
 
-// selectTransferClient prefers the caller's mTLS client and otherwise uses the shared client.
+// Rabindra Neupane
+// selectTransferClient uses the caller's mTLS client if given, or falls back to the shared package client.
 func selectTransferClient(clients []*http.Client) *http.Client {
-	// Use the registry-provided client when the caller supplied one.
 	if len(clients) > 0 && clients[0] != nil {
 		return clients[0]
 	}
-	// Reuse the package client for callers that do not need custom TLS state.
 	return transferHTTPClient
 }
 
@@ -177,10 +176,10 @@ func CompleteChunkTransfer(requestContext context.Context, deviceAddress, transf
 	return nil
 }
 
-// transferRequestWithClient sends one bounded HTTPS request and validates its optional JSON reply.
+// Rabindra Neupane
+// transferRequestWithClient sends one bounded HTTPS transfer request and decodes its JSON response.
 func transferRequestWithClient(requestContext context.Context, httpClient *http.Client, deviceAddress, requestPath, contentType string, requestBody []byte, responseResult interface{}) error {
-	// Apply a larger limit only to raw chunk payloads.
-	// Select a larger limit only for raw chunk data.
+	// Allow larger bodies only when uploading raw chunk bytes.
 	requestSizeLimit := 8 << 20
 	if contentType == "application/octet-stream" {
 		requestSizeLimit = maxTransferChunkSize
@@ -372,71 +371,68 @@ func SendFile(requestContext context.Context, deviceAddress string, metadata Fil
 	return nil
 }
 
-// FetchFileMetadata requests the latest file metadata from a peer over mTLS for pull synchronization.
+// Rabindra Neupane
+// FetchFileMetadata asks a peer for one file's current metadata over mTLS before pulling chunks.
 func FetchFileMetadata(requestContext context.Context, deviceAddress, fileName string, clients ...*http.Client) (FileMetadata, error) {
-	// Escape the requested name before placing it in the peer query string.
 	requestURL := "https://" + deviceAddress + "/files/metadata?name=" + url.QueryEscape(fileName)
-	// Create the cancellable read-only metadata request.
-	httpRequest, err := http.NewRequestWithContext(requestContext, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return FileMetadata{}, err
+	httpRequest, requestCreationError := http.NewRequestWithContext(requestContext, http.MethodGet, requestURL, nil)
+	if requestCreationError != nil {
+		return FileMetadata{}, requestCreationError
 	}
-	// Send the request through the selected mTLS client.
-	httpResponse, err := selectTransferClient(clients).Do(httpRequest)
-	if err != nil {
-		return FileMetadata{}, err
+	httpResponse, requestSendError := selectTransferClient(clients).Do(httpRequest)
+	if requestSendError != nil {
+		return FileMetadata{}, requestSendError
 	}
 	defer httpResponse.Body.Close()
-	// Return the receiver's bounded error text when metadata is unavailable.
+
 	if httpResponse.StatusCode != http.StatusOK {
-		details, _ := io.ReadAll(io.LimitReader(httpResponse.Body, 4096))
-		return FileMetadata{}, fmt.Errorf("metadata request failed: %s: %s", httpResponse.Status, strings.TrimSpace(string(details)))
+		errorDetails, _ := io.ReadAll(io.LimitReader(httpResponse.Body, 4096))
+		return FileMetadata{}, fmt.Errorf("metadata request failed: %s: %s", httpResponse.Status, strings.TrimSpace(string(errorDetails)))
 	}
-	// Decode and validate metadata before it influences local storage.
+
 	var metadata FileMetadata
-	if err := json.NewDecoder(io.LimitReader(httpResponse.Body, 8<<20)).Decode(&metadata); err != nil {
-		return FileMetadata{}, err
+	if metadataDecodeError := json.NewDecoder(io.LimitReader(httpResponse.Body, 8<<20)).Decode(&metadata); metadataDecodeError != nil {
+		return FileMetadata{}, metadataDecodeError
 	}
-	if err := validateFileMetadata(metadata); err != nil {
-		return FileMetadata{}, err
+	if metadataValidationError := validateFileMetadata(metadata); metadataValidationError != nil {
+		return FileMetadata{}, metadataValidationError
 	}
 	return metadata, nil
 }
 
-// FetchChunkFromAddress downloads and SHA-256 verifies one chunk from a peer over mTLS.
+// Rabindra Neupane
+// FetchChunkFromAddress downloads one chunk from a peer over mTLS and checks its SHA-256 hash.
 func FetchChunkFromAddress(requestContext context.Context, deviceAddress, chunkHash string, clients ...*http.Client) ([]byte, error) {
-	// Reject malformed identifiers before making a peer request.
 	if !validLocationHash(chunkHash) {
 		return nil, fmt.Errorf("invalid chunk hash")
 	}
-	// Escape the verified hash and create a cancellable chunk request.
 	requestURL := "https://" + deviceAddress + "/chunks/data?hash=" + url.QueryEscape(chunkHash)
-	httpRequest, err := http.NewRequestWithContext(requestContext, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return nil, err
+	httpRequest, requestCreationError := http.NewRequestWithContext(requestContext, http.MethodGet, requestURL, nil)
+	if requestCreationError != nil {
+		return nil, requestCreationError
 	}
-	// Send the request through the reusable mTLS client.
-	httpResponse, err := selectTransferClient(clients).Do(httpRequest)
-	if err != nil {
-		return nil, err
+	httpResponse, requestSendError := selectTransferClient(clients).Do(httpRequest)
+	if requestSendError != nil {
+		return nil, requestSendError
 	}
 	defer httpResponse.Body.Close()
+
 	if httpResponse.StatusCode != http.StatusOK {
-		details, _ := io.ReadAll(io.LimitReader(httpResponse.Body, 4096))
-		return nil, fmt.Errorf("chunk fetch failed: %s: %s", httpResponse.Status, strings.TrimSpace(string(details)))
+		errorDetails, _ := io.ReadAll(io.LimitReader(httpResponse.Body, 4096))
+		return nil, fmt.Errorf("chunk fetch failed: %s: %s", httpResponse.Status, strings.TrimSpace(string(errorDetails)))
 	}
-	// Limit memory use while reading one chunk from the peer.
-	data, err := io.ReadAll(io.LimitReader(httpResponse.Body, maxTransferChunkSize+1))
-	if err != nil {
-		return nil, err
+
+	// Read one extra byte to catch oversized responses before trusting the payload.
+	chunkData, chunkReadError := io.ReadAll(io.LimitReader(httpResponse.Body, maxTransferChunkSize+1))
+	if chunkReadError != nil {
+		return nil, chunkReadError
 	}
-	if len(data) > maxTransferChunkSize {
+	if len(chunkData) > maxTransferChunkSize {
 		return nil, fmt.Errorf("chunk exceeds transfer limit")
 	}
-	// Rehash the response so a peer cannot provide bytes for a different chunk.
-	sum := sha256.Sum256(data)
-	if hex.EncodeToString(sum[:]) != chunkHash {
+	chunkDigest := sha256.Sum256(chunkData)
+	if hex.EncodeToString(chunkDigest[:]) != chunkHash {
 		return nil, fmt.Errorf("downloaded chunk SHA-256 mismatch")
 	}
-	return data, nil
+	return chunkData, nil
 }

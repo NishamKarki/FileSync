@@ -16,15 +16,15 @@ func GetLocalIP() (string, error) {
 		localAddress := connection.LocalAddr().(*net.UDPAddr)
 		return localAddress.IP.String(), nil
 	}
-	// Fall back to enumerating local interfaces when there is no internet route (pure LAN).
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
+	// Check local network interfaces directly when there is no internet route.
+	interfaceAddresses, interfaceLookupError := net.InterfaceAddrs()
+	if interfaceLookupError != nil {
 		return "", networkDialError
 	}
-	for _, addr := range addrs {
-		if ipNet, ok := addr.(*net.IPNet); ok && !ipNet.IP.IsLoopback() {
-			if ip4 := ipNet.IP.To4(); ip4 != nil {
-				return ip4.String(), nil
+	for _, interfaceAddress := range interfaceAddresses {
+		if ipNetwork, isIPNetwork := interfaceAddress.(*net.IPNet); isIPNetwork && !ipNetwork.IP.IsLoopback() {
+			if ipv4Address := ipNetwork.IP.To4(); ipv4Address != nil {
+				return ipv4Address.String(), nil
 			}
 		}
 	}

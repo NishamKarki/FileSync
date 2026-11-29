@@ -73,9 +73,10 @@ func StartServer(serverContext context.Context, serverPort string, completeTrans
 	StartServerAtRoot(serverContext, listener, projectDirectory, completeTransfer, registry, transferAccepted, getFileMetadata...)
 }
 
-// StartServerAtRoot serves FileSync over HTTPS with mutual TLS from an explicit root and listener.
+// Rabindra Neupane
+// StartServerAtRoot starts the FileSync HTTPS/mTLS server on an explicit listener and folder.
 func StartServerAtRoot(serverContext context.Context, listener net.Listener, projectDirectory string, completeTransfer func(FileMetadata, string) error, registry *DeviceRegistry, transferAccepted func(), getFileMetadata ...func(string) (FileMetadata, error)) {
-	// Reuse the registry index or create one for accepted chunk files.
+	// Reuse the registry index or scan the accepted chunk folder once.
 	chunkIndex := registry.ChunkFileIndex()
 	if chunkIndex == nil {
 		chunkIndex = NewChunkFileIndex(filepath.Join(projectDirectory, "File Chunks"))
@@ -84,36 +85,29 @@ func StartServerAtRoot(serverContext context.Context, listener net.Listener, pro
 		}
 	}
 
-	// Create the server router and register the discovery endpoint.
+	// Register the public ping route, coordinator endpoints, and mTLS peer endpoints.
 	serverRoutes := http.NewServeMux()
 	serverRoutes.HandleFunc("/ping", func(responseWriter http.ResponseWriter, httpRequest *http.Request) {
 		pingHandler(responseWriter, httpRequest, registry)
 	})
-	// Register coordinator and chunk-location routes when a registry is available.
 	if registry != nil {
-		// Connect chunk reporting and lookup to the active coordinator registry.
 		serverRoutes.HandleFunc("/chunks/report", registry.reportChunks)
 		serverRoutes.HandleFunc("/chunks/locations", registry.locateChunk)
 		serverRoutes.Handle("/devices", registry.Handler())
 		serverRoutes.Handle("/devices/", registry.Handler())
 	}
-	// Serve only accepted verified chunks for mTLS-authenticated peer reconstruction requests.
 	serverRoutes.HandleFunc("/chunks/data", chunkDataHandler(projectDirectory, registry, chunkIndex))
-	// Serve current file metadata for mTLS-authenticated peer pull requests.
 	var metadataProvider func(string) (FileMetadata, error)
 	if len(getFileMetadata) > 0 {
 		metadataProvider = getFileMetadata[0]
 	}
 	serverRoutes.HandleFunc("/files/metadata", fileMetadataHandler(metadataProvider, registry))
-	// Register mTLS-authenticated benchmark whole-file transfer and normal incremental transfer routes.
 	serverRoutes.Handle("/file", NewWholeFileSendHandler(projectDirectory, completeTransfer, transferAccepted, registry, chunkIndex))
 	serverRoutes.Handle("/transfer/", NewTransferHandlerWithContext(serverContext, projectDirectory, completeTransfer, transferAccepted, registry, chunkIndex))
 
-	// Log the listening port for manual testing.
 	fmt.Println("FileSync HTTPS/mTLS Server Starting...", listener.Addr().String())
 	fmt.Println("Listening on port:", listener.Addr().String())
 
-	// Create the HTTPS server with mutual TLS and explicit resource timeouts.
 	networkServer := &http.Server{
 		Handler:           serverRoutes,
 		TLSConfig:         registry.ServerTLSConfig(),
@@ -121,26 +115,20 @@ func StartServerAtRoot(serverContext context.Context, listener net.Listener, pro
 		WriteTimeout:      2 * time.Minute,
 		IdleTimeout:       90 * time.Second,
 	}
-	// Create a signal that prevents shutdown after normal server exit.
 	serverStopped := make(chan struct{})
 	defer close(serverStopped)
-	// Stop the server cleanly when the application context is cancelled.
 	go func() {
-		// Wait for application shutdown or normal server completion.
 		select {
 		case <-serverContext.Done():
 		case <-serverStopped:
 			return
 		}
-		// Give active requests a short window to finish cleanly.
 		shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancelShutdown()
-		// Stop accepting new requests and close the server.
 		networkServer.Shutdown(shutdownContext)
 	}()
-	// Serve TLS using certificates supplied by ServerTLSConfig (no unencrypted key path needed).
+	// Serve TLS using the dynamic certificates provided by ServerTLSConfig.
 	networkServerError := networkServer.ServeTLS(listener, "", "")
-	// Report unexpected server errors but ignore normal shutdown.
 	if networkServerError != nil && !errors.Is(networkServerError, http.ErrServerClosed) {
 		fmt.Println("Network server error:", networkServerError)
 	}
@@ -211,35 +199,31 @@ func validateFileMetadata(metadata FileMetadata) error {
 	return nil
 }
 
-// fileMetadataHandler serves authenticated file metadata for pull synchronization.
-func fileMetadataHandler(provider func(string) (FileMetadata, error), registry *DeviceRegistry) http.HandlerFunc {
+// Rabindra Neupane
+// fileMetadataHandler returns metadata for one local file when an authorized peer asks to pull it.
+func fileMetadataHandler(metadataProvider func(string) (FileMetadata, error), registry *DeviceRegistry) http.HandlerFunc {
 	return func(responseWriter http.ResponseWriter, request *http.Request) {
-		// Allow only read requests for peer metadata.
 		if request.Method != http.MethodGet {
 			responseWriter.Header().Set("Allow", http.MethodGet)
 			http.Error(responseWriter, "Only GET requests are allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		// Require an authorized mTLS peer before exposing file identities.
-		if _, authErr := authenticatePeerMTLS(registry, request, ""); authErr != nil {
-			http.Error(responseWriter, authErr.Error(), http.StatusUnauthorized)
+		if _, authenticationError := authenticatePeerMTLS(registry, request, ""); authenticationError != nil {
+			http.Error(responseWriter, authenticationError.Error(), http.StatusUnauthorized)
 			return
 		}
-		// Stop when the application did not provide a metadata snapshot callback.
-		if provider == nil {
+		if metadataProvider == nil {
 			http.Error(responseWriter, "File metadata pull unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		// Validate the plain file name before it reaches local file handling.
 		fileName := request.URL.Query().Get("name")
 		if fileName == "" || fileName == "." || fileName == ".." || strings.ContainsAny(fileName, "/\\:\x00") {
 			http.Error(responseWriter, "Invalid file name", http.StatusBadRequest)
 			return
 		}
-		// Read the stable metadata snapshot and return a JSON response.
-		metadata, err := provider(fileName)
-		if err != nil {
-			http.Error(responseWriter, err.Error(), http.StatusNotFound)
+		metadata, metadataReadError := metadataProvider(fileName)
+		if metadataReadError != nil {
+			http.Error(responseWriter, metadataReadError.Error(), http.StatusNotFound)
 			return
 		}
 		writeTransferJSON(responseWriter, metadata)

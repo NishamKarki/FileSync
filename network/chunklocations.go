@@ -18,134 +18,140 @@ import (
 	"time"
 )
 
-// ChunkFileIndex maintains an in-memory SHA-256 -> chunk file path lookup for
-// accepted verified chunks so chunkDataHandler avoids full disk scans per request.
+// Rabindra Neupane
+// ChunkFileIndex keeps an in-memory map from SHA-256 hash to chunk file path so downloads skip disk scans.
 type ChunkFileIndex struct {
-	mu    sync.RWMutex
-	root  string
-	paths map[string]string
+	indexMutex sync.RWMutex
+	root       string
+	paths      map[string]string
 }
 
-// NewChunkFileIndex creates an index rooted at acceptedChunkRoot and warms it
-// from any existing accepted chunk folders (excluding .transfers staging).
+// Rabindra Neupane
+// NewChunkFileIndex creates the chunk index and loads existing accepted chunks.
 func NewChunkFileIndex(acceptedChunkRoot string) *ChunkFileIndex {
-	idx := &ChunkFileIndex{
+	chunkIndex := &ChunkFileIndex{
 		root:  filepath.Clean(acceptedChunkRoot),
 		paths: make(map[string]string),
 	}
-	idx.Warm()
-	return idx
+	chunkIndex.Warm()
+	return chunkIndex
 }
 
-func (idx *ChunkFileIndex) isSafeAcceptedPath(candidate string) (string, bool) {
-	if idx == nil || idx.root == "" || candidate == "" {
+// isSafeAcceptedPath verifies that a path stays inside the accepted File Chunks folder and outside .transfers.
+func (chunkIndex *ChunkFileIndex) isSafeAcceptedPath(candidatePath string) (string, bool) {
+	if chunkIndex == nil || chunkIndex.root == "" || candidatePath == "" {
 		return "", false
 	}
-	cleanPath := filepath.Clean(candidate)
-	rel, err := filepath.Rel(idx.root, cleanPath)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+	cleanPath := filepath.Clean(candidatePath)
+	relativePath, relativePathError := filepath.Rel(chunkIndex.root, cleanPath)
+	if relativePathError != nil || relativePath == "." || strings.HasPrefix(relativePath, "..") {
 		return "", false
 	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	if len(parts) < 2 || parts[0] == ".transfers" {
+	pathParts := strings.Split(relativePath, string(filepath.Separator))
+	if len(pathParts) < 2 || pathParts[0] == ".transfers" {
 		return "", false
 	}
 	return cleanPath, true
 }
 
-// Warm scans acceptedChunkRoot once to populate existing chunk locations.
-func (idx *ChunkFileIndex) Warm() {
-	if idx == nil || idx.root == "" {
+// Rabindra Neupane
+// Warm scans existing accepted chunk folders once at startup to populate the index.
+func (chunkIndex *ChunkFileIndex) Warm() {
+	if chunkIndex == nil || chunkIndex.root == "" {
 		return
 	}
-	fileFolders, err := os.ReadDir(idx.root)
-	if err != nil {
+	fileFolders, rootReadError := os.ReadDir(chunkIndex.root)
+	if rootReadError != nil {
 		return
 	}
-	discovered := make(map[string]string)
+	discoveredPaths := make(map[string]string)
 	for _, folder := range fileFolders {
 		if !folder.IsDir() || folder.Name() == ".transfers" {
 			continue
 		}
-		folderPath := filepath.Join(idx.root, folder.Name())
-		entries, readErr := os.ReadDir(folderPath)
-		if readErr != nil {
+		folderPath := filepath.Join(chunkIndex.root, folder.Name())
+		chunkEntries, folderReadError := os.ReadDir(folderPath)
+		if folderReadError != nil {
 			continue
 		}
-		for _, entry := range entries {
+		for _, entry := range chunkEntries {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".chunk") {
 				continue
 			}
 			chunkPath := filepath.Join(folderPath, entry.Name())
-			data, boundedErr := readBoundedChunkFile(chunkPath)
-			if boundedErr != nil {
+			chunkData, chunkReadError := readBoundedChunkFile(chunkPath)
+			if chunkReadError != nil {
 				continue
 			}
-			sum := sha256.Sum256(data)
-			discovered[hex.EncodeToString(sum[:])] = chunkPath
+			chunkHashBytes := sha256.Sum256(chunkData)
+			discoveredPaths[hex.EncodeToString(chunkHashBytes[:])] = chunkPath
 		}
 	}
-	idx.mu.Lock()
-	for hash, path := range discovered {
-		idx.paths[hash] = path
+	chunkIndex.indexMutex.Lock()
+	for chunkHash, chunkPath := range discoveredPaths {
+		chunkIndex.paths[chunkHash] = chunkPath
 	}
-	idx.mu.Unlock()
+	chunkIndex.indexMutex.Unlock()
 }
 
-// Add registers or updates a verified chunk hash and its disk path.
-func (idx *ChunkFileIndex) Add(chunkHash, filePath string) {
-	if idx == nil || !validLocationHash(chunkHash) {
+// Rabindra Neupane
+// Add records the disk path for one verified chunk hash.
+func (chunkIndex *ChunkFileIndex) Add(chunkHash, filePath string) {
+	if chunkIndex == nil || !validLocationHash(chunkHash) {
 		return
 	}
-	safePath, ok := idx.isSafeAcceptedPath(filePath)
-	if !ok {
+	safePath, pathAllowed := chunkIndex.isSafeAcceptedPath(filePath)
+	if !pathAllowed {
 		return
 	}
-	idx.mu.Lock()
-	idx.paths[chunkHash] = safePath
-	idx.mu.Unlock()
+	chunkIndex.indexMutex.Lock()
+	chunkIndex.paths[chunkHash] = safePath
+	chunkIndex.indexMutex.Unlock()
 }
 
-// RemovePath deletes any index mapping pointing to filePath.
-func (idx *ChunkFileIndex) RemovePath(filePath string) {
-	if idx == nil || filePath == "" {
+// Rabindra Neupane
+// RemovePath removes any index entry pointing to filePath.
+func (chunkIndex *ChunkFileIndex) RemovePath(filePath string) {
+	if chunkIndex == nil || filePath == "" {
 		return
 	}
 	cleanTarget := filepath.Clean(filePath)
-	idx.mu.Lock()
-	for hash, path := range idx.paths {
-		if path == cleanTarget {
-			delete(idx.paths, hash)
+	chunkIndex.indexMutex.Lock()
+	for chunkHash, storedPath := range chunkIndex.paths {
+		if storedPath == cleanTarget {
+			delete(chunkIndex.paths, chunkHash)
 		}
 	}
-	idx.mu.Unlock()
+	chunkIndex.indexMutex.Unlock()
 }
 
-// RemoveDir deletes all index mappings stored under dirPath.
-func (idx *ChunkFileIndex) RemoveDir(dirPath string) {
-	if idx == nil || dirPath == "" {
+// Rabindra Neupane
+// RemoveDir removes all indexed chunk paths stored inside directoryPath.
+func (chunkIndex *ChunkFileIndex) RemoveDir(directoryPath string) {
+	if chunkIndex == nil || directoryPath == "" {
 		return
 	}
-	cleanDir := filepath.Clean(dirPath)
-	prefix := cleanDir + string(filepath.Separator)
-	idx.mu.Lock()
-	for hash, path := range idx.paths {
-		if path == cleanDir || strings.HasPrefix(path, prefix) {
-			delete(idx.paths, hash)
+	cleanDirectory := filepath.Clean(directoryPath)
+	directoryPrefix := cleanDirectory + string(filepath.Separator)
+	chunkIndex.indexMutex.Lock()
+	for chunkHash, storedPath := range chunkIndex.paths {
+		if storedPath == cleanDirectory || strings.HasPrefix(storedPath, directoryPrefix) {
+			delete(chunkIndex.paths, chunkHash)
 		}
 	}
-	idx.mu.Unlock()
+	chunkIndex.indexMutex.Unlock()
 }
 
-// Lookup returns the indexed file path for a chunk hash.
-func (idx *ChunkFileIndex) Lookup(chunkHash string) (string, bool) {
-	if idx == nil || !validLocationHash(chunkHash) {
+// Rabindra Neupane
+// Lookup returns the saved file path for a chunk hash if it is indexed.
+func (chunkIndex *ChunkFileIndex) Lookup(chunkHash string) (string, bool) {
+	if chunkIndex == nil || !validLocationHash(chunkHash) {
 		return "", false
 	}
-	idx.mu.RLock()
-	path, ok := idx.paths[chunkHash]
-	idx.mu.RUnlock()
-	return path, ok
+	chunkIndex.indexMutex.RLock()
+	storedPath, found := chunkIndex.paths[chunkHash]
+	chunkIndex.indexMutex.RUnlock()
+	return storedPath, found
 }
 
 // Rabindra Neupane
@@ -451,25 +457,25 @@ func chunkDataHandler(projectRoot string, registry *DeviceRegistry, chunkIndex *
 			http.Error(responseWriter, "Only GET requests are allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if _, authErr := authenticatePeerMTLS(registry, request, ""); authErr != nil {
-			http.Error(responseWriter, authErr.Error(), http.StatusUnauthorized)
+		if _, authenticationError := authenticatePeerMTLS(registry, request, ""); authenticationError != nil {
+			http.Error(responseWriter, authenticationError.Error(), http.StatusUnauthorized)
 			return
 		}
 
-		// Validate the requested SHA-256 value before querying the index.
+		// Validate the requested SHA-256 value before checking the index.
 		requestedHash := request.URL.Query().Get("hash")
 		if !validLocationHash(requestedHash) {
 			http.Error(responseWriter, "Provide a lowercase SHA-256 hash", http.StatusBadRequest)
 			return
 		}
 
-		// Perform O(1) indexed lookup without scanning/hashing the directory on each request.
+		// Read the chunk path straight from memory without scanning the folder.
 		chunkPath, found := chunkIndex.Lookup(requestedHash)
 		if !found {
 			http.Error(responseWriter, "Chunk not found", http.StatusNotFound)
 			return
 		}
-		if _, safe := chunkIndex.isSafeAcceptedPath(chunkPath); !safe {
+		if _, pathAllowed := chunkIndex.isSafeAcceptedPath(chunkPath); !pathAllowed {
 			chunkIndex.RemovePath(chunkPath)
 			http.Error(responseWriter, "Chunk not found", http.StatusNotFound)
 			return
@@ -523,8 +529,8 @@ func (registry *DeviceRegistry) reportChunks(responseWriter http.ResponseWriter,
 		http.Error(responseWriter, "Only POST requests are allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if _, authErr := authenticatePeerMTLS(registry, request, ""); authErr != nil {
-		http.Error(responseWriter, authErr.Error(), http.StatusUnauthorized)
+	if _, authenticationError := authenticatePeerMTLS(registry, request, ""); authenticationError != nil {
+		http.Error(responseWriter, authenticationError.Error(), http.StatusUnauthorized)
 		return
 	}
 	// Preserve the exact body before decoding and authenticating it.

@@ -420,46 +420,48 @@ func replaceVerifiedFile(source, destination string) error {
 	return fileRenameError
 }
 
-// recoverMissingChunksFromPeers checks expected chunks recorded in the local
-// metadata database and retrieves any missing or corrupted chunk from online peers.
+// Rabindra Neupane
+// recoverMissingChunksFromPeers fetches missing or damaged local chunks from online peers.
 func (app *App) recoverMissingChunksFromPeers(fileName string) error {
 	if app.db == nil || app.deviceRegistry == nil || !app.deviceRegistry.Status().Registered {
 		return nil
 	}
-	rows, err := app.db.Query(`SELECT c.chunk_index, c.chunk_hash
+	chunkRows, chunkQueryError := app.db.Query(`SELECT c.chunk_index, c.chunk_hash
 		FROM files f
 		JOIN file_versions v ON v.file_id = f.id AND v.version_number = f.current_version
 		JOIN chunks c ON c.file_version_id = v.id
 		WHERE f.id = ?
 		ORDER BY c.chunk_index`, fileName)
-	if err != nil {
-		return err
+	if chunkQueryError != nil {
+		return chunkQueryError
 	}
-	defer rows.Close()
+	defer chunkRows.Close()
 
 	type expectedChunk struct {
 		index int
 		hash  string
 	}
-	var expected []expectedChunk
-	for rows.Next() {
-		var item expectedChunk
-		if scanErr := rows.Scan(&item.index, &item.hash); scanErr != nil {
-			return scanErr
+	var expectedChunks []expectedChunk
+	for chunkRows.Next() {
+		var chunkRecord expectedChunk
+		if chunkScanError := chunkRows.Scan(&chunkRecord.index, &chunkRecord.hash); chunkScanError != nil {
+			return chunkScanError
 		}
-		expected = append(expected, item)
+		expectedChunks = append(expectedChunks, chunkRecord)
 	}
-	if err := rows.Err(); err != nil {
-		return err
+	if rowIterationError := chunkRows.Err(); rowIterationError != nil {
+		return rowIterationError
 	}
-	for _, item := range expected {
-		chunkPath := filepath.Join(app.chunkStoragePath, fileName, fmt.Sprintf("chunk_%d.chunk", item.index))
-		storedHash, hashErr := hashStoredFile(chunkPath)
-		if hashErr == nil && storedHash == item.hash {
+
+	// Download any chunk that is missing or no longer matches its recorded hash.
+	for _, chunkRecord := range expectedChunks {
+		chunkPath := filepath.Join(app.chunkStoragePath, fileName, fmt.Sprintf("chunk_%d.chunk", chunkRecord.index))
+		storedHash, chunkHashError := hashStoredFile(chunkPath)
+		if chunkHashError == nil && storedHash == chunkRecord.hash {
 			continue
 		}
-		if fetchErr := app.FetchMissingChunkFromPeers(app.ctx, fileName, item.index, item.hash); fetchErr != nil {
-			return fmt.Errorf("recover chunk %d of %s: %w", item.index, fileName, fetchErr)
+		if chunkFetchError := app.FetchMissingChunkFromPeers(app.ctx, fileName, chunkRecord.index, chunkRecord.hash); chunkFetchError != nil {
+			return fmt.Errorf("recover chunk %d of %s: %w", chunkRecord.index, fileName, chunkFetchError)
 		}
 	}
 	return nil

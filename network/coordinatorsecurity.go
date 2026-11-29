@@ -169,13 +169,13 @@ func (registry *DeviceRegistry) authenticateRegisteredRequest(request *http.Requ
 	if deviceID == "" || (expectedDeviceID != "" && deviceID != expectedDeviceID) {
 		return "", fmt.Errorf("registered device identity does not match the request")
 	}
-	// When served over TLS, bind the request to the verified mTLS client certificate.
-	if certDeviceID, ok := VerifiedPeerDeviceID(request); !ok || certDeviceID != deviceID {
+	// Bind the request to the matching client certificate when served over TLS.
+	if certificateDeviceID, certificateValid := VerifiedPeerDeviceID(request); !certificateValid || certificateDeviceID != deviceID {
 		return "", &coordinatorError{Code: coordinatorErrorAuthentication, Message: "valid mutual TLS client certificate matching deviceId is required", StatusCode: http.StatusUnauthorized}
 	}
-	// Reject explicitly revoked devices immediately.
+	// Reject explicitly revoked devices right away.
 	var revokedCount int
-	if err := registry.database.QueryRowContext(request.Context(), "SELECT COUNT(*) FROM revoked_devices WHERE device_id=?", deviceID).Scan(&revokedCount); err == nil && revokedCount > 0 {
+	if revokedCheckError := registry.database.QueryRowContext(request.Context(), "SELECT COUNT(*) FROM revoked_devices WHERE device_id=?", deviceID).Scan(&revokedCount); revokedCheckError == nil && revokedCount > 0 {
 		return "", &coordinatorError{Code: coordinatorErrorDeviceRevoked, Message: "device registration was removed; pair again", StatusCode: http.StatusUnauthorized}
 	}
 	// Find the secret assigned to this registered device.
@@ -323,14 +323,14 @@ func (registry *DeviceRegistry) RevokeDevice(deviceID string) error {
 		registry.mutex.Unlock()
 		return fmt.Errorf("registered device was not found")
 	}
-	if _, revokeInsertErr := databaseTransaction.Exec("INSERT OR REPLACE INTO revoked_devices (device_id, revoked_at) VALUES (?, ?)", deviceID, time.Now().UnixNano()); revokeInsertErr != nil {
+	if _, revocationInsertError := databaseTransaction.Exec("INSERT OR REPLACE INTO revoked_devices (device_id, revoked_at) VALUES (?, ?)", deviceID, time.Now().UnixNano()); revocationInsertError != nil {
 		databaseTransaction.Rollback()
 		registry.mutex.Unlock()
-		return revokeInsertErr
+		return revocationInsertError
 	}
-	if commitErr := databaseTransaction.Commit(); commitErr != nil {
+	if commitError := databaseTransaction.Commit(); commitError != nil {
 		registry.mutex.Unlock()
-		return commitErr
+		return commitError
 	}
 	if registry.revokedDevices == nil {
 		registry.revokedDevices = make(map[string]bool)
@@ -345,7 +345,8 @@ func (registry *DeviceRegistry) RevokeDevice(deviceID string) error {
 	return nil
 }
 
-// IsDeviceAuthorized reports whether deviceID is currently an active, non-revoked peer.
+// Rabindra Neupane
+// IsDeviceAuthorized checks whether a device is currently registered and has not been revoked.
 func (registry *DeviceRegistry) IsDeviceAuthorized(deviceID string) bool {
 	if registry == nil || !isHexToken(deviceID, 16) {
 		return false
@@ -361,12 +362,12 @@ func (registry *DeviceRegistry) IsDeviceAuthorized(deviceID string) bool {
 		return false
 	}
 	if isCoordinator {
-		var count int
-		if err := registry.database.QueryRow("SELECT COUNT(*) FROM revoked_devices WHERE device_id=?", deviceID).Scan(&count); err == nil && count > 0 {
+		var revokedCount int
+		if revokedQueryError := registry.database.QueryRow("SELECT COUNT(*) FROM revoked_devices WHERE device_id=?", deviceID).Scan(&revokedCount); revokedQueryError == nil && revokedCount > 0 {
 			return false
 		}
 		var activeCount int
-		if err := registry.database.QueryRow("SELECT COUNT(*) FROM device_registry WHERE device_id=?", deviceID).Scan(&activeCount); err != nil {
+		if activeQueryError := registry.database.QueryRow("SELECT COUNT(*) FROM device_registry WHERE device_id=?", deviceID).Scan(&activeCount); activeQueryError != nil {
 			return false
 		}
 		return activeCount > 0
@@ -377,9 +378,9 @@ func (registry *DeviceRegistry) IsDeviceAuthorized(deviceID string) bool {
 	if authorized {
 		return true
 	}
-	// Refresh once from the coordinator in case a new peer registered since our last heartbeat.
-	devices, err := registry.Devices()
-	if err != nil {
+	// Check the coordinator once in case a peer paired after our last heartbeat.
+	registeredDevices, deviceListError := registry.Devices()
+	if deviceListError != nil {
 		return false
 	}
 	registry.mutex.Lock()
@@ -390,9 +391,9 @@ func (registry *DeviceRegistry) IsDeviceAuthorized(deviceID string) bool {
 	if registry.authorizedDevices == nil {
 		registry.authorizedDevices = make(map[string]bool)
 	}
-	for _, dev := range devices {
-		if dev.DeviceID != "" && !registry.revokedDevices[dev.DeviceID] {
-			registry.authorizedDevices[dev.DeviceID] = true
+	for _, registeredDevice := range registeredDevices {
+		if registeredDevice.DeviceID != "" && !registry.revokedDevices[registeredDevice.DeviceID] {
+			registry.authorizedDevices[registeredDevice.DeviceID] = true
 		}
 	}
 	return registry.authorizedDevices[deviceID]

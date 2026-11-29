@@ -15,52 +15,49 @@ import (
 	"strings"
 )
 
-// DefaultMaxWholeFileUploadBytes caps whole-file multipart uploads at 512 MiB.
+// Rabindra Neupane
+// DefaultMaxWholeFileUploadBytes limits whole-file multipart uploads to 512 MiB.
 const DefaultMaxWholeFileUploadBytes int64 = 512 << 20
 
 // Rabindra Neupane
-// NewWholeFileSendHandler receives a complete file for performance comparison over mTLS.
-// Normal FileSync synchronization uses the incremental chunk-transfer handler.
+// NewWholeFileSendHandler receives a complete file over mTLS for benchmark comparison.
 func NewWholeFileSendHandler(root string, apply func(FileMetadata, string) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex) http.Handler {
 	return NewWholeFileSendHandlerWithLimit(root, apply, transferAccepted, registry, chunkIndex, DefaultMaxWholeFileUploadBytes)
 }
 
-// NewWholeFileSendHandlerWithLimit enforces an explicit max upload byte limit on /file.
+// Rabindra Neupane
+// NewWholeFileSendHandlerWithLimit enforces a byte limit on incoming whole-file uploads.
 func NewWholeFileSendHandlerWithLimit(root string, apply func(FileMetadata, string) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex, maxUploadBytes int64) http.Handler {
 	if maxUploadBytes <= 0 {
 		maxUploadBytes = DefaultMaxWholeFileUploadBytes
 	}
-	// Create the benchmark endpoint without sharing incremental transfer state.
 	return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
-		// Validate that whole-file uploads use POST.
 		if request.Method != http.MethodPost {
 			responseWriter.Header().Set("Allow", "POST")
 			http.Error(responseWriter, "Only POST requests are allowed", http.StatusMethodNotAllowed)
 			return
 		}
 
-		// Require verified non-revoked mTLS peer authentication before buffering upload bytes.
-		certDeviceID, authErr := authenticatePeerMTLS(registry, request, "")
-		if authErr != nil {
-			http.Error(responseWriter, authErr.Error(), http.StatusUnauthorized)
+		// Require a verified, non-revoked peer certificate before reading any upload bytes.
+		certificateDeviceID, authenticationError := authenticatePeerMTLS(registry, request, "")
+		if authenticationError != nil {
+			http.Error(responseWriter, authenticationError.Error(), http.StatusUnauthorized)
 			return
 		}
 
-		// Bound the entire multipart stream to protect disk and memory from unbounded uploads.
+		// Cap total request size so oversized uploads cannot fill memory or disk.
 		request.Body = http.MaxBytesReader(responseWriter, request.Body, maxUploadBytes)
 
-		// Create a multipart reader for the metadata and file sections.
 		multipartReader, multipartReaderCreationError := request.MultipartReader()
 		if multipartReaderCreationError != nil {
 			http.Error(responseWriter, "Expected multipart metadata and file", 400)
 			return
 		}
 
-		// Read the first section and require it to contain transfer metadata.
 		metadataPart, metadataPartReadingError := multipartReader.NextPart()
 		if metadataPartReadingError != nil || metadataPart.FormName() != "metadata" {
-			var maxBytesErr *http.MaxBytesError
-			if errors.As(metadataPartReadingError, &maxBytesErr) {
+			var maxBytesError *http.MaxBytesError
+			if errors.As(metadataPartReadingError, &maxBytesError) {
 				http.Error(responseWriter, "Whole-file upload exceeds maximum allowed size", http.StatusRequestEntityTooLarge)
 				return
 			}
@@ -68,11 +65,10 @@ func NewWholeFileSendHandlerWithLimit(root string, apply func(FileMetadata, stri
 			return
 		}
 
-		// Limit the metadata size before reading it into memory.
 		metadataData, metadataReadingError := io.ReadAll(io.LimitReader(metadataPart, (8<<20)+1))
 		if metadataReadingError != nil || len(metadataData) > 8<<20 {
-			var maxBytesErr *http.MaxBytesError
-			if errors.As(metadataReadingError, &maxBytesErr) {
+			var maxBytesError *http.MaxBytesError
+			if errors.As(metadataReadingError, &maxBytesError) {
 				http.Error(responseWriter, "Whole-file upload exceeds maximum allowed size", http.StatusRequestEntityTooLarge)
 				return
 			}
@@ -80,7 +76,6 @@ func NewWholeFileSendHandlerWithLimit(root string, apply func(FileMetadata, stri
 			return
 		}
 
-		// Decode one metadata object and reject unknown fields.
 		var metadata FileMetadata
 		metadataDecoder := json.NewDecoder(bytes.NewReader(metadataData))
 		metadataDecoder.DisallowUnknownFields()
@@ -88,19 +83,16 @@ func NewWholeFileSendHandlerWithLimit(root string, apply func(FileMetadata, stri
 			http.Error(responseWriter, "Invalid transfer metadata", 400)
 			return
 		}
-
-		// Check that no second metadata object was included.
 		if extraMetadataError := metadataDecoder.Decode(&struct{}{}); extraMetadataError != io.EOF {
 			http.Error(responseWriter, "Expected one metadata object", 400)
 			return
 		}
 
-		// Validate the file name, size, hashes, and other transfer values.
 		if metadataValidationError := validateFileMetadata(metadata); metadataValidationError != nil {
 			http.Error(responseWriter, metadataValidationError.Error(), 400)
 			return
 		}
-		if metadata.DeviceID != certDeviceID {
+		if metadata.DeviceID != certificateDeviceID {
 			http.Error(responseWriter, "Sender device identity does not match authenticated mTLS certificate", http.StatusUnauthorized)
 			return
 		}
@@ -108,18 +100,15 @@ func NewWholeFileSendHandlerWithLimit(root string, apply func(FileMetadata, stri
 			http.Error(responseWriter, "Declared file size exceeds whole-file upload limit", http.StatusRequestEntityTooLarge)
 			return
 		}
-
-		// Reject chunk sizes that exceed the receiver's safety limit.
 		if metadata.ChunkSize > maxTransferChunkSize {
 			http.Error(responseWriter, "Chunk size exceeds transfer limit", 400)
 			return
 		}
 
-		// Read the file section and confirm that its name matches the metadata.
 		filePart, filePartReadingError := multipartReader.NextPart()
 		if filePartReadingError != nil || filePart.FormName() != "file" || filePart.FileName() != metadata.FileName {
-			var maxBytesErr *http.MaxBytesError
-			if errors.As(filePartReadingError, &maxBytesErr) {
+			var maxBytesError *http.MaxBytesError
+			if errors.As(filePartReadingError, &maxBytesError) {
 				http.Error(responseWriter, "Whole-file upload exceeds maximum allowed size", http.StatusRequestEntityTooLarge)
 				return
 			}
@@ -127,14 +116,11 @@ func NewWholeFileSendHandlerWithLimit(root string, apply func(FileMetadata, stri
 			return
 		}
 
-		// Create the shared staging directory for incoming transfers.
 		staging := filepath.Join(root, "File Chunks", ".transfers")
 		if stagingDirectoryCreationError := os.MkdirAll(staging, 0755); stagingDirectoryCreationError != nil {
 			http.Error(responseWriter, "Cannot create transfer storage", 500)
 			return
 		}
-
-		// Create an isolated folder for this incoming file.
 		transferRoot, transferDirectoryCreationError := os.MkdirTemp(staging, strings.ReplaceAll(metadata.FileName, "*", "_")+"-incoming-")
 		if transferDirectoryCreationError != nil {
 			http.Error(responseWriter, "Cannot create transfer folder", 500)
@@ -142,30 +128,26 @@ func NewWholeFileSendHandlerWithLimit(root string, apply func(FileMetadata, stri
 		}
 		defer os.RemoveAll(transferRoot)
 
-		// Create the file-specific folder that stores verified chunks.
 		folder := filepath.Join(transferRoot, metadata.FileName)
 		if chunkDirectoryCreationError := os.Mkdir(folder, 0755); chunkDirectoryCreationError != nil {
 			http.Error(responseWriter, "Cannot create chunk folder", 500)
 			return
 		}
 
-		// Create a whole-file hasher and track how many bytes remain.
 		hasher := sha256.New()
 		remaining := metadata.FileSize
 
-		// Read, verify, and stage every chunk in its original order.
-		for index, expected := range metadata.ChunkHashes {
-			// Use the remaining byte count for the final smaller chunk.
-			size := metadata.ChunkSize
-			if remaining < size {
-				size = remaining
+		// Split, verify, and save each chunk in order.
+		for chunkIndex, expectedHash := range metadata.ChunkHashes {
+			chunkSize := metadata.ChunkSize
+			if remaining < chunkSize {
+				chunkSize = remaining
 			}
 
-			// Read exactly the number of bytes expected for this chunk.
-			chunk := make([]byte, int(size))
-			if _, chunkReadingError := io.ReadFull(filePart, chunk); chunkReadingError != nil {
-				var maxBytesErr *http.MaxBytesError
-				if errors.As(chunkReadingError, &maxBytesErr) {
+			chunkData := make([]byte, int(chunkSize))
+			if _, chunkReadingError := io.ReadFull(filePart, chunkData); chunkReadingError != nil {
+				var maxBytesError *http.MaxBytesError
+				if errors.As(chunkReadingError, &maxBytesError) {
 					http.Error(responseWriter, "Whole-file upload exceeds maximum allowed size", http.StatusRequestEntityTooLarge)
 					return
 				}
@@ -173,22 +155,19 @@ func NewWholeFileSendHandlerWithLimit(root string, apply func(FileMetadata, stri
 				return
 			}
 
-			// Verify the chunk before saving it to staging.
-			sum := sha256.Sum256(chunk)
-			if hex.EncodeToString(sum[:]) != expected {
+			chunkHashBytes := sha256.Sum256(chunkData)
+			if hex.EncodeToString(chunkHashBytes[:]) != expectedHash {
 				http.Error(responseWriter, "Uploaded chunk hash mismatch", 409)
 				return
 			}
 
-			// Save the verified chunk using its ordered index.
-			if chunkWritingError := os.WriteFile(filepath.Join(folder, fmt.Sprintf("chunk_%d.chunk", index)), chunk, 0644); chunkWritingError != nil {
+			if chunkWritingError := os.WriteFile(filepath.Join(folder, fmt.Sprintf("chunk_%d.chunk", chunkIndex)), chunkData, 0644); chunkWritingError != nil {
 				http.Error(responseWriter, "Cannot stage uploaded chunk", 500)
 				return
 			}
 
-			// Add the chunk to the whole-file hash and update the remaining size.
-			hasher.Write(chunk)
-			remaining -= size
+			hasher.Write(chunkData)
+			remaining -= chunkSize
 		}
 
 		// Check that the uploaded file contains no extra bytes.

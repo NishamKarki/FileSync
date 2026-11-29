@@ -81,62 +81,59 @@ func (app *App) scheduleLocalChunkInventoryReport() {
 	}()
 }
 
-// FetchMissingChunkFromPeers retrieves one verified chunk and installs it in
-// the local cache so reconstruction can continue when the original sender is offline.
+// Rabindra Neupane
+// FetchMissingChunkFromPeers downloads one missing chunk from a peer and saves it locally.
 func (app *App) FetchMissingChunkFromPeers(requestContext context.Context, fileName string, chunkIndex int, chunkHash string) error {
-	// Reject unsafe target paths before creating any local storage.
 	if fileName == "" || filepath.Base(fileName) != fileName || chunkIndex < 0 {
 		return fmt.Errorf("invalid missing chunk target")
 	}
-	// Require an active coordinator identity for secure peer location lookup.
 	if app.deviceRegistry == nil {
 		return fmt.Errorf("chunk retrieval requires device registration")
 	}
-	// Use the application context when a caller did not provide one.
 	if requestContext == nil {
 		requestContext = app.ctx
 	}
 	if requestContext == nil {
 		requestContext = context.Background()
 	}
-	// Ask the coordinator for a peer copy and keep its source validation intact.
+
+	// Ask the coordinator for a peer copy of this chunk and check its hash.
 	chunkData, _, chunkRetrievalError := app.deviceRegistry.RetrieveChunk(requestContext, chunkHash)
 	if chunkRetrievalError != nil {
 		return fmt.Errorf("retrieve missing chunk: %w", chunkRetrievalError)
 	}
-	// Verify again at the application boundary before accepting peer data.
 	retrievedHash := sha256.Sum256(chunkData)
 	if hex.EncodeToString(retrievedHash[:]) != chunkHash {
 		return fmt.Errorf("retrieved chunk hash does not match requested hash")
 	}
-	// Create the accepted cache directory for the reconstructed file.
+
+	// Stage the verified bytes first so a partial chunk never appears in cache.
 	fileChunkDirectory := filepath.Join(app.chunkStoragePath, fileName)
 	if directoryCreationError := os.MkdirAll(fileChunkDirectory, 0755); directoryCreationError != nil {
 		return fmt.Errorf("create missing chunk directory: %w", directoryCreationError)
 	}
-	// Stage the bytes beside the final path so a partial write is never visible.
-	temporaryChunk, temporaryCreationError := os.CreateTemp(fileChunkDirectory, ".chunk-*")
+	temporaryChunkFile, temporaryCreationError := os.CreateTemp(fileChunkDirectory, ".chunk-*")
 	if temporaryCreationError != nil {
 		return fmt.Errorf("stage missing chunk: %w", temporaryCreationError)
 	}
-	temporaryPath := temporaryChunk.Name()
-	defer os.Remove(temporaryPath)
-	if _, chunkWritingError := temporaryChunk.Write(chunkData); chunkWritingError != nil {
-		temporaryChunk.Close()
+	temporaryChunkPath := temporaryChunkFile.Name()
+	defer os.Remove(temporaryChunkPath)
+	if _, chunkWritingError := temporaryChunkFile.Write(chunkData); chunkWritingError != nil {
+		temporaryChunkFile.Close()
 		return fmt.Errorf("write missing chunk: %w", chunkWritingError)
 	}
-	if temporaryClosingError := temporaryChunk.Close(); temporaryClosingError != nil {
+	if temporaryClosingError := temporaryChunkFile.Close(); temporaryClosingError != nil {
 		return fmt.Errorf("close missing chunk: %w", temporaryClosingError)
 	}
-	// Publish the verified cache entry with the index expected by reconstruction.
+
+	// Move the verified chunk into place and update our local chunk index.
 	finalChunkPath := filepath.Join(fileChunkDirectory, fmt.Sprintf("chunk_%d.chunk", chunkIndex))
-	if chunkRenameError := os.Rename(temporaryPath, finalChunkPath); chunkRenameError != nil {
+	if chunkRenameError := os.Rename(temporaryChunkPath, finalChunkPath); chunkRenameError != nil {
 		return fmt.Errorf("install missing chunk: %w", chunkRenameError)
 	}
 	if app.chunkIndex != nil {
 		app.chunkIndex.Add(chunkHash, finalChunkPath)
 	}
-	// Report the new local copy without failing a successful recovery when offline.
 	app.scheduleLocalChunkInventoryReport()
 	return nil
 }

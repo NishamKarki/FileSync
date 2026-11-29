@@ -1,3 +1,4 @@
+// Author: Rabindra Neupane
 // Command benchreport summarizes FileSync transfer and conflict CSV measurements.
 package main
 
@@ -11,230 +12,216 @@ import (
 	"strings"
 )
 
-// summary collects measurements for one file-size, edit, chunk-size, and mode group.
-type summary struct {
+// groupSummary collects benchmark measurements for one file size, edit place, chunk size, and mode.
+type groupSummary struct {
 	fileSize, editLocation, chunkSize, mode           string
 	chunkBytes, savings, chunkRatio                   []float64
 	prepare, transfer, total, cpu, storage, detection []float64
 }
 
-// main loads recorded measurements and writes the grouped benchmark reports.
 func main() {
-	// Use the configured log folder or the standard project folder.
-	directory := os.Getenv("FILESYNC_PERFORMANCE_LOG_DIR")
-	if directory == "" {
-		directory = "Performance Logs"
+	logDirectory := os.Getenv("FILESYNC_PERFORMANCE_LOG_DIR")
+	if logDirectory == "" {
+		logDirectory = "Performance Logs"
 	}
-	// Read raw CSV evidence before creating summary files.
-	summaries, loadingError := loadSummaries(directory)
+	summaries, loadingError := loadSummaries(logDirectory)
 	if loadingError != nil {
 		fail(loadingError)
 	}
-	if writingError := writeSummaries(directory, summaries); writingError != nil {
+	if writingError := writeSummaries(logDirectory, summaries); writingError != nil {
 		fail(writingError)
 	}
 }
 
-// fail reports a command-line error and returns a nonzero exit code.
-func fail(err error) {
-	// Write the diagnostic to standard error for scripts and users.
-	fmt.Fprintln(os.Stderr, "benchreport:", err)
-	// Stop after a report-generation failure.
+// fail prints the error to stderr and exits with a failure code.
+func fail(failureError error) {
+	fmt.Fprintln(os.Stderr, "benchreport:", failureError)
 	os.Exit(1)
 }
 
-// loadSummaries reads the logs without changing their raw evidence.
-func loadSummaries(directory string) (map[string]*summary, error) {
-	summaries := make(map[string]*summary)
-	if err := readSyncMetrics(filepath.Join(directory, "sync_metrics.csv"), summaries); err != nil && !os.IsNotExist(err) {
-		return nil, err
+// loadSummaries reads sync and conflict CSV logs into grouped benchmark buckets.
+func loadSummaries(logDirectory string) (map[string]*groupSummary, error) {
+	summaries := make(map[string]*groupSummary)
+	if syncReadError := readSyncMetrics(filepath.Join(logDirectory, "sync_metrics.csv"), summaries); syncReadError != nil && !os.IsNotExist(syncReadError) {
+		return nil, syncReadError
 	}
-	if err := readConflictMetrics(filepath.Join(directory, "conflict_metrics.csv"), summaries); err != nil && !os.IsNotExist(err) {
-		return nil, err
+	if conflictReadError := readConflictMetrics(filepath.Join(logDirectory, "conflict_metrics.csv"), summaries); conflictReadError != nil && !os.IsNotExist(conflictReadError) {
+		return nil, conflictReadError
 	}
 	return summaries, nil
 }
 
-func readSyncMetrics(path string, summaries map[string]*summary) error {
-	// Open the raw incremental and whole-file transfer measurements.
-	file, err := os.Open(path)
-	if err != nil {
-		return err
+// readSyncMetrics parses completed transfer rows from sync_metrics.csv.
+func readSyncMetrics(csvPath string, summaries map[string]*groupSummary) error {
+	csvFile, fileOpenError := os.Open(csvPath)
+	if fileOpenError != nil {
+		return fileOpenError
 	}
-	defer file.Close()
-	// Read each CSV row before grouping valid completed trials.
-	rows, err := csv.NewReader(file).ReadAll()
-	if err != nil {
-		return err
+	defer csvFile.Close()
+
+	rows, csvReadError := csv.NewReader(csvFile).ReadAll()
+	if csvReadError != nil {
+		return csvReadError
 	}
-	// Skip the header and ignore incomplete or failed measurements.
 	for _, row := range rows[1:] {
 		if len(row) < 15 || row[14] == "failed" {
 			continue
 		}
-		// Derive a consistent scenario name and append all transfer metrics.
-		size, edit := scenario(row[1], row[3])
-		item := group(summaries, size, edit, row[4], row[2])
-		item.chunkBytes = append(item.chunkBytes, number(row[7]))
-		item.savings = append(item.savings, number(row[8]))
-		item.chunkRatio = append(item.chunkRatio, ratio(number(row[6]), number(row[5])))
-		item.prepare = append(item.prepare, number(row[9]))
-		item.transfer = append(item.transfer, number(row[10]))
-		item.total = append(item.total, number(row[11]))
-		item.cpu = append(item.cpu, number(row[12]))
-		item.storage = append(item.storage, number(row[13]))
+		fileSizeLabel, editLocation := parseScenarioName(row[1], row[3])
+		summaryGroup := getSummaryGroup(summaries, fileSizeLabel, editLocation, row[4], row[2])
+		summaryGroup.chunkBytes = append(summaryGroup.chunkBytes, parseFloatOrZero(row[7]))
+		summaryGroup.savings = append(summaryGroup.savings, parseFloatOrZero(row[8]))
+		summaryGroup.chunkRatio = append(summaryGroup.chunkRatio, safeDivide(parseFloatOrZero(row[6]), parseFloatOrZero(row[5])))
+		summaryGroup.prepare = append(summaryGroup.prepare, parseFloatOrZero(row[9]))
+		summaryGroup.transfer = append(summaryGroup.transfer, parseFloatOrZero(row[10]))
+		summaryGroup.total = append(summaryGroup.total, parseFloatOrZero(row[11]))
+		summaryGroup.cpu = append(summaryGroup.cpu, parseFloatOrZero(row[12]))
+		summaryGroup.storage = append(summaryGroup.storage, parseFloatOrZero(row[13]))
 	}
 	return nil
 }
 
-// readConflictMetrics attaches conflict-detection latency to matching scenario groups.
-func readConflictMetrics(path string, summaries map[string]*summary) error {
-	// Open the conflict metrics without changing the recorded evidence.
-	file, err := os.Open(path)
-	if err != nil {
-		return err
+// readConflictMetrics matches conflict detection timing rows to existing scenario groups.
+func readConflictMetrics(csvPath string, summaries map[string]*groupSummary) error {
+	csvFile, fileOpenError := os.Open(csvPath)
+	if fileOpenError != nil {
+		return fileOpenError
 	}
-	defer file.Close()
-	rows, err := csv.NewReader(file).ReadAll()
-	if err != nil {
-		return err
+	defer csvFile.Close()
+
+	rows, csvReadError := csv.NewReader(csvFile).ReadAll()
+	if csvReadError != nil {
+		return csvReadError
 	}
-	// Skip the header and keep only complete conflict measurements.
 	for _, row := range rows[1:] {
 		if len(row) < 5 {
 			continue
 		}
-		size, edit := scenario(row[1], row[2])
-		// Add latency to every transfer mode for the matching conflict scenario.
-		for _, item := range summaries {
-			if item.fileSize == size && item.editLocation == edit {
-				item.detection = append(item.detection, number(row[4]))
+		fileSizeLabel, editLocation := parseScenarioName(row[1], row[2])
+		for _, summaryGroup := range summaries {
+			if summaryGroup.fileSize == fileSizeLabel && summaryGroup.editLocation == editLocation {
+				summaryGroup.detection = append(summaryGroup.detection, parseFloatOrZero(row[4]))
 			}
 		}
-		// Create fallback rows when only conflict data has been recorded.
 		if len(summaries) == 0 {
-			for _, mode := range []string{"incremental", "whole-file"} {
-				group(summaries, size, edit, "0", mode).detection = append(group(summaries, size, edit, "0", mode).detection, number(row[4]))
+			for _, transferMode := range []string{"incremental", "whole-file"} {
+				getSummaryGroup(summaries, fileSizeLabel, editLocation, "0", transferMode).detection = append(
+					getSummaryGroup(summaries, fileSizeLabel, editLocation, "0", transferMode).detection,
+					parseFloatOrZero(row[4]),
+				)
 			}
 		}
 	}
 	return nil
 }
 
-// scenario parses standard benchmark names: bench_4MB_middle_trial1.bin.
-func scenario(fileName, fallbackSize string) (string, string) {
-	// Split standard benchmark names into size and edit location.
-	parts := strings.Split(strings.TrimSuffix(fileName, filepath.Ext(fileName)), "_")
-	if len(parts) >= 3 && parts[0] == "bench" {
-		return parts[1], parts[2]
+// parseScenarioName pulls the size and edit location out of names like bench_4MB_middle_trial1.bin.
+func parseScenarioName(fileName, fallbackSize string) (string, string) {
+	nameParts := strings.Split(strings.TrimSuffix(fileName, filepath.Ext(fileName)), "_")
+	if len(nameParts) >= 3 && nameParts[0] == "bench" {
+		return nameParts[1], nameParts[2]
 	}
 	return fallbackSize, "unspecified"
 }
 
-func group(all map[string]*summary, size, edit, chunkSize, mode string) *summary {
-	// Build a stable key so repeated trials share one summary bucket.
-	key := strings.Join([]string{size, edit, chunkSize, mode}, "|")
-	if all[key] == nil {
-		all[key] = &summary{fileSize: size, editLocation: edit, chunkSize: chunkSize, mode: mode}
+func getSummaryGroup(allGroups map[string]*groupSummary, fileSize, editLocation, chunkSize, mode string) *groupSummary {
+	groupKey := strings.Join([]string{fileSize, editLocation, chunkSize, mode}, "|")
+	if allGroups[groupKey] == nil {
+		allGroups[groupKey] = &groupSummary{fileSize: fileSize, editLocation: editLocation, chunkSize: chunkSize, mode: mode}
 	}
-	return all[key]
+	return allGroups[groupKey]
 }
 
-// writeSummaries writes machine-readable CSV and presentation-ready Markdown reports.
-func writeSummaries(directory string, summaries map[string]*summary) error {
-	// Create the report folder when a benchmark created no logs yet.
-	if err := os.MkdirAll(directory, 0755); err != nil {
-		return err
+// writeSummaries exports grouped benchmark results to CSV and Markdown files.
+func writeSummaries(logDirectory string, summaries map[string]*groupSummary) error {
+	if folderCreationError := os.MkdirAll(logDirectory, 0755); folderCreationError != nil {
+		return folderCreationError
 	}
-	// Copy map values into a sortable list for repeatable output.
-	items := make([]*summary, 0, len(summaries))
-	for _, item := range summaries {
-		items = append(items, item)
+	sortedGroups := make([]*groupSummary, 0, len(summaries))
+	for _, summaryGroup := range summaries {
+		sortedGroups = append(sortedGroups, summaryGroup)
 	}
-	// Sort rows so identical input produces identical report ordering.
-	sort.Slice(items, func(i, j int) bool {
-		a := items[i].fileSize + "|" + items[i].chunkSize + "|" + items[i].editLocation + "|" + items[i].mode
-		b := items[j].fileSize + "|" + items[j].chunkSize + "|" + items[j].editLocation + "|" + items[j].mode
-		return a < b
+	sort.Slice(sortedGroups, func(firstIndex, secondIndex int) bool {
+		firstKey := sortedGroups[firstIndex].fileSize + "|" + sortedGroups[firstIndex].chunkSize + "|" + sortedGroups[firstIndex].editLocation + "|" + sortedGroups[firstIndex].mode
+		secondKey := sortedGroups[secondIndex].fileSize + "|" + sortedGroups[secondIndex].chunkSize + "|" + sortedGroups[secondIndex].editLocation + "|" + sortedGroups[secondIndex].mode
+		return firstKey < secondKey
 	})
-	// Create the CSV report used for further analysis.
-	file, err := os.Create(filepath.Join(directory, "benchmark_summary.csv"))
-	if err != nil {
-		return err
+
+	summaryFile, fileCreationError := os.Create(filepath.Join(logDirectory, "benchmark_summary.csv"))
+	if fileCreationError != nil {
+		return fileCreationError
 	}
-	defer file.Close()
-	// Write a stable header before each grouped benchmark row.
-	writer := csv.NewWriter(file)
+	defer summaryFile.Close()
+
+	csvWriter := csv.NewWriter(summaryFile)
 	header := []string{"file_size", "edit_location", "chunk_size_bytes", "mode", "mean_chunk_bytes_sent", "median_chunk_bytes_sent", "mean_bytes_saved_percent", "mean_chunks_sent_ratio", "mean_prepare_ms", "mean_transfer_ms", "mean_total_ms", "mean_cpu_ms", "mean_chunk_storage_bytes", "mean_conflict_detection_ms"}
-	if err := writer.Write(header); err != nil {
-		return err
+	if headerWriteError := csvWriter.Write(header); headerWriteError != nil {
+		return headerWriteError
 	}
-	markdown := []string{"# FileSync Benchmark Summary", "", "| File size | Edit location | Chunk size | Mode | Mean chunk bytes | Median chunk bytes | Mean saved | Mean chunk ratio | Mean total ms | Mean conflict detection ms |", "|---|---|---:|---|---:|---:|---:|---:|---:|---:|"}
-	// Calculate and write aggregate values for every scenario group.
-	for _, item := range items {
-		row := []string{item.fileSize, item.editLocation, item.chunkSize, item.mode, format(mean(item.chunkBytes)), format(median(item.chunkBytes)), format(mean(item.savings)), format(mean(item.chunkRatio)), format(mean(item.prepare)), format(mean(item.transfer)), format(mean(item.total)), format(mean(item.cpu)), format(mean(item.storage)), format(mean(item.detection))}
-		if err := writer.Write(row); err != nil {
-			return err
+
+	markdownLines := []string{"# FileSync Benchmark Summary", "", "| File size | Edit location | Chunk size | Mode | Mean chunk bytes | Median chunk bytes | Mean saved | Mean chunk ratio | Mean total ms | Mean conflict detection ms |", "|---|---|---:|---|---:|---:|---:|---:|---:|---:|"}
+	for _, summaryGroup := range sortedGroups {
+		row := []string{
+			summaryGroup.fileSize, summaryGroup.editLocation, summaryGroup.chunkSize, summaryGroup.mode,
+			formatMetric(mean(summaryGroup.chunkBytes)), formatMetric(median(summaryGroup.chunkBytes)),
+			formatMetric(mean(summaryGroup.savings)), formatMetric(mean(summaryGroup.chunkRatio)),
+			formatMetric(mean(summaryGroup.prepare)), formatMetric(mean(summaryGroup.transfer)),
+			formatMetric(mean(summaryGroup.total)), formatMetric(mean(summaryGroup.cpu)),
+			formatMetric(mean(summaryGroup.storage)), formatMetric(mean(summaryGroup.detection)),
 		}
-		markdown = append(markdown, fmt.Sprintf("| %s | %s | %s | %s | %s | %s | %s%% | %s | %s | %s |", item.fileSize, item.editLocation, item.chunkSize, item.mode, row[4], row[5], row[6], row[7], row[10], row[13]))
+		if rowWriteError := csvWriter.Write(row); rowWriteError != nil {
+			return rowWriteError
+		}
+		markdownLines = append(markdownLines, fmt.Sprintf("| %s | %s | %s | %s | %s | %s | %s%% | %s | %s | %s |", summaryGroup.fileSize, summaryGroup.editLocation, summaryGroup.chunkSize, summaryGroup.mode, row[4], row[5], row[6], row[7], row[10], row[13]))
 	}
-	// Flush buffered CSV data and surface delayed write errors.
-	writer.Flush()
-	if err := writer.Error(); err != nil {
-		return err
+	csvWriter.Flush()
+	if flushError := csvWriter.Error(); flushError != nil {
+		return flushError
 	}
-	// Save the concise Markdown table for the project report.
-	return os.WriteFile(filepath.Join(directory, "benchmark_summary.md"), []byte(strings.Join(markdown, "\n")+"\n"), 0644)
+	return os.WriteFile(filepath.Join(logDirectory, "benchmark_summary.md"), []byte(strings.Join(markdownLines, "\n")+"\n"), 0644)
 }
 
-// number converts a CSV value to a number and treats malformed data as zero.
-func number(value string) float64 {
-	// Parse the optional numeric field used by a measurement row.
-	result, _ := strconv.ParseFloat(value, 64)
-	return result
+// parseFloatOrZero parses a numeric CSV field and treats blank/bad text as zero.
+func parseFloatOrZero(rawValue string) float64 {
+	parsedValue, _ := strconv.ParseFloat(rawValue, 64)
+	return parsedValue
 }
 
-// ratio returns a safe proportion without dividing by zero.
-func ratio(top, bottom float64) float64 {
-	// Return zero when a metric has no available total.
-	if bottom == 0 {
+// safeDivide divides two numbers without crashing on a zero denominator.
+func safeDivide(numerator, denominator float64) float64 {
+	if denominator == 0 {
 		return 0
 	}
-	return top / bottom
+	return numerator / denominator
 }
 
-// mean returns the arithmetic average for recorded trial values.
+// mean returns the average of the recorded trial values.
 func mean(values []float64) float64 {
-	// Treat a missing metric as zero instead of producing NaN.
 	if len(values) == 0 {
 		return 0
 	}
 	total := 0.0
-	// Add each trial before dividing by the number of trials.
 	for _, value := range values {
 		total += value
 	}
 	return total / float64(len(values))
 }
 
-// median returns the middle trial value without changing the caller's slice.
+// median returns the middle value from a copy of the trial slice.
 func median(values []float64) float64 {
-	// Treat a missing metric as zero instead of producing NaN.
 	if len(values) == 0 {
 		return 0
 	}
-	// Sort a copy so the original measurements keep their recorded order.
-	copyValues := append([]float64(nil), values...)
-	sort.Float64s(copyValues)
-	middle := len(copyValues) / 2
-	if len(copyValues)%2 == 0 {
-		return (copyValues[middle-1] + copyValues[middle]) / 2
+	sortedValues := append([]float64(nil), values...)
+	sort.Float64s(sortedValues)
+	middleIndex := len(sortedValues) / 2
+	if len(sortedValues)%2 == 0 {
+		return (sortedValues[middleIndex-1] + sortedValues[middleIndex]) / 2
 	}
-	return copyValues[middle]
+	return sortedValues[middleIndex]
 }
 
-// format renders a summary metric with a consistent three-decimal precision.
-func format(value float64) string {
-	// Format values consistently for both output formats.
+// formatMetric renders summary numbers with three decimal places.
+func formatMetric(value float64) string {
 	return strconv.FormatFloat(value, 'f', 3, 64)
 }
