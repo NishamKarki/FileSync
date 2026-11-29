@@ -21,6 +21,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -109,6 +110,53 @@ func wasJustRestored(filePath string) bool {
 	return false
 }
 
+// Paths moved internally inside Synced Files (e.g. dragged into a subfolder)
+// should not be treated as deleted/archived by the file watcher.
+var (
+	suppressedArchiveMutex sync.Mutex
+	suppressedArchivePaths = map[string]time.Time{}
+)
+
+func normalizeArchiveKey(filePath string) string {
+	cleaned := filepath.Clean(filePath)
+	if goruntime.GOOS == "windows" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+func suppressArchiveForPath(filePath string) {
+	key := normalizeArchiveKey(filePath)
+	suppressedArchiveMutex.Lock()
+	suppressedArchivePaths[key] = time.Now().Add(15 * time.Second)
+	suppressedArchiveMutex.Unlock()
+
+	archiveTimerMutex.Lock()
+	for timerPath, existingTimer := range archiveTimers {
+		if normalizeArchiveKey(timerPath) == key {
+			existingTimer.Stop()
+			delete(archiveTimers, timerPath)
+		}
+	}
+	archiveTimerMutex.Unlock()
+}
+
+func isArchiveSuppressed(filePath string) bool {
+	key := normalizeArchiveKey(filePath)
+	now := time.Now()
+	suppressedArchiveMutex.Lock()
+	defer suppressedArchiveMutex.Unlock()
+	expiry, exists := suppressedArchivePaths[key]
+	if !exists {
+		return false
+	}
+	if now.After(expiry) {
+		delete(suppressedArchivePaths, key)
+		return false
+	}
+	return true
+}
+
 // createArchiveTables adds the archive tables next to the other FileSync tables.
 func createArchiveTables(database *sql.DB) error {
 	// archived_files: one row per archived copy, so a file deleted twice keeps both copies
@@ -175,6 +223,9 @@ func (app *App) localDeviceID() string {
 // scheduleArchiveCheck is called by the file watcher when a file is removed
 // or renamed. It waits briefly, then archives the file only if it is really gone.
 func (app *App) scheduleArchiveCheck(filePath string, reason string) {
+	if isArchiveSuppressed(filePath) {
+		return
+	}
 	archiveTimerMutex.Lock()
 	defer archiveTimerMutex.Unlock()
 
@@ -185,6 +236,10 @@ func (app *App) scheduleArchiveCheck(filePath string, reason string) {
 		archiveTimerMutex.Lock()
 		delete(archiveTimers, filePath)
 		archiveTimerMutex.Unlock()
+
+		if isArchiveSuppressed(filePath) {
+			return
+		}
 
 		// The file is back (a normal save), so there is nothing to archive.
 		if _, fileStatError := os.Stat(filePath); fileStatError == nil {
@@ -203,6 +258,9 @@ func (app *App) scheduleArchiveCheck(filePath string, reason string) {
 // archiveRemovedFile rebuilds the removed file from its chunks into the
 // Archive folder, verifies it and records it in the database.
 func (app *App) archiveRemovedFile(filePath string, reason string) error {
+	if isArchiveSuppressed(filePath) {
+		return nil
+	}
 	if app.db == nil {
 		return fmt.Errorf("database is not ready")
 	}

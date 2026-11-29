@@ -38,10 +38,11 @@ type StoredChunk struct {
 // Incoming transfers reconstruct in
 // isolation before applyIncomingTransfer installs the verified file in Synced Files.
 func (app *App) ReconstructFile(fileName string) error {
-
-	// Use only the file name.
-	fileName =
-		filepath.Base(fileName)
+	cleanRelPath, pathError := validateSyncedRelativePath(fileName)
+	if pathError != nil {
+		return pathError
+	}
+	fileName = cleanRelPath
 
 	// Recover any missing or corrupted local chunks from registered peers before rebuilding.
 	if recoveryError := app.recoverMissingChunksFromPeers(fileName); recoveryError != nil {
@@ -63,14 +64,14 @@ func (app *App) ReconstructFile(fileName string) error {
 	originalFilePath :=
 		filepath.Join(
 			app.syncFolderPath,
-			fileName,
+			filepath.FromSlash(fileName),
 		)
 
 	// Create path to the completed reconstructed file.
 	reconstructedFilePath :=
 		filepath.Join(
 			app.reconstructedFilesPath,
-			fileName,
+			filepath.FromSlash(fileName),
 		)
 
 	// Compare SHA-256 checksums of both complete files.
@@ -107,15 +108,16 @@ func (app *App) ReconstructFile(fileName string) error {
 // Transfer size and hash verification: Rabindra Neupane
 // reconstructStoredFile rebuilds ordered chunks and verifies transfer metadata.
 func (app *App) reconstructStoredFile(fileName string, metadata *network.FileMetadata) error {
-
-	// Use only the actual file name to prevent folder paths
-	// from being included in the reconstruction request.
-	fileName = filepath.Base(fileName)
+	cleanRelPath, pathError := validateSyncedRelativePath(fileName)
+	if pathError != nil {
+		return pathError
+	}
+	fileName = cleanRelPath
 
 	// Locate the folder containing the stored chunks for this file.
 	fileChunkFolder := filepath.Join(
 		app.chunkStoragePath,
-		fileName,
+		filepath.FromSlash(fileName),
 	)
 
 	// Read all files stored inside the file's chunk folder.
@@ -203,7 +205,7 @@ func (app *App) reconstructStoredFile(fileName string, metadata *network.FileMet
 
 		originalFilePath := filepath.Join(
 			app.syncFolderPath,
-			fileName,
+			filepath.FromSlash(fileName),
 		)
 
 		originalFileInfo, originalFileInfoError :=
@@ -221,8 +223,11 @@ func (app *App) reconstructStoredFile(fileName string, metadata *network.FileMet
 
 			reconstructedFilePath := filepath.Join(
 				app.reconstructedFilesPath,
-				fileName,
+				filepath.FromSlash(fileName),
 			)
+			if mkdirError := os.MkdirAll(filepath.Dir(reconstructedFilePath), 0755); mkdirError != nil {
+				return fmt.Errorf("failed to create reconstructed folder: %w", mkdirError)
+			}
 
 			// Create or truncate the reconstructed file so it becomes empty.
 			emptyFile, emptyFileCreationError :=
@@ -381,8 +386,11 @@ func (app *App) reconstructStoredFile(fileName string, metadata *network.FileMet
 	// Create the final location of the reconstructed file.
 	destinationFilePath := filepath.Join(
 		app.reconstructedFilesPath,
-		fileName,
+		filepath.FromSlash(fileName),
 	)
+	if mkdirError := os.MkdirAll(filepath.Dir(destinationFilePath), 0755); mkdirError != nil {
+		return fmt.Errorf("failed to create reconstructed folder: %w", mkdirError)
+	}
 
 	// Reconstruction implementation: Nisham Karki
 	// Replace without deleting the previous output first.

@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -35,156 +37,374 @@ func (app *App) AddFiles() (*FileImportResult, error) {
 	return app.importFiles(selectedFilePaths), nil
 }
 
-// Rabindra Neupane
-// AddDroppedFiles imports files dropped onto the Sync Workspace.
+// AddDroppedFiles imports files or folders dropped onto the Sync Workspace.
 func (app *App) AddDroppedFiles(selectedFilePaths []string) *FileImportResult {
-	// Reuse the same safe import workflow as the native file picker.
-	return app.importFiles(selectedFilePaths)
+	return app.AddDroppedFilesToFolder(selectedFilePaths, "")
 }
 
-// Rabindra Neupane
-// importFiles copies a set of valid files into Synced Files and reports each result.
-func (app *App) importFiles(selectedFilePaths []string) *FileImportResult {
-	// Create separate result lists for imported files and failed imports.
-	result := &FileImportResult{Names: make([]string, 0), Errors: make([]string, 0)}
-	// Track imported names so the result does not contain duplicates.
-	seen := make(map[string]bool)
-	// Import every file selected in the system dialog.
-	for _, selectedFilePath := range selectedFilePaths {
-		// Reject folders because the current transfer protocol handles files only.
-		fileInformation, fileStatError := os.Stat(selectedFilePath)
-		if fileStatError != nil || !fileInformation.Mode().IsRegular() {
-			result.Errors = append(result.Errors, "Could not import "+filepath.Base(selectedFilePath))
-			continue
-		}
-		// Copy or select this file inside Synced Files.
-		name := app.addSelectedFile(selectedFilePath)
-		// Record a failure or add the successfully imported name once.
-		if name == "" {
-			result.Errors = append(result.Errors, "Could not import "+filepath.Base(selectedFilePath))
-		} else if !seen[name] {
-			result.Names = append(result.Names, name)
-			seen[name] = true
+// AddDroppedFilesToFolder imports dropped files or folders into a target subfolder inside Synced Files.
+func (app *App) AddDroppedFilesToFolder(selectedFilePaths []string, targetFolderRelPath string) *FileImportResult {
+	return app.importPathsIntoFolder(selectedFilePaths, targetFolderRelPath)
+}
+
+// AddFolder opens a native folder picker and copies the selected folder into Synced Files.
+func (app *App) AddFolder() (*FileImportResult, error) {
+	selectedFolderPath, folderDialogError := runtime.OpenDirectoryDialog(app.ctx, runtime.OpenDialogOptions{
+		Title: "Select a folder to add to FileSync",
+	})
+	if folderDialogError != nil {
+		return nil, folderDialogError
+	}
+	if selectedFolderPath == "" {
+		return &FileImportResult{Names: make([]string, 0), Errors: make([]string, 0)}, nil
+	}
+	return app.importPathsIntoFolder([]string{selectedFolderPath}, ""), nil
+}
+
+// CreateSyncFolder creates a new subfolder inside Synced Files and registers it with the watcher.
+func (app *App) CreateSyncFolder(relativeFolderPath string) error {
+	if app.syncFolderPath == "" {
+		return fmt.Errorf("Synced Files is not ready")
+	}
+	cleanRelPath, pathError := validateSyncedRelativePath(relativeFolderPath)
+	if pathError != nil {
+		return fmt.Errorf("enter a valid folder name")
+	}
+	targetDir := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRelPath))
+	if mkdirError := os.MkdirAll(targetDir, 0755); mkdirError != nil {
+		return fmt.Errorf("create folder %s: %w", cleanRelPath, mkdirError)
+	}
+	if app.fileWatcher != nil {
+		_ = app.fileWatcher.Add(targetDir)
+	}
+	if app.ctx != nil && app.ctx.Value("events") != nil {
+		runtime.EventsEmit(app.ctx, "file-change", "Created folder: "+cleanRelPath)
+	}
+	app.emitSystemLog("info", "Workspace", "Created folder "+cleanRelPath)
+	return nil
+}
+
+// MoveSyncedEntry moves an existing file or folder inside Synced Files into targetFolderRelPath ("" = root).
+func (app *App) MoveSyncedEntry(sourceRelPath string, targetFolderRelPath string) (string, error) {
+	if app.syncFolderPath == "" {
+		return "", fmt.Errorf("Synced Files is not ready")
+	}
+	cleanSource, sourceErr := validateSyncedRelativePath(sourceRelPath)
+	if sourceErr != nil {
+		return "", fmt.Errorf("invalid source path")
+	}
+	cleanTarget := ""
+	if strings.TrimSpace(targetFolderRelPath) != "" {
+		var targetErr error
+		cleanTarget, targetErr = validateSyncedRelativePath(targetFolderRelPath)
+		if targetErr != nil {
+			return "", fmt.Errorf("invalid target folder")
 		}
 	}
-	// Record one summary for the complete import operation without exposing source paths.
-	if len(selectedFilePaths) > 0 {
+
+	sourceFull := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanSource))
+	sourceInfo, statErr := os.Stat(sourceFull)
+	if statErr != nil {
+		return "", fmt.Errorf("source not found: %w", statErr)
+	}
+	if sourceInfo.IsDir() && (cleanTarget == cleanSource || strings.HasPrefix(cleanTarget, cleanSource+"/")) {
+		return "", fmt.Errorf("cannot move a folder into itself")
+	}
+
+	baseName := filepath.Base(filepath.FromSlash(cleanSource))
+	targetDirFull := app.syncFolderPath
+	if cleanTarget != "" {
+		targetDirFull = filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanTarget))
+		if mkdirErr := os.MkdirAll(targetDirFull, 0755); mkdirErr != nil {
+			return "", fmt.Errorf("prepare target folder: %w", mkdirErr)
+		}
+	}
+
+	destFull := filepath.Join(targetDirFull, baseName)
+	if filepath.Clean(sourceFull) == filepath.Clean(destFull) {
+		return cleanSource, nil
+	}
+
+	if _, existErr := os.Stat(destFull); existErr == nil {
+		ext := filepath.Ext(baseName)
+		stem := strings.TrimSuffix(baseName, ext)
+		for index := 1; ; index++ {
+			candidate := filepath.Join(targetDirFull, fmt.Sprintf("%s (%d)%s", stem, index, ext))
+			if _, checkErr := os.Stat(candidate); os.IsNotExist(checkErr) {
+				destFull = candidate
+				break
+			}
+		}
+	}
+
+	if sourceInfo.IsDir() {
+		_ = filepath.WalkDir(sourceFull, func(walkPath string, entry os.DirEntry, walkErr error) error {
+			if walkErr == nil {
+				suppressArchiveForPath(walkPath)
+			}
+			return nil
+		})
+	} else {
+		suppressArchiveForPath(sourceFull)
+	}
+
+	if renameErr := os.Rename(sourceFull, destFull); renameErr != nil {
+		return "", fmt.Errorf("move %s: %w", cleanSource, renameErr)
+	}
+	newRel, relErr := filepath.Rel(app.syncFolderPath, destFull)
+	if relErr != nil {
+		return "", relErr
+	}
+	newRelSlash := filepath.ToSlash(newRel)
+	if sourceInfo.IsDir() {
+		_ = filepath.WalkDir(destFull, func(walkPath string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if entry.IsDir() && app.fileWatcher != nil {
+				_ = app.fileWatcher.Add(walkPath)
+			} else if entry.Type().IsRegular() {
+				app.ScheduleFileProcessing(walkPath)
+			}
+			return nil
+		})
+	} else {
+		app.ScheduleFileProcessing(destFull)
+	}
+	if app.ctx != nil && app.ctx.Value("events") != nil {
+		runtime.EventsEmit(app.ctx, "file-change", fmt.Sprintf("Moved %s to %s", cleanSource, newRelSlash))
+	}
+	app.emitSystemLog("info", "Workspace", fmt.Sprintf("Moved %s -> %s", cleanSource, newRelSlash))
+	return newRelSlash, nil
+}
+
+// importFiles copies a set of valid files into Synced Files root.
+func (app *App) importFiles(selectedFilePaths []string) *FileImportResult {
+	return app.importPathsIntoFolder(selectedFilePaths, "")
+}
+
+// importPathsIntoFolder copies files and folders into targetFolderRelPath inside Synced Files.
+func (app *App) importPathsIntoFolder(selectedPaths []string, targetFolderRelPath string) *FileImportResult {
+	result := &FileImportResult{Names: make([]string, 0), Errors: make([]string, 0)}
+	seen := make(map[string]bool)
+
+	destRoot := app.syncFolderPath
+	if strings.TrimSpace(targetFolderRelPath) != "" {
+		cleanTarget, targetErr := validateSyncedRelativePath(targetFolderRelPath)
+		if targetErr != nil {
+			result.Errors = append(result.Errors, "Invalid target folder")
+			return result
+		}
+		destRoot = filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanTarget))
+		if mkdirErr := os.MkdirAll(destRoot, 0755); mkdirErr != nil {
+			result.Errors = append(result.Errors, "Could not prepare target folder")
+			return result
+		}
+	}
+
+	for _, selectedPath := range selectedPaths {
+		info, statErr := os.Stat(selectedPath)
+		if statErr != nil {
+			result.Errors = append(result.Errors, "Could not import "+filepath.Base(selectedPath))
+			continue
+		}
+		if info.IsDir() {
+			importedFolderRel, importedFiles, folderErr := app.importDirectoryTree(selectedPath, destRoot)
+			if folderErr != nil {
+				result.Errors = append(result.Errors, fmt.Sprintf("Could not import folder %s: %v", filepath.Base(selectedPath), folderErr))
+			}
+			if importedFolderRel != "" && !seen[importedFolderRel] {
+				result.Names = append(result.Names, importedFolderRel)
+				seen[importedFolderRel] = true
+			}
+			for _, f := range importedFiles {
+				if !seen[f] {
+					seen[f] = true
+				}
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			result.Errors = append(result.Errors, "Could not import "+filepath.Base(selectedPath))
+			continue
+		}
+		relName := app.addSelectedFileToDir(selectedPath, destRoot)
+		if relName == "" {
+			result.Errors = append(result.Errors, "Could not import "+filepath.Base(selectedPath))
+		} else if !seen[relName] {
+			result.Names = append(result.Names, relName)
+			seen[relName] = true
+		}
+	}
+
+	if len(selectedPaths) > 0 {
 		level := "info"
 		if len(result.Errors) > 0 {
 			level = "warn"
 		}
-		app.emitSystemLog(level, "Workspace", fmt.Sprintf("Imported %d of %d selected file(s)", len(result.Names), len(selectedFilePaths)))
+		app.emitSystemLog(level, "Workspace", fmt.Sprintf("Imported %d item(s) into Synced Files", len(result.Names)))
 	}
-	// Return all successful imports and individual failures.
 	return result
 }
 
-// Rabindra Neupane
-// addSelectedFile copies one selected file or selects its existing Synced Files copy.
-// File copy: Nisham Karki. Existing-file handling: Rabindra Neupane.
+func (app *App) importDirectoryTree(sourceDir string, destParent string) (string, []string, error) {
+	folderName := filepath.Base(sourceDir)
+	destFolder := filepath.Join(destParent, folderName)
+	if mkdirErr := os.MkdirAll(destFolder, 0755); mkdirErr != nil {
+		return "", nil, mkdirErr
+	}
+	if app.fileWatcher != nil {
+		_ = app.fileWatcher.Add(destFolder)
+	}
+	importedFiles := make([]string, 0)
+	walkErr := filepath.WalkDir(sourceDir, func(walkPath string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		relFromSource, relErr := filepath.Rel(sourceDir, walkPath)
+		if relErr != nil || relFromSource == "." {
+			return relErr
+		}
+		destPath := filepath.Join(destFolder, relFromSource)
+		if entry.IsDir() {
+			if mkErr := os.MkdirAll(destPath, 0755); mkErr != nil {
+				return mkErr
+			}
+			if app.fileWatcher != nil {
+				_ = app.fileWatcher.Add(destPath)
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		if copiedRel := app.addSelectedFileToDir(walkPath, filepath.Dir(destPath)); copiedRel != "" {
+			importedFiles = append(importedFiles, copiedRel)
+		}
+		return nil
+	})
+	relFolder, relErr := filepath.Rel(app.syncFolderPath, destFolder)
+	if relErr != nil {
+		return folderName, importedFiles, walkErr
+	}
+	return filepath.ToSlash(relFolder), importedFiles, walkErr
+}
+
+// addSelectedFile copies one selected file into Synced Files root.
 func (app *App) addSelectedFile(selectFilePath string) string {
+	return app.addSelectedFileToDir(selectFilePath, app.syncFolderPath)
+}
 
-	// Check for an existing copy or find an available destination name.
-	destinationFilePath, ifFileAlreadyExists :=
-		GetAvailableFilePath(
-			selectFilePath,
-			app.syncFolderPath,
-		)
+func (app *App) addSelectedFileToDir(selectFilePath string, targetDir string) string {
+	if mkdirErr := os.MkdirAll(targetDir, 0755); mkdirErr != nil {
+		return ""
+	}
+	destinationFilePath, ifFileAlreadyExists := GetAvailableFilePath(selectFilePath, targetDir)
+	if !ifFileAlreadyExists {
+		sourceFile, sourceFileOpenError := os.Open(selectFilePath)
+		if sourceFileOpenError != nil {
+			return ""
+		}
+		defer sourceFile.Close()
 
-	// Return the existing synced copy without overwriting it.
-	if ifFileAlreadyExists {
+		destinationFile, destinationFileCreationError := os.Create(destinationFilePath)
+		if destinationFileCreationError != nil {
+			return ""
+		}
+		defer destinationFile.Close()
 
-		fmt.Println(
-			filepath.Base(destinationFilePath),
-			"selected from Synced Files",
-		)
-
+		_, fileCopyingError := io.Copy(destinationFile, sourceFile)
+		destinationFileClosingError := destinationFile.Close()
+		if fileCopyingError != nil || destinationFileClosingError != nil {
+			os.Remove(destinationFilePath)
+			return ""
+		}
+	}
+	relPath, relErr := filepath.Rel(app.syncFolderPath, destinationFilePath)
+	if relErr != nil {
 		return filepath.Base(destinationFilePath)
 	}
-
-	// Open the outside source file for reading.
-	sourceFile, sourceFileOpenError :=
-		os.Open(selectFilePath)
-
-	if sourceFileOpenError != nil {
-		return ""
-	}
-
-	// Close the source file when copying finishes.
-	defer sourceFile.Close()
-
-	// Create the new destination file.
-	destinationFile, destinationFileCreationError :=
-		os.Create(destinationFilePath)
-
-	if destinationFileCreationError != nil {
-		return ""
-	}
-
-	// Close the destination if the copy exits before the explicit close below.
-	defer destinationFile.Close()
-
-	// Copy all bytes and remove a partial destination when copying fails.
-	_, fileCopyingError := io.Copy(destinationFile, sourceFile)
-	destinationFileClosingError := destinationFile.Close()
-	if fileCopyingError != nil || destinationFileClosingError != nil {
-		// Remove incomplete output so it is not shown as a synced file.
-		os.Remove(destinationFilePath)
-		return ""
-	}
-
-	fmt.Println(
-		filepath.Base(destinationFilePath),
-		"copied successfully",
-	)
-
-	// Return the imported file name used by the frontend selection list.
-	return filepath.Base(destinationFilePath)
+	return filepath.ToSlash(relPath)
 }
 
 // Rabindra Neupane
-// SyncedFile describes a working file, without claiming it matches a remote peer.
+// SyncedFile describes a working file or folder inside Synced Files.
 type SyncedFile struct {
 	Name     string `json:"name"`
 	Size     int64  `json:"size"`
 	Modified string `json:"modified"`
+	IsDir    bool   `json:"isDir"`
 }
 
 // Rabindra Neupane
-// ListSyncedFiles reads the working folder directly; no metadata schema changes.
-// The current sync protocol supports files in this folder, not nested folders.
+// ListSyncedFiles walks Synced Files and returns folders and regular files with forward-slash relative paths.
 func (app *App) ListSyncedFiles() ([]SyncedFile, error) {
-	// Check that application startup prepared the working folder.
 	if app.syncFolderPath == "" {
 		return nil, fmt.Errorf("Synced Files is not ready")
 	}
-	// Read the current entries directly from Synced Files.
-	directoryEntries, directoryReadingError := os.ReadDir(app.syncFolderPath)
-	if directoryReadingError != nil {
-		return nil, fmt.Errorf("read Synced Files: %w", directoryReadingError)
+	files := make([]SyncedFile, 0)
+	folderSizes := make(map[string]int64)
+	walkError := filepath.WalkDir(app.syncFolderPath, func(walkPath string, entry os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if walkPath == app.syncFolderPath {
+			return nil
+		}
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			return nil
+		}
+		relPath, relErr := filepath.Rel(app.syncFolderPath, walkPath)
+		if relErr != nil || relPath == "." {
+			return relErr
+		}
+		info, infoErr := entry.Info()
+		if os.IsNotExist(infoErr) {
+			return nil
+		}
+		if infoErr != nil {
+			return infoErr
+		}
+		relSlash := filepath.ToSlash(relPath)
+		size := info.Size()
+		if entry.IsDir() {
+			size = 0
+		} else {
+			// Accumulate file bytes into every ancestor folder.
+			for parent := relSlash; ; {
+				slashIdx := strings.LastIndex(parent, "/")
+				if slashIdx <= 0 {
+					break
+				}
+				parent = parent[:slashIdx]
+				folderSizes[parent] += size
+			}
+		}
+		files = append(files, SyncedFile{
+			Name:     relSlash,
+			Size:     size,
+			Modified: info.ModTime().UTC().Format(time.RFC3339Nano),
+			IsDir:    entry.IsDir(),
+		})
+		return nil
+	})
+	if walkError != nil {
+		return nil, fmt.Errorf("read Synced Files: %w", walkError)
 	}
-	// Create the file list with enough capacity for all directory entries.
-	files := make([]SyncedFile, 0, len(directoryEntries))
-	// Inspect every entry and keep only normal files.
-	for _, entry := range directoryEntries {
-		// Skip folders and other non-file entries.
-		if !entry.Type().IsRegular() {
-			continue
+	for i := range files {
+		if files[i].IsDir {
+			files[i].Size = folderSizes[files[i].Name]
 		}
-		// Read file size and modification time for the frontend table.
-		fileInformation, informationReadingError := entry.Info()
-		// Ignore a file that disappeared during the directory scan.
-		if os.IsNotExist(informationReadingError) {
-			continue
-		}
-		// Stop when file details fail for another reason.
-		if informationReadingError != nil {
-			return nil, fmt.Errorf("read file details: %w", informationReadingError)
-		}
-		// Add the file using a stable UTC modification timestamp.
-		files = append(files, SyncedFile{Name: entry.Name(), Size: fileInformation.Size(), Modified: fileInformation.ModTime().UTC().Format(time.RFC3339Nano)})
 	}
-	// Return the complete current Synced Files list.
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].IsDir != files[j].IsDir {
+			return files[i].IsDir
+		}
+		return strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name)
+	})
 	return files, nil
 }
 
@@ -204,31 +424,74 @@ func folderLaunchCommand(operatingSystem string, folderPath string) (string, []s
 	}
 }
 
-// Rabindra Neupane
-// OpenSyncedFilesFolder opens the local FileSync working folder in the native file manager.
-func (app *App) OpenSyncedFilesFolder() error {
-	// Check that startup created the local working folder.
+// WorkspaceFolderInfo describes one managed FileSync directory for the Settings page.
+type WorkspaceFolderInfo struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Path  string `json:"path"`
+}
+
+func (app *App) workspaceFolderList() ([]WorkspaceFolderInfo, error) {
 	if app.syncFolderPath == "" {
-		return fmt.Errorf("Synced Files is not ready")
+		return nil, fmt.Errorf("Synced Files is not ready")
 	}
-	// Confirm that the known workspace path still exists as a folder.
-	folderInformation, folderStatError := os.Stat(app.syncFolderPath)
-	if folderStatError != nil {
-		return fmt.Errorf("read Synced Files folder: %w", folderStatError)
+	projectRoot := filepath.Dir(app.syncFolderPath)
+	reconstructed := app.reconstructedFilesPath
+	if reconstructed == "" {
+		reconstructed = filepath.Join(projectRoot, "Reconstructed Files")
 	}
-	if !folderInformation.IsDir() {
-		return fmt.Errorf("Synced Files path is not a folder")
+	chunks := app.chunkStoragePath
+	if chunks == "" {
+		chunks = filepath.Join(projectRoot, "File Chunks")
 	}
-	// Select the native file manager without accepting a path from the frontend.
-	program, arguments, commandSelectionError := folderLaunchCommand(goruntime.GOOS, app.syncFolderPath)
+	return []WorkspaceFolderInfo{
+		{Key: "synced", Label: "Synced Files", Path: app.syncFolderPath},
+		{Key: "reconstructed", Label: "Reconstructed Files", Path: reconstructed},
+		{Key: "conflict", Label: "Synced Files Conflict", Path: filepath.Join(projectRoot, "Synced Files Conflict")},
+		{Key: "logs", Label: "Performance Logs", Path: filepath.Join(projectRoot, "Performance Logs")},
+		{Key: "archive", Label: "Archive", Path: app.archiveFolderPath()},
+		{Key: "chunks", Label: "File Chunks", Path: chunks},
+	}, nil
+}
+
+// GetWorkspaceFolders returns the 6 FileSync directories and their local paths.
+func (app *App) GetWorkspaceFolders() ([]WorkspaceFolderInfo, error) {
+	return app.workspaceFolderList()
+}
+
+// OpenWorkspaceFolder opens one allowlisted FileSync directory in the OS file manager.
+func (app *App) OpenWorkspaceFolder(folderKey string) error {
+	folders, err := app.workspaceFolderList()
+	if err != nil {
+		return err
+	}
+	var target *WorkspaceFolderInfo
+	for i := range folders {
+		if folders[i].Key == folderKey {
+			target = &folders[i]
+			break
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("unknown folder key: %s", folderKey)
+	}
+	if mkdirErr := os.MkdirAll(target.Path, 0755); mkdirErr != nil {
+		return fmt.Errorf("prepare %s folder: %w", target.Label, mkdirErr)
+	}
+	program, arguments, commandSelectionError := folderLaunchCommand(goruntime.GOOS, target.Path)
 	if commandSelectionError != nil {
 		return commandSelectionError
 	}
-	// Start the file manager asynchronously so the desktop UI remains responsive.
 	if folderOpeningError := exec.Command(program, arguments...).Start(); folderOpeningError != nil {
-		return fmt.Errorf("open Synced Files folder: %w", folderOpeningError)
+		return fmt.Errorf("open %s folder: %w", target.Label, folderOpeningError)
 	}
 	return nil
+}
+
+// Rabindra Neupane
+// OpenSyncedFilesFolder opens the local FileSync working folder in the native file manager.
+func (app *App) OpenSyncedFilesFolder() error {
+	return app.OpenWorkspaceFolder("synced")
 }
 
 // Rabindra Neupane

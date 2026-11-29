@@ -5,10 +5,13 @@
 // Go functions from app.go that Wails makes available to the frontend
 import {
     AddFiles,
-    AddDroppedFiles,
+    AddFolder,
+    AddDroppedFilesToFolder,
     ArchiveSyncedFile,
     CancelActiveTransfer,
+    CreateSyncFolder,
     ListSyncedFiles,
+    MoveSyncedEntry,
     OpenSyncedFilesFolder,
     SaveSyncedFileToComputer,
     DiscoverDevices,
@@ -42,19 +45,20 @@ import {
     ArrowLeftRight,
     CheckCircle2,
     ChevronDown,
+    ChevronRight,
     Download,
     File as FileIcon,
+    Folder,
+    FolderPlus,
     FolderSync,
     MoreHorizontal,
     Network,
     Plus,
     RefreshCw,
-    ScrollText,
     Search,
     Send,
     Settings,
     SlidersHorizontal,
-    Terminal,
     Trash2,
     createLucideIcon,
     mountIcon,
@@ -65,6 +69,11 @@ import { setupConflictPanel } from './conflict-panel';
 // Santosh Tripathee - archive panel and settings page
 import { setupArchivePanel } from './archive-panel';
 import { setupSettingsPage } from './settings-page';
+import {
+    type SystemLogLevel,
+    appendActivityFeedEntry,
+    appendSystemLog,
+} from './monitoring-store';
 
 // Desktop utility shell markup
 document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
@@ -96,18 +105,6 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                 <button id="settings-button" class="sidebar-action" type="button">
                     <span id="nav-settings-icon" class="nav-icon-slot"></span>
                     <span>Settings</span>
-                </button>
-            </nav>
-            <div class="sidebar-section-label">Monitoring</div>
-            <nav class="dashboard-tabs" aria-label="Monitoring sections">
-                <button id="activity-tab" class="dashboard-tab" type="button" aria-controls="activity-panel" aria-selected="false">
-                    <span id="nav-activity-icon" class="nav-icon-slot"></span>
-                    <span>Activity History</span>
-                    <span class="activity-pulse sidebar-live-dot">Live</span>
-                </button>
-                <button id="system-logs-tab" class="dashboard-tab" type="button" aria-controls="system-logs-panel" aria-selected="false">
-                    <span id="nav-logs-icon" class="nav-icon-slot"></span>
-                    <span>System Logs</span>
                 </button>
             </nav>
             <details id="live-activity-card" class="activity-card sidebar-activity-card" open>
@@ -156,6 +153,14 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                     </div>
                     <div class="header-actions">
                         <span class="sync-folder-hint">Watched folder: <strong>Synced Files</strong></span>
+                        <button id="new-folder-button" class="btn-secondary" type="button" title="Create a new folder inside Synced Files">
+                            <span id="new-folder-icon" class="icon-slot-16"></span>
+                            <span>New Folder</span>
+                        </button>
+                        <button id="add-folder-button" class="btn-secondary" type="button" title="Add an existing folder from your computer">
+                            <span id="add-folder-icon" class="icon-slot-16"></span>
+                            <span>Add Folder</span>
+                        </button>
                         <button id="select-file-button" class="btn-primary" type="button">
                             <span id="add-files-icon" class="icon-slot-16"></span>
                             <span>Add Files</span>
@@ -183,12 +188,12 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                                     <label for="file-type-filter-input">File type
                                         <select id="file-type-filter-input">
                                             <option value="">All types</option>
+                                            <option value="folder">Folder</option>
                                             <option value="document">Documents</option>
                                             <option value="spreadsheet">Spreadsheets</option>
                                             <option value="pdf">PDFs</option>
                                             <option value="image">Images</option>
                                             <option value="video">Videos</option>
-                                            <option value="archive">Archives</option>
                                             <option value="other">Other files</option>
                                         </select>
                                     </label>
@@ -213,6 +218,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                                             <option value="large">Over 100 MB</option>
                                         </select>
                                     </label>
+                                    <button id="clear-filters-button" class="clear-filters-button" type="button" disabled>Clear filters</button>
                                 </div>
                             </details>
                             <button id="refresh-files-button" class="table-icon-button" type="button" title="Reload the Synced Files list">
@@ -222,6 +228,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                             <span id="chunk-size-readout" class="chunk-size-readout">Chunk: 4 KiB</span>
                         </div>
                     </div>
+                    <nav id="folder-breadcrumbs" class="folder-breadcrumbs" aria-label="Synced Files folder path"></nav>
                     <div id="file-table-scroll" class="file-table-scroll" tabindex="0" role="region" aria-label="Files in Synced Files, scroll to view more">
                         <table class="file-table">
                             <thead>
@@ -398,46 +405,6 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                     </div>
                 </section>
             </main>
-            <main id="activity-panel" class="app-tab-panel" aria-labelledby="activity-tab" hidden>
-                <div class="activity-panel-header">
-                    <h2>Live Activity Feed</h2>
-                    <p>Real-time file changes, sync events, and transfer progress from this session.</p>
-                </div>
-                <section class="activity-log-section">
-                    <div class="activity-log-controls">
-                        <span id="activity-log-count" class="activity-log-count">0 events</span>
-                        <button id="clear-activity-log" class="btn-secondary btn-small" type="button">Clear</button>
-                    </div>
-                    <div id="activity-log-list" class="activity-log-list">
-                        <div class="activity-log-empty">
-                            <p>No activity yet. File changes, sync transfers, and conflict detections will appear here in real time.</p>
-                        </div>
-                    </div>
-                </section>
-            </main>
-            <main id="system-logs-panel" class="app-tab-panel" aria-labelledby="system-logs-tab" hidden>
-                <div class="activity-panel-header">
-                    <h2>System Logs</h2>
-                    <p>Diagnostic messages, errors, and internal system events.</p>
-                </div>
-                <section class="system-log-section">
-                    <div class="activity-log-controls">
-                        <span id="system-log-count" class="activity-log-count">0 entries</span>
-                        <div class="log-filter-group">
-                            <button class="log-filter-btn is-active" data-log-level="all" type="button">All</button>
-                            <button class="log-filter-btn" data-log-level="error" type="button">Errors</button>
-                            <button class="log-filter-btn" data-log-level="warn" type="button">Warnings</button>
-                            <button class="log-filter-btn" data-log-level="info" type="button">Info</button>
-                        </div>
-                        <button id="clear-system-log" class="btn-secondary btn-small" type="button">Clear</button>
-                    </div>
-                    <div id="system-log-list" class="system-log-list">
-                        <div class="activity-log-empty">
-                            <p>No system logs yet. Errors, warnings, and diagnostic messages will appear here.</p>
-                        </div>
-                    </div>
-                </section>
-            </main>
         </div>
     </div>
 `;
@@ -449,9 +416,9 @@ mountIcon('#nav-connections-icon', Network, { size: 16 });
 mountIcon('#nav-conflicts-icon', AlertTriangle, { size: 16 });
 mountIcon('#nav-archive-icon', Archive, { size: 16 });
 mountIcon('#nav-settings-icon', Settings, { size: 16 });
-mountIcon('#nav-activity-icon', ScrollText, { size: 16 });
-mountIcon('#nav-logs-icon', Terminal, { size: 16 });
 mountIcon('#banner-alert-icon', AlertTriangle, { size: 16 });
+mountIcon('#new-folder-icon', FolderPlus, { size: 16 });
+mountIcon('#add-folder-icon', Folder, { size: 16 });
 mountIcon('#add-files-icon', Plus, { size: 16 });
 mountIcon('#empty-state-icon', FileIcon, { size: 22, strokeWidth: 1.5 });
 mountIcon('#empty-add-icon', Plus, { size: 16 });
@@ -488,7 +455,7 @@ function placeLiveActivity() {
 placeLiveActivity();
 responsiveActivityMediaQuery.addEventListener('change', placeLiveActivity);
 
-type DashboardTab = 'sync' | 'connections' | 'activity' | 'logs';
+type DashboardTab = 'sync' | 'connections';
 
 const dashboardTabConfig: Record<DashboardTab, { tabID: string; panelID: string; title: string; subtitle: string }> = {
     sync: {
@@ -503,22 +470,10 @@ const dashboardTabConfig: Record<DashboardTab, { tabID: string; panelID: string;
         title: 'Connections & Peers',
         subtitle: 'Device registration and pairing',
     },
-    activity: {
-        tabID: 'activity-tab',
-        panelID: 'activity-panel',
-        title: 'Live Activity',
-        subtitle: 'Real-time file changes and sync events',
-    },
-    logs: {
-        tabID: 'system-logs-tab',
-        panelID: 'system-logs-panel',
-        title: 'System Logs',
-        subtitle: 'Diagnostics, warnings, and errors',
-    },
 };
 
 // Rabindra Neupane
-// Switches between workspace, connections, live activity, and system logs panels.
+// Switches between the Sync Workspace and Connections panels and updates tab accessibility state.
 function showDashboardTab(selectedTab: DashboardTab) {
     for (const [tabKey, config] of Object.entries(dashboardTabConfig) as [DashboardTab, typeof dashboardTabConfig[DashboardTab]][]) {
         const isActive = tabKey === selectedTab;
@@ -540,8 +495,6 @@ function showDashboardTab(selectedTab: DashboardTab) {
 document.getElementById('sync-dashboard-tab')?.addEventListener('click', () => showDashboardTab('sync'));
 document.getElementById('connections-tab')?.addEventListener('click', () => showDashboardTab('connections'));
 document.getElementById('open-connections-button')?.addEventListener('click', () => showDashboardTab('connections'));
-document.getElementById('activity-tab')?.addEventListener('click', () => showDashboardTab('activity'));
-document.getElementById('system-logs-tab')?.addEventListener('click', () => showDashboardTab('logs'));
 
 // Opens Connections and focuses the local node's active role setting without changing it.
 function openLocalNodeSettings() {
@@ -1724,7 +1677,11 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
         return;
     }
 
-    const fileNamesToTransfer = [...selectedFileNames];
+    const fileNamesToTransfer = expandSelectedFileNames();
+    if (fileNamesToTransfer.length === 0) {
+        if (recentFileActivity) recentFileActivity.textContent = 'The selected folder has no files to sync yet.';
+        return;
+    }
     const activeActionButton = wholeFileMode ? wholeFileButton : syncNowButton;
     const buttonLabelElement = activeActionButton?.querySelector<HTMLElement>('.btn-label');
     const originalButtonLabel = buttonLabelElement?.textContent ?? activeActionButton?.textContent ?? '';
@@ -1832,10 +1789,15 @@ pullFileButton?.addEventListener('click', async () => {
         if (recentFileActivity) recentFileActivity.textContent = 'Select file(s) and one specific online peer to pull from.';
         return;
     }
+    const filesToPull = expandSelectedFileNames();
+    if (filesToPull.length === 0) {
+        if (recentFileActivity) recentFileActivity.textContent = 'The selected folder has no files to pull.';
+        return;
+    }
     setTransferBusy(true);
     const pullOutcomes: string[] = [];
     try {
-        for (const fileName of selectedFileNames) {
+        for (const fileName of filesToPull) {
             try {
                 const pullResult = await PullFile(selectedDeviceAddress, fileName);
                 if (pullResult.keepLocal) pullOutcomes.push(`Pull ${fileName}: local version is already newer.`);
@@ -1858,10 +1820,15 @@ reconstructFileButton?.addEventListener('click', async () => {
         if (recentFileActivity) recentFileActivity.textContent = 'Select file(s) to reconstruct and verify.';
         return;
     }
+    const filesToReconstruct = expandSelectedFileNames();
+    if (filesToReconstruct.length === 0) {
+        if (recentFileActivity) recentFileActivity.textContent = 'The selected folder has no files to reconstruct.';
+        return;
+    }
     setTransferBusy(true);
     const reconstructOutcomes: string[] = [];
     try {
-        for (const fileName of selectedFileNames) {
+        for (const fileName of filesToReconstruct) {
             try {
                 await ReconstructFile(fileName);
                 reconstructOutcomes.push(`Reconstructed and verified ${fileName} in Reconstructed Files.`);
@@ -1902,6 +1869,195 @@ let fileStatusFilter = '';
 let fileDateFilter = 'all';
 let fileTypeFilter = '';
 let fileSizeFilter = '';
+let currentFolderPath = '';
+let allSyncedEntries: { name: string; size: number; modified: string; isDir?: boolean }[] = [];
+let draggedEntryPaths: string[] = [];
+let leftDragSelecting = false;
+let leftDragTargetChecked = true;
+let leftDragAnchorName: string | null = null;
+let leftDragActivated = false;
+let suppressNextRowClick = false;
+
+function applySelectionState(entryName: string, isChecked: boolean) {
+    if (!entryName) return;
+    if (isChecked) selectedFileNames.add(entryName);
+    else selectedFileNames.delete(entryName);
+    selectionSource = 'Synced Files';
+    updateFileSelection();
+}
+
+function endLeftDragSelection() {
+    if (!leftDragSelecting) return;
+    if (leftDragActivated) suppressNextRowClick = true;
+    leftDragSelecting = false;
+    leftDragAnchorName = null;
+    leftDragActivated = false;
+    document.getElementById('synced-file-list')?.classList.remove('is-left-selecting');
+}
+
+window.addEventListener('mousemove', mouseEvent => {
+    if (!leftDragSelecting) return;
+    const hoveredElement = document.elementFromPoint(mouseEvent.clientX, mouseEvent.clientY);
+    const hoveredRow = hoveredElement?.closest<HTMLTableRowElement>('#synced-file-list tr[data-entry-name]');
+    const entryName = hoveredRow?.dataset.entryName;
+    if (!entryName) return;
+    if (!leftDragActivated && leftDragAnchorName) {
+        if (entryName === leftDragAnchorName) return;
+        leftDragActivated = true;
+        applySelectionState(leftDragAnchorName, leftDragTargetChecked);
+    }
+    if (leftDragActivated) {
+        applySelectionState(entryName, leftDragTargetChecked);
+    }
+});
+
+window.addEventListener('mouseup', mouseEvent => {
+    if (mouseEvent.button === 0 || leftDragSelecting) endLeftDragSelection();
+});
+window.addEventListener('blur', endLeftDragSelection);
+
+// Clear file/folder selection when clicking blank space in the workspace.
+document.getElementById('sync-dashboard-panel')?.addEventListener('click', clickEvent => {
+    if (selectedFileNames.size === 0) return;
+    if (suppressNextRowClick) {
+        suppressNextRowClick = false;
+        return;
+    }
+    const target = clickEvent.target as HTMLElement | null;
+    if (!target) return;
+    if (target.closest('#synced-file-list tr, #sync-destination-section, .header-actions, .file-table-tools, .folder-breadcrumbs, .file-actions-menu, button, input, select, label, summary, a, [role="menu"], [role="listbox"]')) {
+        return;
+    }
+    selectedFileNames.clear();
+    updateFileSelection();
+});
+
+function canDropOntoFolder(paths: string[], targetFolder: string): boolean {
+    return paths.some(sourcePath =>
+        sourcePath
+        && sourcePath !== targetFolder
+        && parentFolderOf(sourcePath) !== targetFolder
+        && !targetFolder.startsWith(`${sourcePath}/`),
+    );
+}
+
+function parentFolderOf(relPath: string): string {
+    const slashIndex = relPath.lastIndexOf('/');
+    return slashIndex > 0 ? relPath.slice(0, slashIndex) : '';
+}
+
+function baseNameOf(relPath: string): string {
+    const slashIndex = relPath.lastIndexOf('/');
+    return slashIndex >= 0 ? relPath.slice(slashIndex + 1) : relPath;
+}
+
+// Expands any selected folders into all regular files inside them for peer transfers.
+function expandSelectedFileNames(): string[] {
+    const expanded = new Set<string>();
+    const dirSet = new Set(allSyncedEntries.filter(entry => entry.isDir).map(entry => entry.name));
+    for (const selectedName of selectedFileNames) {
+        if (dirSet.has(selectedName)) {
+            const prefix = `${selectedName}/`;
+            for (const entry of allSyncedEntries) {
+                if (!entry.isDir && entry.name.startsWith(prefix)) {
+                    expanded.add(entry.name);
+                }
+            }
+        } else {
+            expanded.add(selectedName);
+        }
+    }
+    return [...expanded];
+}
+
+async function moveEntriesIntoFolder(sourceRelPaths: string[], targetFolderRelPath: string) {
+    const movablePaths = sourceRelPaths.filter(sourcePath =>
+        sourcePath
+        && sourcePath !== targetFolderRelPath
+        && parentFolderOf(sourcePath) !== targetFolderRelPath
+        && !targetFolderRelPath.startsWith(`${sourcePath}/`),
+    );
+    if (movablePaths.length === 0) return;
+
+    let movedCount = 0;
+    const moveErrors: string[] = [];
+    for (const sourceRelPath of movablePaths) {
+        try {
+            const movedPath = await MoveSyncedEntry(sourceRelPath, targetFolderRelPath);
+            if (selectedFileNames.has(sourceRelPath)) {
+                selectedFileNames.delete(sourceRelPath);
+                selectedFileNames.add(movedPath);
+            }
+            movedCount++;
+        } catch (moveError) {
+            moveErrors.push(`${baseNameOf(sourceRelPath)}: ${moveError}`);
+        }
+    }
+    fileListSignature = '';
+    await refreshSyncedFiles();
+    if (recentFileActivity) {
+        const destLabel = targetFolderRelPath || 'Synced Files';
+        if (moveErrors.length > 0 && movedCount === 0) {
+            recentFileActivity.textContent = `Could not move: ${moveErrors.join('; ')}`;
+        } else if (movedCount === 1) {
+            recentFileActivity.textContent = `Moved ${baseNameOf(movablePaths[0])} into ${destLabel}.`;
+        } else if (movedCount > 1) {
+            recentFileActivity.textContent = `Moved ${movedCount} items into ${destLabel}.`;
+        }
+    }
+}
+
+function renderFolderBreadcrumbs() {
+    const breadcrumbNav = document.getElementById('folder-breadcrumbs');
+    if (!breadcrumbNav) return;
+    breadcrumbNav.replaceChildren();
+
+    const segments: { label: string; path: string }[] = [{ label: 'Synced Files', path: '' }];
+    if (currentFolderPath) {
+        let runningPath = '';
+        for (const part of currentFolderPath.split('/')) {
+            runningPath = runningPath ? `${runningPath}/${part}` : part;
+            segments.push({ label: part, path: runningPath });
+        }
+    }
+
+    segments.forEach((segment, index) => {
+        if (index > 0) {
+            const separator = document.createElement('span');
+            separator.className = 'breadcrumb-separator';
+            separator.appendChild(createLucideIcon(ChevronRight, { size: 13 }));
+            breadcrumbNav.appendChild(separator);
+        }
+        const crumbButton = document.createElement('button');
+        crumbButton.type = 'button';
+        crumbButton.className = 'breadcrumb-button';
+        if (index === segments.length - 1) crumbButton.classList.add('is-current');
+        crumbButton.textContent = segment.label;
+        crumbButton.dataset.folderPath = segment.path;
+        crumbButton.addEventListener('click', () => {
+            currentFolderPath = segment.path;
+            fileListSignature = '';
+            void refreshSyncedFiles();
+        });
+        crumbButton.addEventListener('dragover', dragEvent => {
+            if (!canDropOntoFolder(draggedEntryPaths, segment.path)) return;
+            dragEvent.preventDefault();
+            crumbButton.classList.add('is-drop-target');
+        });
+        crumbButton.addEventListener('dragleave', () => {
+            crumbButton.classList.remove('is-drop-target');
+        });
+        crumbButton.addEventListener('drop', dragEvent => {
+            dragEvent.preventDefault();
+            crumbButton.classList.remove('is-drop-target');
+            const fallbackPath = dragEvent.dataTransfer?.getData('text/plain') || '';
+            const pathsToMove = draggedEntryPaths.length > 0 ? [...draggedEntryPaths] : (fallbackPath ? [fallbackPath] : []);
+            draggedEntryPaths = [];
+            if (pathsToMove.length > 0) void moveEntriesIntoFolder(pathsToMove, segment.path);
+        });
+        breadcrumbNav.appendChild(crumbButton);
+    });
+}
 
 // Rabindra Neupane
 // Caps the file table scroll height to six visible rows.
@@ -1933,7 +2089,10 @@ function updateFileSelection() {
         : 'No files selected';
     document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]').forEach(checkboxInput => {
         checkboxInput.checked = selectedFileNames.has(checkboxInput.value);
-        checkboxInput.closest('tr')?.classList.toggle('selected-file', checkboxInput.checked);
+        const row = checkboxInput.closest('tr');
+        row?.classList.toggle('selected-file', checkboxInput.checked);
+        const nameCell = row?.querySelector<HTMLElement>('.file-name-cell');
+        if (nameCell) nameCell.draggable = checkboxInput.checked;
     });
     const selectedCountPill = document.getElementById('selected-file-count');
     if (selectedCountPill) selectedCountPill.textContent = `${selectedFileNames.size} file${selectedFileNames.size === 1 ? '' : 's'} selected`;
@@ -1993,7 +2152,6 @@ function fileCategory(fileName: string): string {
     if (extension === '.pdf') return 'pdf';
     if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg'].includes(extension)) return 'image';
     if (['.mp4', '.mov', '.avi', '.mkv', '.webm'].includes(extension)) return 'video';
-    if (['.zip', '.rar', '.7z', '.tar', '.gz'].includes(extension)) return 'archive';
     return 'other';
 }
 
@@ -2009,19 +2167,23 @@ function matchesFileSize(sizeBytes: number): boolean {
 
 // updateFileFilterSummary shows when one or more optional filters are narrowing the list.
 function updateFileFilterSummary() {
-    if (!fileFilterSummary) return;
     const activeCount = [fileStatusFilter, fileTypeFilter, fileSizeFilter, fileDateFilter !== 'all' ? fileDateFilter : ''].filter(Boolean).length;
-    fileFilterSummary.textContent = activeCount ? `Filters (${activeCount})` : 'Filters';
+    if (fileFilterSummary) {
+        fileFilterSummary.textContent = activeCount ? `Filters (${activeCount})` : 'Filters';
+    }
+    const clearFiltersButton = document.getElementById('clear-filters-button') as HTMLButtonElement | null;
+    if (clearFiltersButton) {
+        clearFiltersButton.disabled = activeCount === 0;
+    }
 }
 
-// renderFileStatusFilter keeps the status choices synchronized with FileSync's actual file states.
+// renderFileStatusFilter keeps all core FileSync statuses plus any backend-reported statuses available.
 function renderFileStatusFilter(fileStatuses: Record<string, string>) {
     if (!fileStatusFilterInput) return;
-    // Read and sort the current statuses so the dropdown does not assume fixed backend wording.
-    const availableStatuses = [...new Set(Object.values(fileStatuses).filter(Boolean))].sort((firstStatus, secondStatus) => firstStatus.localeCompare(secondStatus));
-    // Reset a filter that no longer appears in the current workspace.
+    const knownStatuses = ['Local only', 'Modified', 'Synced', 'Conflict'];
+    const availableStatuses = [...new Set([...knownStatuses, ...Object.values(fileStatuses).filter(Boolean)])]
+        .sort((firstStatus, secondStatus) => firstStatus.localeCompare(secondStatus));
     if (fileStatusFilter && !availableStatuses.includes(fileStatusFilter)) fileStatusFilter = '';
-    // Rebuild the compact native control using the preserved or cleared selection.
     fileStatusFilterInput.replaceChildren(new Option('All statuses', ''));
     for (const status of availableStatuses) fileStatusFilterInput.appendChild(new Option(status, status));
     fileStatusFilterInput.value = fileStatusFilter;
@@ -2194,31 +2356,91 @@ async function refreshSyncedFiles() {
             ListSyncedFiles(),
             GetFileSyncStatuses().catch(() => ({} as Record<string, string>))
         ]);
+        allSyncedEntries = syncedFiles;
+        if (currentFolderPath && !syncedFiles.some(entry => entry.isDir && entry.name === currentFolderPath)) {
+            currentFolderPath = '';
+        }
+        renderFolderBreadcrumbs();
+
         for (const fileName of selectedFileNames) {
             if (!syncedFiles.some(syncedFile => syncedFile.name === fileName)) selectedFileNames.delete(fileName);
         }
         updateFileSelection();
         // Keep the status choices current before filtering the visible file rows.
         renderFileStatusFilter(fileStatuses);
-        // Filter visible rows without changing the complete workspace file list.
+
+        const hasActiveFilter = Boolean(fileSearchTerm || fileStatusFilter || fileDateFilter !== 'all' || fileTypeFilter || fileSizeFilter);
         const filteredSyncedFiles = syncedFiles.filter(syncedFile => {
+            if (!hasActiveFilter && parentFolderOf(syncedFile.name) !== currentFolderPath) {
+                return false;
+            }
             const syncStatus = fileStatuses[syncedFile.name] || 'Local only';
+            const entryType = syncedFile.isDir ? 'folder' : fileCategory(syncedFile.name);
             return syncedFile.name.toLocaleLowerCase().includes(fileSearchTerm)
                 && (!fileStatusFilter || syncStatus === fileStatusFilter)
                 && matchesModifiedDate(syncedFile.modified)
-                && (!fileTypeFilter || fileCategory(syncedFile.name) === fileTypeFilter)
+                && (!fileTypeFilter || entryType === fileTypeFilter)
                 && matchesFileSize(syncedFile.size);
         });
-        const tableSignature = JSON.stringify({ syncedFiles, fileStatuses, fileSearchTerm, fileStatusFilter, fileDateFilter, fileTypeFilter, fileSizeFilter, customDateStart: fileDateStartInput?.value, customDateEnd: fileDateEndInput?.value });
+        const tableSignature = JSON.stringify({ syncedFiles, fileStatuses, currentFolderPath, fileSearchTerm, fileStatusFilter, fileDateFilter, fileTypeFilter, fileSizeFilter, customDateStart: fileDateStartInput?.value, customDateEnd: fileDateEndInput?.value });
         if (tableSignature !== fileListSignature) {
             const fileTableBody = document.getElementById('synced-file-list');
             if (!fileTableBody) return;
             closeFileActionsMenu();
             fileTableBody.replaceChildren();
             for (const syncedFile of filteredSyncedFiles) {
+                const isFolder = Boolean(syncedFile.isDir);
                 const fileRow = document.createElement('tr');
+                fileRow.dataset.entryName = syncedFile.name;
+                if (isFolder) {
+                    fileRow.classList.add('is-folder-row');
+                    fileRow.dataset.folderPath = syncedFile.name;
+                }
+
+                if (isFolder) {
+                    fileRow.addEventListener('dragover', dragEvent => {
+                        if (!canDropOntoFolder(draggedEntryPaths, syncedFile.name)) return;
+                        dragEvent.preventDefault();
+                        fileRow.classList.add('is-drop-target');
+                    });
+                    fileRow.addEventListener('dragleave', () => {
+                        fileRow.classList.remove('is-drop-target');
+                    });
+                    fileRow.addEventListener('drop', dragEvent => {
+                        dragEvent.preventDefault();
+                        fileRow.classList.remove('is-drop-target');
+                        const fallbackPath = dragEvent.dataTransfer?.getData('text/plain') || '';
+                        const pathsToMove = draggedEntryPaths.length > 0 ? [...draggedEntryPaths] : (fallbackPath ? [fallbackPath] : []);
+                        draggedEntryPaths = [];
+                        if (pathsToMove.length > 0) void moveEntriesIntoFolder(pathsToMove, syncedFile.name);
+                    });
+                }
+
                 const checkboxCell = document.createElement('td');
                 const nameCell = document.createElement('td');
+                nameCell.draggable = selectedFileNames.has(syncedFile.name);
+                nameCell.className = 'file-name-cell';
+                nameCell.addEventListener('dragstart', dragEvent => {
+                    endLeftDragSelection();
+                    draggedEntryPaths = selectedFileNames.has(syncedFile.name) && selectedFileNames.size > 1
+                        ? [...selectedFileNames]
+                        : [syncedFile.name];
+                    dragEvent.dataTransfer?.setData('text/plain', syncedFile.name);
+                    if (dragEvent.dataTransfer) dragEvent.dataTransfer.effectAllowed = 'move';
+                    document.querySelectorAll<HTMLTableRowElement>('#synced-file-list tr').forEach(row => {
+                        const checkbox = row.querySelector<HTMLInputElement>('input[type="checkbox"]');
+                        if (checkbox && draggedEntryPaths.includes(checkbox.value)) {
+                            row.classList.add('is-dragging');
+                        }
+                    });
+                });
+                nameCell.addEventListener('dragend', () => {
+                    draggedEntryPaths = [];
+                    document.querySelectorAll('#synced-file-list tr.is-dragging').forEach(row => {
+                        row.classList.remove('is-dragging');
+                    });
+                });
+
                 const fileCheckbox = document.createElement('input');
                 fileCheckbox.type = 'checkbox';
                 fileCheckbox.name = 'sync-file';
@@ -2231,21 +2453,77 @@ async function refreshSyncedFiles() {
                     selectionSource = 'Synced Files';
                     updateFileSelection();
                 };
+                fileRow.addEventListener('mousedown', mouseEvent => {
+                    if (mouseEvent.button !== 0) return;
+                    const target = mouseEvent.target as HTMLElement | null;
+                    if (target === fileCheckbox || target?.closest('.file-actions-trigger')) {
+                        return;
+                    }
+                    if (target?.closest('.file-name-cell') && selectedFileNames.has(syncedFile.name)) {
+                        return;
+                    }
+                    mouseEvent.preventDefault();
+                    suppressNextRowClick = false;
+                    leftDragSelecting = true;
+                    leftDragTargetChecked = !selectedFileNames.has(syncedFile.name);
+                    leftDragAnchorName = syncedFile.name;
+                    leftDragActivated = false;
+                    document.getElementById('synced-file-list')?.classList.add('is-left-selecting');
+                });
                 fileCheckbox.addEventListener('change', () => {
                     toggleSelection(fileCheckbox.checked);
                 });
-                for (const clickableCell of [checkboxCell, nameCell]) {
-                    clickableCell.addEventListener('click', clickEvent => {
-                        if (clickEvent.target === fileCheckbox) return;
+                checkboxCell.addEventListener('click', clickEvent => {
+                    if (clickEvent.target === fileCheckbox) return;
+                    if (suppressNextRowClick) {
+                        suppressNextRowClick = false;
+                        return;
+                    }
+                    toggleSelection(!selectedFileNames.has(syncedFile.name));
+                });
+
+                const displayLabel = hasActiveFilter ? syncedFile.name : baseNameOf(syncedFile.name);
+                if (isFolder) {
+                    const folderButton = document.createElement('button');
+                    folderButton.type = 'button';
+                    folderButton.className = 'folder-name-button';
+                    folderButton.title = 'Click to select, double-click to open';
+                    folderButton.append(
+                        createLucideIcon(Folder, { size: 15 }),
+                        document.createTextNode(displayLabel),
+                    );
+                    folderButton.addEventListener('click', () => {
+                        if (suppressNextRowClick) {
+                            suppressNextRowClick = false;
+                            return;
+                        }
+                        toggleSelection(!selectedFileNames.has(syncedFile.name));
+                    });
+                    fileRow.addEventListener('dblclick', dblClickEvent => {
+                        if (dblClickEvent.target === fileCheckbox) return;
+                        currentFolderPath = syncedFile.name;
+                        fileListSignature = '';
+                        void refreshSyncedFiles();
+                    });
+                    nameCell.appendChild(folderButton);
+                } else {
+                    nameCell.textContent = displayLabel;
+                    nameCell.addEventListener('click', () => {
+                        if (suppressNextRowClick) {
+                            suppressNextRowClick = false;
+                            return;
+                        }
                         toggleSelection(!selectedFileNames.has(syncedFile.name));
                     });
                 }
+
                 checkboxCell.appendChild(fileCheckbox);
-                nameCell.textContent = syncedFile.name;
                 fileRow.appendChild(checkboxCell);
                 fileRow.appendChild(nameCell);
+
                 const syncStatus = fileStatuses[syncedFile.name] || 'Local only';
-                for (const [columnIndex, cellText] of [syncStatus, formatFileSize(syncedFile.size), formatModifiedTime(syncedFile.modified)].entries()) {
+                const sizeText = formatFileSize(syncedFile.size);
+                for (const [columnIndex, cellText] of [syncStatus, sizeText, formatModifiedTime(syncedFile.modified)].entries()) {
                     const tableCell = document.createElement('td');
                     if (columnIndex === 0) {
                         const statusBadge = document.createElement('span');
@@ -2257,32 +2535,36 @@ async function refreshSyncedFiles() {
                     }
                     fileRow.appendChild(tableCell);
                 }
-                // Add a compact overflow trigger for safe actions on this single file.
+                // Add a compact overflow trigger for safe actions on regular files.
                 const actionsCell = document.createElement('td');
                 actionsCell.className = 'file-actions-cell';
-                const actionsButton = document.createElement('button');
-                actionsButton.type = 'button';
-                actionsButton.className = 'file-actions-trigger';
-                actionsButton.setAttribute('aria-label', `Actions for ${syncedFile.name}`);
-                actionsButton.setAttribute('aria-haspopup', 'menu');
-                actionsButton.setAttribute('aria-expanded', 'false');
-                actionsButton.appendChild(createLucideIcon(MoreHorizontal, { size: 16 }));
-                actionsButton.addEventListener('click', clickEvent => {
-                    // Prevent the table selection handler from changing the selected files.
-                    clickEvent.stopPropagation();
-                    openFileActionsMenu(actionsButton, syncedFile.name);
-                });
-                actionsCell.appendChild(actionsButton);
+                if (!isFolder) {
+                    const actionsButton = document.createElement('button');
+                    actionsButton.type = 'button';
+                    actionsButton.className = 'file-actions-trigger';
+                    actionsButton.setAttribute('aria-label', `Actions for ${syncedFile.name}`);
+                    actionsButton.setAttribute('aria-haspopup', 'menu');
+                    actionsButton.setAttribute('aria-expanded', 'false');
+                    actionsButton.appendChild(createLucideIcon(MoreHorizontal, { size: 16 }));
+                    actionsButton.addEventListener('click', clickEvent => {
+                        // Prevent the table selection handler from changing the selected files.
+                        clickEvent.stopPropagation();
+                        openFileActionsMenu(actionsButton, syncedFile.name);
+                    });
+                    actionsCell.appendChild(actionsButton);
+                }
                 fileRow.appendChild(actionsCell);
                 fileTableBody.appendChild(fileRow);
             }
             // Explain an empty filtered result without treating the workspace itself as empty.
-            if (filteredSyncedFiles.length === 0 && syncedFiles.length > 0) {
+            if (filteredSyncedFiles.length === 0 && (syncedFiles.length > 0 || currentFolderPath !== '')) {
                 const noMatchesRow = document.createElement('tr');
                 const noMatchesCell = document.createElement('td');
                 noMatchesCell.colSpan = 6;
                 noMatchesCell.className = 'file-filter-empty';
-                noMatchesCell.textContent = 'No files match the current search and filter.';
+                noMatchesCell.textContent = hasActiveFilter
+                    ? 'No files match the current search and filter.'
+                    : 'This folder is empty. Drag files here or add files/folders.';
                 noMatchesRow.appendChild(noMatchesCell);
                 fileTableBody.appendChild(noMatchesRow);
             }
@@ -2291,12 +2573,15 @@ async function refreshSyncedFiles() {
         }
         const tableScroll = document.getElementById('file-table-scroll');
         const emptyState = document.getElementById('file-empty-state');
-        if (tableScroll) tableScroll.hidden = syncedFiles.length === 0;
-        if (emptyState) emptyState.hidden = syncedFiles.length > 0;
+        const showEmptyState = syncedFiles.length === 0 && currentFolderPath === '';
+        if (tableScroll) tableScroll.hidden = showEmptyState;
+        if (emptyState) emptyState.hidden = !showEmptyState;
         if (fileListStatus) {
-            fileListStatus.textContent = (fileSearchTerm || fileStatusFilter || fileDateFilter !== 'all' || fileTypeFilter || fileSizeFilter) && syncedFiles.length
-                ? `${filteredSyncedFiles.length} of ${syncedFiles.length} file(s) shown`
-                : syncedFiles.length ? `${syncedFiles.length} file(s) available` : '0 files in Synced Files';
+            fileListStatus.textContent = hasActiveFilter && syncedFiles.length
+                ? `${filteredSyncedFiles.length} of ${syncedFiles.length} item(s) shown`
+                : filteredSyncedFiles.length
+                    ? `${filteredSyncedFiles.length} item(s) in ${currentFolderPath || 'Synced Files'}`
+                    : '0 items in Synced Files';
         }
     } catch (fileListError) {
         if (fileListStatus) fileListStatus.textContent = `Cannot load Synced Files: ${fileListError}`;
@@ -2316,6 +2601,7 @@ fileSearchInput?.addEventListener('input', () => {
 fileStatusFilterInput?.addEventListener('change', () => {
     fileStatusFilter = fileStatusFilterInput.value;
     updateFileFilterSummary();
+    syncAllFilterDropdowns();
     fileListSignature = '';
     void refreshSyncedFiles();
 });
@@ -2325,6 +2611,7 @@ fileDateFilterInput?.addEventListener('change', () => {
     fileDateFilter = fileDateFilterInput.value;
     if (customDateRange) customDateRange.hidden = fileDateFilter !== 'custom';
     updateFileFilterSummary();
+    syncAllFilterDropdowns();
     fileListSignature = '';
     void refreshSyncedFiles();
 });
@@ -2333,6 +2620,7 @@ fileDateFilterInput?.addEventListener('change', () => {
 fileTypeFilterInput?.addEventListener('change', () => {
     fileTypeFilter = fileTypeFilterInput.value;
     updateFileFilterSummary();
+    syncAllFilterDropdowns();
     fileListSignature = '';
     void refreshSyncedFiles();
 });
@@ -2341,6 +2629,7 @@ fileTypeFilterInput?.addEventListener('change', () => {
 fileSizeFilterInput?.addEventListener('change', () => {
     fileSizeFilter = fileSizeFilterInput.value;
     updateFileFilterSummary();
+    syncAllFilterDropdowns();
     fileListSignature = '';
     void refreshSyncedFiles();
 });
@@ -2352,6 +2641,120 @@ for (const dateInput of [fileDateStartInput, fileDateEndInput]) {
         void refreshSyncedFiles();
     });
 }
+
+const filterDropdownSyncCallbacks: (() => void)[] = [];
+
+function syncAllFilterDropdowns() {
+    for (const syncCallback of filterDropdownSyncCallbacks) syncCallback();
+}
+
+function closeAllFilterDropdowns(exceptWrapper?: HTMLElement) {
+    document.querySelectorAll<HTMLElement>('.filter-dropdown.is-open').forEach(dropdown => {
+        if (dropdown !== exceptWrapper) dropdown.classList.remove('is-open');
+    });
+}
+
+// Replaces native OS select popups with compact dark dropdowns capped at 3 visible options with scroll.
+function setupFilterDropdown(selectElement: HTMLSelectElement | null) {
+    if (!selectElement || !selectElement.parentElement) return;
+    const wrapper = document.createElement('div');
+    wrapper.className = 'filter-dropdown';
+
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'filter-dropdown-trigger';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+
+    const triggerLabel = document.createElement('span');
+    triggerLabel.className = 'filter-dropdown-label';
+    const triggerChevron = createLucideIcon(ChevronDown, { size: 14 });
+    trigger.append(triggerLabel, triggerChevron);
+
+    const menu = document.createElement('div');
+    menu.className = 'filter-dropdown-menu';
+    menu.setAttribute('role', 'listbox');
+
+    const renderOptions = () => {
+        const selectedOption = selectElement.selectedOptions[0] ?? selectElement.options[0];
+        triggerLabel.textContent = selectedOption?.textContent ?? '';
+        menu.replaceChildren();
+        for (const option of Array.from(selectElement.options)) {
+            const optionButton = document.createElement('button');
+            optionButton.type = 'button';
+            optionButton.className = 'filter-dropdown-option';
+            optionButton.setAttribute('role', 'option');
+            const isSelected = option.value === selectElement.value;
+            optionButton.classList.toggle('is-selected', isSelected);
+            optionButton.setAttribute('aria-selected', String(isSelected));
+            optionButton.textContent = option.textContent ?? '';
+            optionButton.addEventListener('click', clickEvent => {
+                clickEvent.preventDefault();
+                clickEvent.stopPropagation();
+                selectElement.value = option.value;
+                wrapper.classList.remove('is-open');
+                trigger.setAttribute('aria-expanded', 'false');
+                selectElement.dispatchEvent(new Event('change', { bubbles: true }));
+                renderOptions();
+            });
+            menu.appendChild(optionButton);
+        }
+    };
+
+    trigger.addEventListener('click', clickEvent => {
+        clickEvent.preventDefault();
+        clickEvent.stopPropagation();
+        const willOpen = !wrapper.classList.contains('is-open');
+        closeAllFilterDropdowns(wrapper);
+        wrapper.classList.toggle('is-open', willOpen);
+        trigger.setAttribute('aria-expanded', String(willOpen));
+        if (willOpen) {
+            renderOptions();
+        }
+    });
+
+    selectElement.classList.add('filter-native-select');
+    selectElement.tabIndex = -1;
+    selectElement.setAttribute('aria-hidden', 'true');
+    selectElement.parentElement.insertBefore(wrapper, selectElement);
+    wrapper.append(trigger, menu, selectElement);
+
+    const optionObserver = new MutationObserver(renderOptions);
+    optionObserver.observe(selectElement, { childList: true });
+    selectElement.addEventListener('change', renderOptions);
+    filterDropdownSyncCallbacks.push(renderOptions);
+    renderOptions();
+}
+
+for (const selectElement of [fileStatusFilterInput, fileTypeFilterInput, fileDateFilterInput, fileSizeFilterInput]) {
+    setupFilterDropdown(selectElement);
+}
+
+document.addEventListener('pointerdown', pointerEvent => {
+    const target = pointerEvent.target as Node | null;
+    if (!target || !(target as Element).closest?.('.filter-dropdown')) {
+        closeAllFilterDropdowns();
+    }
+});
+
+document.getElementById('clear-filters-button')?.addEventListener('click', () => {
+    if (fileStatusFilterInput) fileStatusFilterInput.value = '';
+    fileStatusFilter = '';
+    if (fileTypeFilterInput) fileTypeFilterInput.value = '';
+    fileTypeFilter = '';
+    if (fileDateFilterInput) fileDateFilterInput.value = 'all';
+    fileDateFilter = 'all';
+    if (fileDateStartInput) fileDateStartInput.value = '';
+    if (fileDateEndInput) fileDateEndInput.value = '';
+    if (customDateRange) customDateRange.hidden = true;
+    if (fileSizeFilterInput) fileSizeFilterInput.value = '';
+    fileSizeFilter = '';
+    syncAllFilterDropdowns();
+    updateFileFilterSummary();
+    syncAllFilterDropdowns();
+    fileListSignature = '';
+    void refreshSyncedFiles();
+});
 
 // Collapse the file filter popover when clicking outside or pressing Escape.
 document.addEventListener('pointerdown', (pointerEvent) => {
@@ -2400,6 +2803,7 @@ refreshFilesButton?.addEventListener('click', async () => {
     if (fileDateEndInput) fileDateEndInput.value = '';
     if (customDateRange) customDateRange.hidden = true;
     updateFileFilterSummary();
+    syncAllFilterDropdowns();
     fileListSignature = '';
     try {
         // Yield twice so Windows WebView paints the folder-wide progress state before the Go call returns.
@@ -2444,24 +2848,65 @@ async function addFilesToWorkspace(clickedButton = selectFileButton) {
     }
 }
 
-// Imports files dropped on the Synced Files table through the same backend copy flow.
-async function addDroppedFilesToWorkspace(filePaths: string[]) {
+// Imports files or folders dropped on the Synced Files table (or onto a specific folder row).
+async function addDroppedFilesToWorkspace(filePaths: string[], targetFolder = currentFolderPath) {
     if (filePaths.length === 0) return;
     try {
-        const addResult = await AddDroppedFiles(filePaths);
+        const addResult = await AddDroppedFilesToFolder(filePaths, targetFolder);
         await refreshSyncedFiles();
         if (addResult.names.length) {
             selectedFileNames.clear();
             addResult.names.forEach(fileName => selectedFileNames.add(fileName));
-            selectionSource = 'Dropped files — Synced Files';
+            selectionSource = 'Dropped items — Synced Files';
             updateFileSelection();
-            if (recentFileActivity) recentFileActivity.textContent = `${addResult.names.length} file${addResult.names.length === 1 ? '' : 's'} added to Synced Files.`;
+            if (recentFileActivity) recentFileActivity.textContent = `${addResult.names.length} item${addResult.names.length === 1 ? '' : 's'} added to ${targetFolder || 'Synced Files'}.`;
         }
         if (addResult.errors.length && recentFileActivity) recentFileActivity.textContent = addResult.errors.join('\n');
     } catch (dropError) {
-        if (recentFileActivity) recentFileActivity.textContent = `Cannot add dropped file: ${friendlyTransferError(dropError)}`;
+        if (recentFileActivity) recentFileActivity.textContent = `Cannot add dropped item: ${friendlyTransferError(dropError)}`;
     }
 }
+
+document.getElementById('new-folder-button')?.addEventListener('click', async () => {
+    const folderName = window.prompt('Enter a name for the new folder:');
+    if (!folderName || !folderName.trim()) return;
+    const cleanName = folderName.trim().replace(/[\\/]+/g, '');
+    const relativePath = currentFolderPath ? `${currentFolderPath}/${cleanName}` : cleanName;
+    try {
+        await CreateSyncFolder(relativePath);
+        fileListSignature = '';
+        await refreshSyncedFiles();
+        if (recentFileActivity) recentFileActivity.textContent = `Created folder ${relativePath}.`;
+    } catch (folderError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Cannot create folder: ${folderError}`;
+    }
+});
+
+document.getElementById('add-folder-button')?.addEventListener('click', async () => {
+    const addFolderBtn = document.getElementById('add-folder-button') as HTMLButtonElement | null;
+    const labelSpan = addFolderBtn?.querySelector('span:last-child');
+    const originalLabel = labelSpan?.textContent ?? 'Add Folder';
+    if (addFolderBtn) addFolderBtn.disabled = true;
+    if (labelSpan) labelSpan.textContent = 'Adding...';
+    try {
+        const addResult = await AddFolder();
+        fileListSignature = '';
+        await refreshSyncedFiles();
+        if (addResult.names.length) {
+            selectedFileNames.clear();
+            addResult.names.forEach(name => selectedFileNames.add(name));
+            selectionSource = 'Folder picker — Synced Files';
+            updateFileSelection();
+            if (recentFileActivity) recentFileActivity.textContent = `Added folder ${addResult.names.join(', ')} to Synced Files.`;
+        }
+        if (addResult.errors.length && recentFileActivity) recentFileActivity.textContent = addResult.errors.join('\n');
+    } catch (folderAddError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Cannot add folder: ${folderAddError}`;
+    } finally {
+        if (addFolderBtn) addFolderBtn.disabled = false;
+        if (labelSpan) labelSpan.textContent = originalLabel;
+    }
+});
 selectFileButton?.addEventListener('click', () => { void addFilesToWorkspace(); });
 document.getElementById('empty-add-files')?.addEventListener('click', clickEvent => {
     void addFilesToWorkspace(clickEvent.currentTarget as HTMLButtonElement);
@@ -2498,170 +2943,13 @@ function addRecentActivity(message: string) {
     if (recentFileActivity && !transferInProgress) recentFileActivity.textContent = recentActivites.join('\n');
 }
 
-type SystemLogLevel = 'info' | 'warn' | 'error';
-
-interface ActivityFeedEntry {
-    timestamp: string;
-    source: string;
-    message: string;
-}
-
-interface SystemLogEntry {
-    timestamp: string;
-    level: SystemLogLevel;
-    message: string;
-}
-
 interface BackendSystemLogEvent {
     level: SystemLogLevel;
     source: string;
     message: string;
 }
 
-const MAX_MONITORING_ENTRIES = 200;
-const activityFeedEntries: ActivityFeedEntry[] = [];
-const systemLogEntries: SystemLogEntry[] = [];
-let activeSystemLogFilter: 'all' | SystemLogLevel = 'all';
-
-function formatLogTimestamp(): string {
-    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-}
-
-function renderActivityFeed() {
-    const list = document.getElementById('activity-log-list');
-    const countLabel = document.getElementById('activity-log-count');
-    if (countLabel) {
-        countLabel.textContent = `${activityFeedEntries.length} ${activityFeedEntries.length === 1 ? 'event' : 'events'}`;
-    }
-    if (!list) return;
-    list.replaceChildren();
-    if (activityFeedEntries.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'activity-log-empty';
-        const emptyText = document.createElement('p');
-        emptyText.textContent = 'No activity yet. File changes, sync transfers, and conflict detections will appear here in real time.';
-        empty.appendChild(emptyText);
-        list.appendChild(empty);
-        return;
-    }
-    for (const entry of activityFeedEntries) {
-        const row = document.createElement('div');
-        row.className = 'activity-log-row';
-
-        const timeElement = document.createElement('span');
-        timeElement.className = 'log-timestamp';
-        timeElement.textContent = entry.timestamp;
-
-        const sourceBadge = document.createElement('span');
-        sourceBadge.className = 'activity-source-badge';
-        sourceBadge.textContent = entry.source;
-
-        const messageElement = document.createElement('span');
-        messageElement.className = 'log-message';
-        messageElement.textContent = entry.message;
-
-        row.append(timeElement, sourceBadge, messageElement);
-        list.appendChild(row);
-    }
-}
-
-function appendActivityFeedEntry(source: string, message: string) {
-    const trimmed = message.trim();
-    if (!trimmed || trimmed === 'No recent activity') return;
-    const latest = activityFeedEntries[0];
-    if (latest && latest.source === source && latest.message === trimmed) return;
-    activityFeedEntries.unshift({
-        timestamp: formatLogTimestamp(),
-        source,
-        message: trimmed,
-    });
-    if (activityFeedEntries.length > MAX_MONITORING_ENTRIES) {
-        activityFeedEntries.length = MAX_MONITORING_ENTRIES;
-    }
-    renderActivityFeed();
-}
-
-function renderSystemLogs() {
-    const list = document.getElementById('system-log-list');
-    const countLabel = document.getElementById('system-log-count');
-    const visibleEntries = activeSystemLogFilter === 'all'
-        ? systemLogEntries
-        : systemLogEntries.filter(entry => entry.level === activeSystemLogFilter);
-    if (countLabel) {
-        countLabel.textContent = `${visibleEntries.length} ${visibleEntries.length === 1 ? 'entry' : 'entries'}`;
-    }
-    if (!list) return;
-    list.replaceChildren();
-    if (visibleEntries.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'activity-log-empty';
-        const emptyText = document.createElement('p');
-        emptyText.textContent = activeSystemLogFilter === 'all'
-            ? 'No system logs yet. Errors, warnings, and diagnostic messages will appear here.'
-            : `No ${activeSystemLogFilter} logs recorded.`;
-        empty.appendChild(emptyText);
-        list.appendChild(empty);
-        return;
-    }
-    for (const entry of visibleEntries) {
-        const row = document.createElement('div');
-        row.className = `system-log-row log-level-${entry.level}`;
-
-        const timeElement = document.createElement('span');
-        timeElement.className = 'log-timestamp';
-        timeElement.textContent = entry.timestamp;
-
-        const levelBadge = document.createElement('span');
-        levelBadge.className = `log-level-badge level-${entry.level}`;
-        levelBadge.textContent = entry.level.toUpperCase();
-
-        const messageElement = document.createElement('span');
-        messageElement.className = 'log-message';
-        messageElement.textContent = entry.message;
-
-        row.append(timeElement, levelBadge, messageElement);
-        list.appendChild(row);
-    }
-}
-
-function appendSystemLog(level: SystemLogLevel, message: string) {
-    const trimmed = message.trim();
-    if (!trimmed) return;
-    const latest = systemLogEntries[0];
-    if (latest && latest.level === level && latest.message === trimmed) return;
-    systemLogEntries.unshift({
-        timestamp: formatLogTimestamp(),
-        level,
-        message: trimmed,
-    });
-    if (systemLogEntries.length > MAX_MONITORING_ENTRIES) {
-        systemLogEntries.length = MAX_MONITORING_ENTRIES;
-    }
-    renderSystemLogs();
-}
-
-document.getElementById('clear-activity-log')?.addEventListener('click', () => {
-    activityFeedEntries.length = 0;
-    renderActivityFeed();
-});
-
-document.getElementById('clear-system-log')?.addEventListener('click', () => {
-    systemLogEntries.length = 0;
-    renderSystemLogs();
-});
-
-document.querySelectorAll<HTMLButtonElement>('.log-filter-btn').forEach(filterButton => {
-    filterButton.addEventListener('click', () => {
-        const level = (filterButton.dataset.logLevel ?? 'all') as 'all' | SystemLogLevel;
-        activeSystemLogFilter = level;
-        document.querySelectorAll<HTMLButtonElement>('.log-filter-btn').forEach(button => {
-            button.classList.toggle('is-active', button === filterButton);
-        });
-        renderSystemLogs();
-    });
-});
-
-// Mirror status updates and technical errors from the sidebar feed into the full monitoring panels.
+// Mirror status updates and technical errors from the sidebar feed into the shared Settings log store.
 if (recentFileActivity) {
     const activityObserver = new MutationObserver(() => {
         const text = recentFileActivity.textContent?.trim() ?? '';
@@ -2698,10 +2986,17 @@ window.addEventListener('unhandledrejection', (rejectionEvent) => {
 appendSystemLog('info', 'FileSync UI initialized');
 
 if (hasWailsRuntime()) {
-    // Import files only when they are dropped on the Synced Files workspace.
+    // Import files or folders when dropped onto a folder row or the Synced Files workspace.
     OnFileDrop((dropX, dropY, filePaths) => {
         const dropElement = document.elementFromPoint(dropX, dropY);
-        if (dropElement?.closest('.file-details')) void addDroppedFilesToWorkspace(filePaths);
+        const folderRow = dropElement?.closest<HTMLElement>('[data-folder-path]');
+        if (folderRow?.dataset.folderPath !== undefined) {
+            void addDroppedFilesToWorkspace(filePaths, folderRow.dataset.folderPath);
+            return;
+        }
+        if (dropElement?.closest('.file-details')) {
+            void addDroppedFilesToWorkspace(filePaths, currentFolderPath);
+        }
     }, true);
 
     // Display important backend milestones without exposing secrets or per-chunk noise.

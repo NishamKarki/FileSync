@@ -27,8 +27,13 @@ func (app *App) FileWatcher(syncFolderPath string) error {
 	// Store the watcher in the application
 	app.fileWatcher = fileWatcher
 
-	// Synced Files folder path added to watcher for automatic change detection
-	fileWatcher.Add(syncFolderPath)
+	// Watch Synced Files and any existing subdirectories recursively.
+	_ = filepath.WalkDir(syncFolderPath, func(walkPath string, entry os.DirEntry, walkErr error) error {
+		if walkErr == nil && entry.IsDir() {
+			_ = fileWatcher.Add(walkPath)
+		}
+		return nil
+	})
 
 	// Checking Synced Files folder path
 	fmt.Println("Watching Foldre in: ", syncFolderPath)
@@ -79,9 +84,34 @@ func (app *App) HandleFileEvent(fileWatcherEvent fsnotify.Event) {
 		return
 	}
 
+	displayName := fileName
+	if app.syncFolderPath != "" {
+		if relPath, relErr := filepath.Rel(app.syncFolderPath, fileWatcherEvent.Name); relErr == nil && relPath != "." && !strings.HasPrefix(relPath, "..") {
+			displayName = filepath.ToSlash(relPath)
+		}
+	}
+
 	// Check for Files create event
 	if fileWatcherEvent.Op&fsnotify.Create != 0 {
-		fmt.Println("CREATE:", fileName)
+		fmt.Println("CREATE:", displayName)
+
+		if entryInfo, statErr := os.Stat(fileWatcherEvent.Name); statErr == nil && entryInfo.IsDir() {
+			if app.fileWatcher != nil {
+				_ = filepath.WalkDir(fileWatcherEvent.Name, func(walkPath string, entry os.DirEntry, walkErr error) error {
+					if walkErr != nil {
+						return nil
+					}
+					if entry.IsDir() {
+						_ = app.fileWatcher.Add(walkPath)
+					} else if entry.Type().IsRegular() {
+						app.ScheduleFileProcessing(walkPath)
+					}
+					return nil
+				})
+			}
+			runtime.EventsEmit(app.ctx, "file-change", "Created folder: "+displayName)
+			return
+		}
 
 		// Delay processing breifly in case the file is still being created
 		app.ScheduleFileProcessing(
@@ -92,7 +122,7 @@ func (app *App) HandleFileEvent(fileWatcherEvent fsnotify.Event) {
 		// Santosh Tripathee: a restored file already gets a "Restored" line
 		if !wasJustRestored(fileWatcherEvent.Name) {
 			runtime.EventsEmit(
-				app.ctx, "file-change", "Created: "+fileName,
+				app.ctx, "file-change", "Created: "+displayName,
 			)
 		}
 	}
@@ -100,7 +130,10 @@ func (app *App) HandleFileEvent(fileWatcherEvent fsnotify.Event) {
 	// Check for Files Write (modified) event
 	// Copying a file into Synced File also trigger Write event
 	if fileWatcherEvent.Op&fsnotify.Write != 0 {
-		fmt.Println("WRITE:", fileName)
+		if entryInfo, statErr := os.Stat(fileWatcherEvent.Name); statErr == nil && entryInfo.IsDir() {
+			return
+		}
+		fmt.Println("WRITE:", displayName)
 
 		// Delay processing until write events is completed
 		app.ScheduleFileProcessing(
@@ -109,7 +142,7 @@ func (app *App) HandleFileEvent(fileWatcherEvent fsnotify.Event) {
 
 		// Notify the frontend the file modified event
 		runtime.EventsEmit(
-			app.ctx, "file-change", "Modified: "+fileName,
+			app.ctx, "file-change", "Modified: "+displayName,
 		)
 	}
 

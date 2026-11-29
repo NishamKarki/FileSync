@@ -6,8 +6,16 @@ export function AddDroppedFiles(arg1) {
   return window['go']['main']['App']['AddDroppedFiles'](arg1);
 }
 
+export function AddDroppedFilesToFolder(arg1, arg2) {
+  return window['go']['main']['App']['AddDroppedFilesToFolder'](arg1, arg2);
+}
+
 export function AddFiles() {
   return window['go']['main']['App']['AddFiles']();
+}
+
+export function AddFolder() {
+  return window['go']['main']['App']['AddFolder']();
 }
 
 export function ArchiveSyncedFile(arg1) {
@@ -28,6 +36,10 @@ export function ChunkFile(arg1) {
 
 export function ConfigureCoordinator(arg1, arg2, arg3) {
   return window['go']['main']['App']['ConfigureCoordinator'](arg1, arg2, arg3);
+}
+
+export function CreateSyncFolder(arg1) {
+  return window['go']['main']['App']['CreateSyncFolder'](arg1);
 }
 
 export function DeleteArchivedFilePermanently(arg1) {
@@ -86,6 +98,10 @@ export function GetRegistrationStatus() {
   return window['go']['main']['App']['GetRegistrationStatus']();
 }
 
+export function GetWorkspaceFolders() {
+  return window['go']['main']['App']['GetWorkspaceFolders']();
+}
+
 export function HandleFileEvent(arg1) {
   return window['go']['main']['App']['HandleFileEvent'](arg1);
 }
@@ -94,8 +110,16 @@ export function ListSyncedFiles() {
   return window['go']['main']['App']['ListSyncedFiles']();
 }
 
+export function MoveSyncedEntry(arg1, arg2) {
+  return window['go']['main']['App']['MoveSyncedEntry'](arg1, arg2);
+}
+
 export function OpenSyncedFilesFolder() {
   return window['go']['main']['App']['OpenSyncedFilesFolder']();
+}
+
+export function OpenWorkspaceFolder(arg1) {
+  return window['go']['main']['App']['OpenWorkspaceFolder'](arg1);
 }
 
 export function PullFile(arg1, arg2) {

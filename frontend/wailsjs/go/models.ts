@@ -266,6 +266,7 @@ export namespace main {
 	    name: string;
 	    size: number;
 	    modified: string;
+	    isDir: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new SyncedFile(source);
@@ -276,6 +277,24 @@ export namespace main {
 	        this.name = source["name"];
 	        this.size = source["size"];
 	        this.modified = source["modified"];
+	        this.isDir = source["isDir"];
+	    }
+	}
+	
+	export class WorkspaceFolderInfo {
+	    key: string;
+	    label: string;
+	    path: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorkspaceFolderInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.label = source["label"];
+	        this.path = source["path"];
 	    }
 	}
 

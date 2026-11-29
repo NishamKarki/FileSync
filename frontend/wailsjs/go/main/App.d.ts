@@ -7,7 +7,11 @@ import {fsnotify} from '../models';
 
 export function AddDroppedFiles(arg1:Array<string>):Promise<main.FileImportResult>;
 
+export function AddDroppedFilesToFolder(arg1:Array<string>,arg2:string):Promise<main.FileImportResult>;
+
 export function AddFiles():Promise<main.FileImportResult>;
+
+export function AddFolder():Promise<main.FileImportResult>;
 
 export function ArchiveSyncedFile(arg1:string):Promise<void>;
 
@@ -18,6 +22,8 @@ export function CheckArchive():Promise<main.ArchiveCheckSummary>;
 export function ChunkFile(arg1:string):Promise<Array<main.Chunk>>;
 
 export function ConfigureCoordinator(arg1:boolean,arg2:string,arg3:string):Promise<void>;
+
+export function CreateSyncFolder(arg1:string):Promise<void>;
 
 export function DeleteArchivedFilePermanently(arg1:number):Promise<void>;
 
@@ -47,11 +53,17 @@ export function GetRegisteredDevices():Promise<Array<network.Device>>;
 
 export function GetRegistrationStatus():Promise<network.RegistrationStatus>;
 
+export function GetWorkspaceFolders():Promise<Array<main.WorkspaceFolderInfo>>;
+
 export function HandleFileEvent(arg1:fsnotify.Event):Promise<void>;
 
 export function ListSyncedFiles():Promise<Array<main.SyncedFile>>;
 
+export function MoveSyncedEntry(arg1:string,arg2:string):Promise<string>;
+
 export function OpenSyncedFilesFolder():Promise<void>;
+
+export function OpenWorkspaceFolder(arg1:string):Promise<void>;
 
 export function PullFile(arg1:string,arg2:string):Promise<main.SyncResult>;
 

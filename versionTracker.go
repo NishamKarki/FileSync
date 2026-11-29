@@ -28,6 +28,7 @@ func RecordFileVersion(db *sql.DB, syncFolderPath, filePath, deviceID string, ch
 	if relativePathCalculationError != nil {
 		return relativePathCalculationError
 	}
+	relativePath = filepath.ToSlash(relativePath)
 	fileInformation, fileStatError := os.Stat(filePath)
 	if fileStatError != nil {
 		return fileStatError

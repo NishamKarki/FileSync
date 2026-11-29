@@ -219,19 +219,18 @@ func (receiver *transferReceiver) start(responseWriter http.ResponseWriter, requ
 		http.Error(responseWriter, "Cannot create transfer storage", 500)
 		return
 	}
-	// Create a unique staging folder with the file name first for readability.
-	// Replace stars so they cannot change the temporary-folder pattern.
-	stagingName := strings.ReplaceAll(metadata.FileName, "*", "_")
+	// Create a unique staging folder with the sanitized file name first for readability.
+	stagingName := strings.NewReplacer("/", "_", "\\", "_", "*", "_").Replace(metadata.FileName)
 	root, transferDirectoryCreationError := os.MkdirTemp(staging, stagingName+"-incoming-")
 	// Check that the isolated transfer folder was created.
 	if transferDirectoryCreationError != nil {
 		http.Error(responseWriter, "Cannot create transfer folder", 500)
 		return
 	}
-	// Create the file-specific chunk folder inside this transfer.
-	folder := filepath.Join(root, metadata.FileName)
+	// Create the file-specific chunk folder inside this transfer (including any subfolders).
+	folder := filepath.Join(root, filepath.FromSlash(metadata.FileName))
 	// Check that the chunk folder is ready before staging data.
-	if chunkDirectoryCreationError := os.Mkdir(folder, 0755); chunkDirectoryCreationError != nil {
+	if chunkDirectoryCreationError := os.MkdirAll(folder, 0755); chunkDirectoryCreationError != nil {
 		http.Error(responseWriter, "Cannot create chunk folder", 500)
 		return
 	}

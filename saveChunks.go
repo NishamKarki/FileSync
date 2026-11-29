@@ -13,9 +13,13 @@ import (
 // saveChunks stores changed chunks and removes unused trailing chunks.
 // Chunk storage implementation: Nisham Karki. Error propagation: Rabindra Neupane.
 func (app *App) saveChunks(filePath string, chunks []Chunk) error {
-
-	// Get file name
+	// Keep subfolder structure under File Chunks when the file lives in a nested Synced Files folder.
 	fileName := filepath.Base(filePath)
+	if app.syncFolderPath != "" {
+		if relPath, relErr := filepath.Rel(app.syncFolderPath, filePath); relErr == nil && relPath != "." && !filepath.IsAbs(relPath) {
+			fileName = relPath
+		}
+	}
 
 	// Create a folder to keep the chunks for each file
 	fileChunkFolder := filepath.Join(

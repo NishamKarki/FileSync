@@ -80,6 +80,12 @@ func (app *App) SyncFile(address, fileName string) (*SyncResult, error) {
 	return app.sendPreparedFile(address, fileName, false)
 }
 
+// validateSyncedRelativePath validates and normalizes a relative path inside Synced Files.
+func validateSyncedRelativePath(rawPath string) (string, error) {
+	normalized := strings.ReplaceAll(strings.TrimSpace(rawPath), "\\", "/")
+	return network.ValidateRelativeFilePath(normalized)
+}
+
 // Rabindra Neupane
 // sendPreparedFile prepares one stable snapshot and runs incremental or benchmark transfer.
 // Both modes use Santosh's conflict metadata and verified acknowledgements.
@@ -113,9 +119,11 @@ func (app *App) sendPreparedFile(address, fileName string, whole bool) (syncResu
 		return nil, fmt.Errorf("another file transfer is already running")
 	}
 	defer app.transferMutex.Unlock()
-	if fileName == "" || fileName == "." || fileName == ".." || strings.ContainsAny(fileName, "/\\:\x00") {
+	cleanRelPath, pathError := validateSyncedRelativePath(fileName)
+	if pathError != nil {
 		return nil, fmt.Errorf("select a valid file name")
 	}
+	fileName = cleanRelPath
 	// Santosh Tripathee: start measuring the complete synchronization workflow.
 	cpuTimeAtStart := processCPUTime()
 	prepareStart := time.Now()
@@ -770,12 +778,13 @@ func (app *App) autoSyncChangedFile(fileName string) {
 // Rabindra Neupane
 // prepareFileMetadataForPeer snapshots one local file when another device asks to pull it.
 func (app *App) prepareFileMetadataForPeer(fileName string) (network.FileMetadata, error) {
-	if fileName == "" || fileName == "." || fileName == ".." || strings.ContainsAny(fileName, "/\\:\x00") {
+	cleanRelPath, pathError := validateSyncedRelativePath(fileName)
+	if pathError != nil {
 		return network.FileMetadata{}, fmt.Errorf("invalid file name")
 	}
 	app.fileProcessingMutex.Lock()
 	defer app.fileProcessingMutex.Unlock()
-	_, metadata, preparationError := app.prepareFileForSync(fileName)
+	_, metadata, preparationError := app.prepareFileForSync(cleanRelPath)
 	return metadata, preparationError
 }
 
@@ -786,9 +795,11 @@ func (app *App) PullFile(address string, fileName string) (*SyncResult, error) {
 		return nil, fmt.Errorf("another file transfer is already running")
 	}
 	defer app.transferMutex.Unlock()
-	if fileName == "" || fileName == "." || fileName == ".." || strings.ContainsAny(fileName, "/\\:\x00") {
+	cleanRelPath, pathError := validateSyncedRelativePath(fileName)
+	if pathError != nil {
 		return nil, fmt.Errorf("select a valid file name")
 	}
+	fileName = cleanRelPath
 	requestContext := app.ctx
 	if requestContext == nil {
 		requestContext = context.Background()
@@ -807,13 +818,14 @@ func (app *App) PullFile(address string, fileName string) (*SyncResult, error) {
 	if stagingParentError := os.MkdirAll(stagingParent, 0755); stagingParentError != nil {
 		return nil, stagingParentError
 	}
-	stagingRoot, stagingFolderError := os.MkdirTemp(stagingParent, strings.ReplaceAll(fileName, "*", "_")+"-pull-")
+	stagingPrefix := strings.NewReplacer("/", "_", "\\", "_", "*", "_").Replace(fileName)
+	stagingRoot, stagingFolderError := os.MkdirTemp(stagingParent, stagingPrefix+"-pull-")
 	if stagingFolderError != nil {
 		return nil, stagingFolderError
 	}
 	defer os.RemoveAll(stagingRoot)
 
-	stagedFileDirectory := filepath.Join(stagingRoot, fileName)
+	stagedFileDirectory := filepath.Join(stagingRoot, filepath.FromSlash(fileName))
 	if directoryCreationError := os.MkdirAll(stagedFileDirectory, 0755); directoryCreationError != nil {
 		return nil, directoryCreationError
 	}

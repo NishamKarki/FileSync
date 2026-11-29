@@ -2,8 +2,17 @@
 // Settings page in the Windows Settings layout: back arrow and "Settings" header,
 // group navigation on the left, and the selected group's rows on the right.
 
-import { GetArchiveSettings, SaveArchiveSettings } from '../wailsjs/go/main/App';
-import { Archive, ArrowLeft, Clock, Lock, createLucideIcon } from './icons';
+import { GetArchiveSettings, GetWorkspaceFolders, OpenWorkspaceFolder, SaveArchiveSettings } from '../wailsjs/go/main/App';
+import { Archive, ArrowLeft, Clock, Folder, Lock, ScrollText, Terminal, createLucideIcon } from './icons';
+import {
+    type SystemLogLevel,
+    clearActivityFeedEntries,
+    clearSystemLogEntries,
+    renderActivityEntriesInto,
+    renderSystemLogEntriesInto,
+    subscribeActivityFeed,
+    subscribeSystemLogs,
+} from './monitoring-store';
 
 import './settings-page.css';
 
@@ -21,13 +30,17 @@ const autoDeleteChoices = [
 
 // The groups in the left list, in order. Each one draws its own page.
 const settingsGroups = [
+    { id: 'folders', title: 'Folders', icon: Folder, render: renderFoldersPage },
     { id: 'archive', title: 'Archive', icon: Archive, render: renderArchivePage },
+    { id: 'activity', title: 'Activity History', icon: ScrollText, render: renderActivityHistoryPage },
+    { id: 'logs', title: 'System Logs', icon: Terminal, render: renderSystemLogsPage },
 ];
 
 let settingsButton: HTMLButtonElement | null = null;
 let settingsPage: HTMLDivElement | null = null;
 let selectedGroupID = settingsGroups[0].id;
 let savedTimer: number | undefined;
+let cleanupActiveGroup: (() => void) | null = null;
 
 // Called once by main-window.ts, after the main window is on the screen
 export function setupSettingsPage() {
@@ -67,6 +80,8 @@ function openSettingsPage() {
 }
 
 function closeSettingsPage() {
+    cleanupActiveGroup?.();
+    cleanupActiveGroup = null;
     if (settingsPage) settingsPage.hidden = true;
     settingsButton?.focus();
 }
@@ -99,6 +114,8 @@ function renderNav() {
 }
 
 async function showGroup(groupID: string) {
+    cleanupActiveGroup?.();
+    cleanupActiveGroup = null;
     const content = document.getElementById('settings-content');
     const group = settingsGroups.find(settingsGroup => settingsGroup.id === groupID);
     if (!content || !group) return;
@@ -107,6 +124,122 @@ async function showGroup(groupID: string) {
     heading.textContent = group.title;
     content.appendChild(heading);
     await group.render(content);
+}
+
+async function renderActivityHistoryPage(content: HTMLElement) {
+    const shell = document.createElement('section');
+    shell.className = 'activity-log-section settings-log-shell';
+    shell.innerHTML = `
+        <div class="activity-log-controls">
+            <span id="settings-activity-count" class="activity-log-count">0 events</span>
+            <button id="settings-clear-activity" class="settings-open-button" type="button">Clear</button>
+        </div>
+        <div id="settings-activity-list" class="activity-log-list"></div>`;
+    content.appendChild(shell);
+
+    const list = shell.querySelector<HTMLElement>('#settings-activity-list');
+    const countLabel = shell.querySelector<HTMLElement>('#settings-activity-count');
+    shell.querySelector('#settings-clear-activity')?.addEventListener('click', clearActivityFeedEntries);
+
+    const render = () => renderActivityEntriesInto(list, countLabel);
+    render();
+    cleanupActiveGroup = subscribeActivityFeed(render);
+}
+
+async function renderSystemLogsPage(content: HTMLElement) {
+    let activeFilter: 'all' | SystemLogLevel = 'all';
+    const shell = document.createElement('section');
+    shell.className = 'system-log-section settings-log-shell';
+    shell.innerHTML = `
+        <div class="activity-log-controls">
+            <span id="settings-system-log-count" class="activity-log-count">0 entries</span>
+            <div class="log-filter-group">
+                <button class="log-filter-btn is-active" data-level="all" type="button">All</button>
+                <button class="log-filter-btn" data-level="error" type="button">Errors</button>
+                <button class="log-filter-btn" data-level="warn" type="button">Warnings</button>
+                <button class="log-filter-btn" data-level="info" type="button">Info</button>
+            </div>
+            <button id="settings-clear-system-logs" class="settings-open-button" type="button">Clear</button>
+        </div>
+        <div id="settings-system-log-list" class="system-log-list"></div>`;
+    content.appendChild(shell);
+
+    const list = shell.querySelector<HTMLElement>('#settings-system-log-list');
+    const countLabel = shell.querySelector<HTMLElement>('#settings-system-log-count');
+    const render = () => renderSystemLogEntriesInto(list, countLabel, activeFilter);
+
+    shell.querySelector('#settings-clear-system-logs')?.addEventListener('click', clearSystemLogEntries);
+    shell.querySelectorAll<HTMLButtonElement>('.log-filter-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            activeFilter = (btn.dataset.level ?? 'all') as 'all' | SystemLogLevel;
+            shell.querySelectorAll<HTMLButtonElement>('.log-filter-btn').forEach(b => b.classList.toggle('is-active', b === btn));
+            render();
+        });
+    });
+
+    render();
+    cleanupActiveGroup = subscribeSystemLogs(render);
+}
+
+async function renderFoldersPage(content: HTMLElement) {
+    if (!hasGoBindings()) {
+        const emptyRow = document.createElement('div');
+        emptyRow.className = 'settings-row settings-row-info';
+        emptyRow.textContent = 'Folder paths are available when running the desktop app.';
+        content.appendChild(emptyRow);
+        return;
+    }
+
+    const statusBanner = document.createElement('p');
+    statusBanner.className = 'settings-folder-status';
+    statusBanner.hidden = true;
+    content.appendChild(statusBanner);
+
+    try {
+        const folders = await GetWorkspaceFolders();
+        for (const folder of folders) {
+            const row = document.createElement('div');
+            row.className = 'settings-row';
+
+            const iconWrap = document.createElement('span');
+            iconWrap.className = 'settings-icon';
+            iconWrap.appendChild(createLucideIcon(Folder, { size: 16 }));
+
+            const textWrap = document.createElement('div');
+            textWrap.className = 'settings-row-text';
+            const title = document.createElement('p');
+            title.className = 'settings-row-title';
+            title.textContent = folder.label;
+            const pathText = document.createElement('p');
+            pathText.className = 'settings-folder-path';
+            pathText.textContent = folder.path;
+            pathText.title = folder.path;
+            textWrap.append(title, pathText);
+
+            const openButton = document.createElement('button');
+            openButton.type = 'button';
+            openButton.className = 'settings-open-button';
+            openButton.textContent = 'Open Folder';
+            openButton.addEventListener('click', async () => {
+                statusBanner.hidden = true;
+                openButton.disabled = true;
+                try {
+                    await OpenWorkspaceFolder(folder.key);
+                } catch (openError) {
+                    statusBanner.textContent = `Could not open ${folder.label}: ${openError}`;
+                    statusBanner.hidden = false;
+                } finally {
+                    openButton.disabled = false;
+                }
+            });
+
+            row.append(iconWrap, textWrap, openButton);
+            content.appendChild(row);
+        }
+    } catch (loadError) {
+        statusBanner.textContent = `Cannot load folder paths: ${loadError}`;
+        statusBanner.hidden = false;
+    }
 }
 
 // Archive page: one setting row, saved as soon as it changes

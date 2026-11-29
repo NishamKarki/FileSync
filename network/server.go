@@ -134,14 +134,32 @@ func StartServerAtRoot(serverContext context.Context, listener net.Listener, pro
 	}
 }
 
+// ValidateRelativeFilePath normalizes and validates a relative file path inside Synced Files.
+// It allows nested forward-slash paths (e.g. "docs/report.pdf") while rejecting traversal or drive prefixes.
+func ValidateRelativeFilePath(rawPath string) (string, error) {
+	if rawPath == "" || strings.ContainsAny(rawPath, ":\x00\\") {
+		return "", fmt.Errorf("invalid relative file path")
+	}
+	if strings.HasPrefix(rawPath, "/") {
+		return "", fmt.Errorf("relative file path must not start with /")
+	}
+	parts := strings.Split(rawPath, "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return "", fmt.Errorf("invalid relative file path segment")
+		}
+	}
+	return strings.Join(parts, "/"), nil
+}
+
 // Rabindra Neupane
 // validateFileMetadata rejects unsafe names, inconsistent sizes, invalid version
 // relationships, and malformed hashes before any transfer storage is touched.
 func validateFileMetadata(metadata FileMetadata) error {
-	// Validate the flat file name and reject path components on every platform.
-	if metadata.FileName == "" || metadata.FileName == "." || metadata.FileName == ".." ||
-		strings.ContainsAny(metadata.FileName, "/\\:\x00") || metadata.FileID != metadata.FileName {
-		return fmt.Errorf("Invalid file identity: expected a plain file name and matching file ID")
+	// Validate the relative file path and reject traversal or platform-unsafe characters.
+	cleanPath, pathError := ValidateRelativeFilePath(metadata.FileName)
+	if pathError != nil || cleanPath != metadata.FileName || metadata.FileID != metadata.FileName {
+		return fmt.Errorf("Invalid file identity: expected a safe relative file path and matching file ID")
 	}
 	// Require a positive file version counter.
 	if metadata.Version < 1 {
