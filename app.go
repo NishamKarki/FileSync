@@ -8,16 +8,21 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// // App stores the shared application state used by the FileSync backend.
+// App stores the shared application state used by the FileSync backend.
 type App struct {
 	ctx                    context.Context
 	syncFolderPath         string            // Folder path containing Files monitored by FileSync
@@ -25,12 +30,17 @@ type App struct {
 	chunkStoragePath       string            // Path where the generated file chunks are store
 	reconstructedFilesPath string
 	db                     *sql.DB
+	chunkSize              int                    // Active fixed chunk size in bytes (defaults to 4 KiB)
+	autoSyncEnabled        bool                   // When true, file watcher pushes changes automatically
+	autoSyncTarget         string                 // Peer address or "all" for automatic sync
+	autoSyncMutex          sync.RWMutex           // Protects autoSyncEnabled and autoSyncTarget
 	fileTimers             map[string]*time.Timer // Stores tier for files that are being modified
 	timerMutex             sync.Mutex             // Protects fileTimer from being accessed by multiple go routine at the same time
 	transferMutex          sync.Mutex             // Prevent overlapping outgoing transfers from this app.
 	fileProcessingMutex    sync.Mutex             // Serialize watcher processing with remote apply.
 	remoteFileHashes       map[string]string      // Verified remote contents, guarded by fileProcessingMutex.
 	deviceRegistry         *network.DeviceRegistry
+	chunkIndex             *network.ChunkFileIndex
 	networkCancel          context.CancelFunc
 }
 
@@ -58,7 +68,7 @@ func (app *App) SyncFile(address, fileName string) (*SyncResult, error) {
 // Rabindra Neupane
 // sendPreparedFile prepares one stable snapshot and runs incremental or benchmark transfer.
 // Both modes use Santosh's conflict metadata and verified acknowledgements.
-func (app *App) sendPreparedFile(address, fileName string, whole bool) (*SyncResult, error) {
+func (app *App) sendPreparedFile(address, fileName string, whole bool) (syncResult *SyncResult, syncError error) {
 	// Lock transfer work so two outgoing syncs cannot mix progress and state.
 	if !app.transferMutex.TryLock() {
 		return nil, fmt.Errorf("another file transfer is already running")
@@ -67,6 +77,9 @@ func (app *App) sendPreparedFile(address, fileName string, whole bool) (*SyncRes
 	if fileName == "" || fileName == "." || fileName == ".." || strings.ContainsAny(fileName, "/\\:\x00") {
 		return nil, fmt.Errorf("select a valid file name")
 	}
+	// Santosh Tripathee: start measuring the complete synchronization workflow.
+	cpuTimeAtStart := processCPUTime()
+	prepareStart := time.Now()
 	// Release the processing lock before network I/O to allow reverse transfers.
 	app.fileProcessingMutex.Lock()
 	chunks, metadata, filePreparationError := app.prepareFileForSync(fileName)
@@ -77,35 +90,98 @@ func (app *App) sendPreparedFile(address, fileName string, whole bool) (*SyncRes
 	if metadata.DeviceID == "" {
 		return nil, fmt.Errorf("register this device with a coordinator before sending files")
 	}
+	// Santosh Tripathee: record metrics after every completed or failed transfer.
+	prepareTime := time.Since(prepareStart)
+	transferStart := time.Now()
+	defer func() {
+		app.recordSyncPerformance(fileName, whole, metadata.FileSize, metadata.ChunkSize, len(chunks),
+			metadataSizeBytes(metadata), prepareTime, transferStart, cpuTimeAtStart, syncResult, syncError)
+	}()
 	requestContext := app.ctx
 	if requestContext == nil {
 		requestContext = context.Background()
 	}
 	result := &SyncResult{TotalChunks: len(chunks)}
+	transferClient := app.deviceRegistry.TransferHTTPClient()
 	if whole {
 		data := make([]byte, 0, metadata.FileSize)
 		for _, chunk := range chunks {
 			data = append(data, chunk.Data...)
 		}
-		fileSendingError := network.SendFile(requestContext, address, metadata, data)
+		fileSendingError := network.SendFile(requestContext, address, metadata, data, transferClient)
 		result.ChunksSent, result.ChunkBytesSent = len(chunks), int64(len(data))
 		return app.finishOutgoingSync(fileName, metadata, result, fileSendingError)
 	}
-	transferPlan, transferStartError := network.StartChunkTransfer(requestContext, address, metadata)
+	transferPlan, transferStartError := network.StartChunkTransfer(requestContext, address, metadata, transferClient)
 	if transferStartError != nil {
 		return nil, fmt.Errorf("start incremental sync: %w", transferStartError)
 	}
-	for _, index := range transferPlan.NeededChunks {
-		chunk := chunks[index]
-		if chunkSendingError := network.SendTransferChunk(requestContext, address, transferPlan.TransferID, index, chunk.Data); chunkSendingError != nil {
-			return nil, fmt.Errorf("send chunk %d: %w", index, chunkSendingError)
-		}
-		result.ChunksSent++
-		result.ChunkBytesSent += int64(len(chunk.Data))
+	if chunkSendingError := sendNeededChunks(requestContext, transferClient, address, transferPlan.TransferID, transferPlan.NeededChunks, chunks, result); chunkSendingError != nil {
+		return nil, chunkSendingError
 	}
 	// Even an unchanged or empty file needs explicit receiver verification.
-	transferCompletionError := network.CompleteChunkTransfer(requestContext, address, transferPlan.TransferID, metadata.FileHash)
+	transferCompletionError := network.CompleteChunkTransfer(requestContext, address, transferPlan.TransferID, metadata.FileHash, transferClient)
 	return app.finishOutgoingSync(fileName, metadata, result, transferCompletionError)
+}
+
+// Rabindra Neupane
+// sendNeededChunks uploads missing chunks using a small worker pool so large files reuse connections cleanly.
+func sendNeededChunks(requestContext context.Context, transferClient *http.Client, address, transferID string, needed []int, chunks []Chunk, result *SyncResult) error {
+	// Skip uploading when the receiver already has every chunk.
+	if len(needed) == 0 {
+		return nil
+	}
+	// Limit parallel workers so large files reuse open connections cleanly.
+	workerCount := 6
+	if len(needed) < workerCount {
+		workerCount = len(needed)
+	}
+	// Stop remaining workers right away if one chunk upload fails.
+	uploadContext, cancelUploads := context.WithCancel(requestContext)
+	defer cancelUploads()
+
+	// Put every needed chunk index into the work channel.
+	chunkJobs := make(chan int, len(needed))
+	for _, chunkIndex := range needed {
+		chunkJobs <- chunkIndex
+	}
+	close(chunkJobs)
+
+	var sentChunkCount atomic.Int64
+	var sentChunkBytes atomic.Int64
+	var firstUploadError error
+	var errorMutex sync.Mutex
+	var uploadWaitGroup sync.WaitGroup
+
+	// Start upload workers that share the pooled HTTP client.
+	for workerIndex := 0; workerIndex < workerCount; workerIndex++ {
+		uploadWaitGroup.Add(1)
+		go func() {
+			defer uploadWaitGroup.Done()
+			for chunkIndex := range chunkJobs {
+				if uploadContext.Err() != nil {
+					return
+				}
+				chunk := chunks[chunkIndex]
+				if chunkSendError := network.SendTransferChunk(uploadContext, address, transferID, chunkIndex, chunk.Data, transferClient); chunkSendError != nil {
+					errorMutex.Lock()
+					if firstUploadError == nil {
+						firstUploadError = fmt.Errorf("send chunk %d: %w", chunkIndex, chunkSendError)
+						cancelUploads()
+					}
+					errorMutex.Unlock()
+					return
+				}
+				sentChunkCount.Add(1)
+				sentChunkBytes.Add(int64(len(chunk.Data)))
+			}
+		}()
+	}
+
+	uploadWaitGroup.Wait()
+	result.ChunksSent = int(sentChunkCount.Load())
+	result.ChunkBytesSent = sentChunkBytes.Load()
+	return firstUploadError
 }
 
 // Rabindra Neupane
@@ -186,6 +262,10 @@ func (app *App) prepareFileForSync(fileName string) ([]Chunk, network.FileMetada
 		return nil, metadata, fmt.Errorf("record local file version: %w", versionRecordingError)
 	}
 	metadata, metadataBuildingError := app.metadataForSync(fileName, chunks)
+	if metadataBuildingError == nil {
+		// Report the verified local cache so peers can locate these chunks later.
+		app.scheduleLocalChunkInventoryReport()
+	}
 	return chunks, metadata, metadataBuildingError
 }
 
@@ -193,8 +273,9 @@ func (app *App) prepareFileForSync(fileName string) ([]Chunk, network.FileMetada
 // metadataForSync reads Santosh's version records and creates network metadata.
 // Serialized preparation records the current content before this read.
 func (app *App) metadataForSync(fileName string, chunks []Chunk) (network.FileMetadata, error) {
+	activeChunkSize := int64(app.effectiveChunkSize())
 	// Create metadata with ordered space for every current chunk hash.
-	metadata := network.FileMetadata{FileID: fileName, FileName: fileName, ChunkSize: chunkSize, ChunkHashes: make([]string, len(chunks))}
+	metadata := network.FileMetadata{FileID: fileName, FileName: fileName, ChunkSize: activeChunkSize, ChunkHashes: make([]string, len(chunks))}
 	hasher := sha256.New()
 	for index, chunk := range chunks {
 		metadata.ChunkHashes[index] = chunk.Hash
@@ -219,29 +300,14 @@ func (app *App) metadataForSync(fileName string, chunks []Chunk) (network.FileMe
 	}
 	defer databaseTransaction.Rollback()
 	var versionID, recordedSize int64
-	var base sql.NullInt64
-	versionReadingError := databaseTransaction.QueryRow(`SELECT v.id, v.version_number, v.based_on_version, f.size
+	versionReadingError := databaseTransaction.QueryRow(`SELECT v.id, v.version_number, f.size
 		FROM files f JOIN file_versions v ON v.file_id = f.id AND v.version_number = f.current_version
-		WHERE f.id = ? ORDER BY v.id DESC LIMIT 1`, fileName).Scan(&versionID, &metadata.Version, &base, &recordedSize)
+		WHERE f.id = ? ORDER BY v.id DESC LIMIT 1`, fileName).Scan(&versionID, &metadata.Version, &recordedSize)
 	if versionReadingError == sql.ErrNoRows {
 		return metadata, fmt.Errorf("file is still being processed; wait a moment and try Sync Now again")
 	}
 	if versionReadingError != nil {
 		return metadata, fmt.Errorf("read file version: %w", versionReadingError)
-	}
-	if base.Valid {
-		value := int(base.Int64)
-		metadata.BaseVersion = &value
-		baseChunkHashes, baseChunkReadingError := loadBaseChunkHashes(databaseTransaction, fileName, value)
-		if baseChunkReadingError != nil {
-			return metadata, fmt.Errorf("read base version identity: %w", baseChunkReadingError)
-		}
-		metadata.BaseChunkHashes = baseChunkHashes
-		baseRevisions, revisionHistoryReadingError := loadBaseRevisionHistory(databaseTransaction, fileName, value)
-		if revisionHistoryReadingError != nil {
-			return metadata, fmt.Errorf("read base revision history: %w", revisionHistoryReadingError)
-		}
-		metadata.BaseRevisions = baseRevisions
 	}
 	chunkRows, chunkQueryError := databaseTransaction.Query("SELECT chunk_index, chunk_hash FROM chunks WHERE file_version_id = ? ORDER BY chunk_index", versionID)
 	if chunkQueryError != nil {
@@ -282,8 +348,14 @@ func (app *App) startup(ctx context.Context) {
 	// Save the Wails context used by dialogs and frontend events.
 	app.ctx = ctx
 
-	// Initializes the map that is used to manage file processing timers.
+	// Initialize the map that is used to manage file processing timers.
 	app.fileTimers = make(map[string]*time.Timer)
+	// Allow an optional startup chunk size override through the environment.
+	if environmentChunkSize := strings.TrimSpace(os.Getenv("FILESYNC_CHUNK_SIZE")); environmentChunkSize != "" {
+		if parsedChunkSize, chunkSizeParseError := strconv.Atoi(environmentChunkSize); chunkSizeParseError == nil && parsedChunkSize >= 1024 && parsedChunkSize <= 16<<20 {
+			app.chunkSize = parsedChunkSize
+		}
+	}
 
 	// Get the project's current directory
 	getProjectDirectory, projectDirectoryError := os.Getwd()
@@ -317,6 +389,7 @@ func (app *App) startup(ctx context.Context) {
 
 	// Create "File Chunks" folder, if it does not exist
 	os.MkdirAll(app.chunkStoragePath, 0755)
+	app.chunkIndex = network.NewChunkFileIndex(app.chunkStoragePath)
 
 	// Create path used to store reconstructed files.
 	app.reconstructedFilesPath = filepath.Join(
@@ -338,10 +411,13 @@ func (app *App) startup(ctx context.Context) {
 		return
 	}
 	app.db = database
-	serviceCtx, cancel := context.WithCancel(ctx)
-	app.networkCancel = cancel
-	deviceRegistry, deviceRegistryOpeningError := network.OpenDeviceRegistry(serviceCtx, database, getProjectDirectory, 8080)
+	serviceContext, cancelNetwork := context.WithCancel(ctx)
+	app.networkCancel = cancelNetwork
+	deviceRegistry, deviceRegistryOpeningError := network.OpenDeviceRegistry(serviceContext, database, getProjectDirectory, 8080)
 	app.deviceRegistry = deviceRegistry
+	if deviceRegistry != nil {
+		deviceRegistry.SetChunkFileIndex(app.chunkIndex)
+	}
 	if deviceRegistryOpeningError != nil {
 		fmt.Println("Device registration setup failed:", deviceRegistryOpeningError)
 	}
@@ -351,7 +427,10 @@ func (app *App) startup(ctx context.Context) {
 
 	// Start the local HTTP Server
 	// Reconstruction implementation: Nisham Karki
-	go network.StartServer(serviceCtx, "8080", app.completeIncomingTransfer, app.deviceRegistry)
+	go network.StartServer(serviceContext, "8080", app.completeIncomingTransfer, app.deviceRegistry, app.scheduleLocalChunkInventoryReport, app.prepareFileMetadataForPeer)
+
+	// Santosh Tripathee: check the archive and remove expired copies, now and every hour
+	go app.runArchiveMaintenance(serviceContext.Done())
 }
 
 // Rabindra Neupane
@@ -450,27 +529,6 @@ func (app *App) completeIncomingTransfer(metadata network.FileMetadata, chunkRoo
 }
 
 // Rabindra Neupane
-// PingDevice checks whether a FileSync device can be reached at the address.
-func (app *App) PingDevice(address string) (network.PingResponse, error) {
-	// Send the ping request through the network client.
-	pingResponse, pingError := network.PingDevice(address)
-
-	// Check for any error during ping
-	if pingError != nil {
-		return network.PingResponse{}, pingError
-	}
-
-	return *pingResponse, nil
-}
-
-// Rabindra Neupane
-// GetLocalIP retrieves the local IP address of the current device
-func (app *App) GetLocalIP() (string, error) {
-	// Read the active local address from the network package.
-	return network.GetLocalIP()
-}
-
-// Rabindra Neupane
 // DiscoverDevices scans the local subnet for FileSync devices.
 func (app *App) DiscoverDevices() []network.Device {
 	// Scan the local subnet through the network package.
@@ -482,4 +540,234 @@ func (app *App) DiscoverDevices() []network.Device {
 func (app *App) SendFile(address string, fileName string) (*SyncResult, error) {
 	// Start the whole-file benchmark workflow.
 	return app.sendPreparedFile(address, fileName, true)
+}
+
+// Rabindra Neupane
+// SetAutoSync turns automatic background sync on or off for a chosen peer.
+func (app *App) SetAutoSync(enabled bool, targetAddress string) {
+	app.autoSyncMutex.Lock()
+	app.autoSyncEnabled = enabled
+	app.autoSyncTarget = strings.TrimSpace(targetAddress)
+	app.autoSyncMutex.Unlock()
+}
+
+// Rabindra Neupane
+// GetAutoSync reports whether automatic sync on file changes is enabled.
+func (app *App) GetAutoSync() bool {
+	app.autoSyncMutex.RLock()
+	defer app.autoSyncMutex.RUnlock()
+	return app.autoSyncEnabled
+}
+
+// Rabindra Neupane
+// autoSyncChangedFile sends a modified file to the chosen peer or all online peers.
+func (app *App) autoSyncChangedFile(fileName string) {
+	app.autoSyncMutex.RLock()
+	enabled := app.autoSyncEnabled
+	target := app.autoSyncTarget
+	app.autoSyncMutex.RUnlock()
+	if !enabled || app.deviceRegistry == nil || !app.deviceRegistry.Status().Registered {
+		return
+	}
+
+	// Build the list of peer addresses to notify.
+	var targets []string
+	if target == "" || target == "all" {
+		devices, deviceListError := app.deviceRegistry.Devices()
+		if deviceListError != nil {
+			return
+		}
+		localDeviceID := app.deviceRegistry.Status().DeviceID
+		for _, device := range devices {
+			if device.DeviceOnline && device.DeviceID != localDeviceID {
+				targets = append(targets, net.JoinHostPort(device.DeviceIP, strconv.Itoa(device.DevicePort)))
+			}
+		}
+	} else {
+		targets = []string{target}
+	}
+
+	// Send the changed file to each target and update the activity log.
+	for _, peerAddress := range targets {
+		syncResult, syncError := app.SyncFile(peerAddress, fileName)
+		if app.ctx != nil && app.ctx.Value("events") != nil {
+			if syncError != nil {
+				runtime.EventsEmit(app.ctx, "auto-sync-result", fmt.Sprintf("Auto-sync %s to %s failed: %v", fileName, peerAddress, syncError))
+			} else if syncResult.ConflictFile != "" {
+				runtime.EventsEmit(app.ctx, "auto-sync-result", fmt.Sprintf("Auto-sync %s to %s: conflict (%s)", fileName, peerAddress, syncResult.ConflictFile))
+			} else if syncResult.KeepLocal {
+				runtime.EventsEmit(app.ctx, "auto-sync-result", fmt.Sprintf("Auto-sync %s to %s: peer has newer version", fileName, peerAddress))
+			} else {
+				runtime.EventsEmit(app.ctx, "auto-sync-result", fmt.Sprintf("Auto-sync %s to %s: %d/%d chunks (%d bytes)", fileName, peerAddress, syncResult.ChunksSent, syncResult.TotalChunks, syncResult.ChunkBytesSent))
+			}
+		}
+	}
+}
+
+// Rabindra Neupane
+// prepareFileMetadataForPeer snapshots one local file when another device asks to pull it.
+func (app *App) prepareFileMetadataForPeer(fileName string) (network.FileMetadata, error) {
+	if fileName == "" || fileName == "." || fileName == ".." || strings.ContainsAny(fileName, "/\\:\x00") {
+		return network.FileMetadata{}, fmt.Errorf("invalid file name")
+	}
+	app.fileProcessingMutex.Lock()
+	defer app.fileProcessingMutex.Unlock()
+	_, metadata, preparationError := app.prepareFileForSync(fileName)
+	return metadata, preparationError
+}
+
+// Rabindra Neupane
+// PullFile downloads missing chunks from a peer and safely applies the file here.
+func (app *App) PullFile(address string, fileName string) (*SyncResult, error) {
+	if !app.transferMutex.TryLock() {
+		return nil, fmt.Errorf("another file transfer is already running")
+	}
+	defer app.transferMutex.Unlock()
+	if fileName == "" || fileName == "." || fileName == ".." || strings.ContainsAny(fileName, "/\\:\x00") {
+		return nil, fmt.Errorf("select a valid file name")
+	}
+	requestContext := app.ctx
+	if requestContext == nil {
+		requestContext = context.Background()
+	}
+
+	// Ask the selected peer for the current file metadata.
+	transferClient := app.deviceRegistry.TransferHTTPClient()
+	chunkClient := app.deviceRegistry.ChunkRetrievalHTTPClient()
+	metadata, metadataFetchError := network.FetchFileMetadata(requestContext, address, fileName, transferClient)
+	if metadataFetchError != nil {
+		return nil, fmt.Errorf("fetch peer metadata: %w", metadataFetchError)
+	}
+
+	// Stage the pulled chunks in a temporary folder outside Synced Files.
+	stagingParent := filepath.Join(app.chunkStoragePath, ".transfers")
+	if stagingParentError := os.MkdirAll(stagingParent, 0755); stagingParentError != nil {
+		return nil, stagingParentError
+	}
+	stagingRoot, stagingFolderError := os.MkdirTemp(stagingParent, strings.ReplaceAll(fileName, "*", "_")+"-pull-")
+	if stagingFolderError != nil {
+		return nil, stagingFolderError
+	}
+	defer os.RemoveAll(stagingRoot)
+
+	stagedFileDirectory := filepath.Join(stagingRoot, fileName)
+	if directoryCreationError := os.MkdirAll(stagedFileDirectory, 0755); directoryCreationError != nil {
+		return nil, directoryCreationError
+	}
+
+	// Reuse matching local chunks first and download any missing ones from peers.
+	result := &SyncResult{TotalChunks: len(metadata.ChunkHashes)}
+	for chunkIndex, expectedHash := range metadata.ChunkHashes {
+		chunkFileName := fmt.Sprintf("chunk_%d.chunk", chunkIndex)
+		localChunkPath := filepath.Join(app.chunkStoragePath, fileName, chunkFileName)
+		stagedChunkPath := filepath.Join(stagedFileDirectory, chunkFileName)
+
+		if existingChunkData, chunkReadError := os.ReadFile(localChunkPath); chunkReadError == nil {
+			localChunkDigest := sha256.Sum256(existingChunkData)
+			if hex.EncodeToString(localChunkDigest[:]) == expectedHash {
+				if stagedWriteError := os.WriteFile(stagedChunkPath, existingChunkData, 0644); stagedWriteError == nil {
+					continue
+				}
+			}
+		}
+
+		// Try the selected peer first, then fall back to any online peer holding that chunk.
+		chunkData, chunkFetchError := network.FetchChunkFromAddress(requestContext, address, expectedHash, chunkClient)
+		if chunkFetchError != nil && app.deviceRegistry != nil && app.deviceRegistry.Status().Registered {
+			if fallbackChunkData, _, fallbackError := app.deviceRegistry.RetrieveChunk(requestContext, expectedHash); fallbackError == nil {
+				chunkData = fallbackChunkData
+				chunkFetchError = nil
+			}
+		}
+		if chunkFetchError != nil {
+			return nil, fmt.Errorf("pull chunk %d: %w", chunkIndex, chunkFetchError)
+		}
+		if stagedWriteError := os.WriteFile(stagedChunkPath, chunkData, 0644); stagedWriteError != nil {
+			return nil, stagedWriteError
+		}
+		result.ChunksSent++
+		result.ChunkBytesSent += int64(len(chunkData))
+	}
+
+	// Apply the verified staged chunks through normal conflict handling.
+	applyError := app.applyIncomingTransfer(metadata, stagingRoot)
+	if applyError != nil {
+		var syncConflictError *network.SyncConflictError
+		var keepLocalError *network.KeepLocalError
+		if errors.As(applyError, &syncConflictError) {
+			result.ConflictFile = syncConflictError.ConflictFile
+			return result, nil
+		}
+		if errors.As(applyError, &keepLocalError) {
+			result.KeepLocal = true
+			return result, nil
+		}
+		return nil, fmt.Errorf("apply pulled file: %w", applyError)
+	}
+
+	// Cache the accepted chunks locally and tell the coordinator what we have.
+	localChunkDirectory := filepath.Join(app.chunkStoragePath, fileName)
+	if cacheDirectoryError := os.MkdirAll(localChunkDirectory, 0755); cacheDirectoryError == nil {
+		for chunkIndex, expectedHash := range metadata.ChunkHashes {
+			chunkFileName := fmt.Sprintf("chunk_%d.chunk", chunkIndex)
+			if cachedChunkData, chunkReadError := os.ReadFile(filepath.Join(stagedFileDirectory, chunkFileName)); chunkReadError == nil {
+				localChunkPath := filepath.Join(localChunkDirectory, chunkFileName)
+				if cacheWriteError := os.WriteFile(localChunkPath, cachedChunkData, 0644); cacheWriteError == nil && app.chunkIndex != nil {
+					app.chunkIndex.Add(expectedHash, localChunkPath)
+				}
+			}
+		}
+		app.scheduleLocalChunkInventoryReport()
+	}
+	result.BaseUpdated = true
+	return result, nil
+}
+
+// Rabindra Neupane
+// GetFileSyncStatuses returns each file's sync state for the workspace table.
+func (app *App) GetFileSyncStatuses() map[string]string {
+	statuses := make(map[string]string)
+	if app.db == nil {
+		return statuses
+	}
+	// Check which files currently have an unresolved conflict.
+	openConflicts := make(map[string]bool)
+	if conflictRows, conflictQueryError := app.db.Query("SELECT DISTINCT file_id FROM conflicts WHERE status = 'open'"); conflictQueryError == nil {
+		for conflictRows.Next() {
+			var fileID string
+			if conflictRows.Scan(&fileID) == nil {
+				openConflicts[fileID] = true
+			}
+		}
+		_ = conflictRows.Err()
+		_ = conflictRows.Close()
+	}
+	// Compare each file's current hash against the last synced hash.
+	statusRows, statusQueryError := app.db.Query(`SELECT f.id, COALESCE(f.last_synced_hash, ''), COALESCE(v.content_hash, '')
+		FROM files f
+		LEFT JOIN file_versions v ON v.file_id = f.id AND v.version_number = f.current_version`)
+	if statusQueryError != nil {
+		return statuses
+	}
+	defer statusRows.Close()
+	for statusRows.Next() {
+		var fileID, baseHash, contentHash string
+		if statusRows.Scan(&fileID, &baseHash, &contentHash) != nil {
+			continue
+		}
+		switch {
+		case openConflicts[fileID]:
+			statuses[fileID] = "Conflict"
+		case baseHash == "":
+			statuses[fileID] = "Local only"
+		case baseHash == contentHash && contentHash != "":
+			statuses[fileID] = "Synced"
+		default:
+			statuses[fileID] = "Modified"
+		}
+	}
+	if statusRows.Err() != nil {
+		return statuses
+	}
+	return statuses
 }

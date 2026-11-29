@@ -17,13 +17,15 @@ import (
 )
 
 const (
-	deviceIDHeader  = "X-FileSync-Device-ID"
-	timestampHeader = "X-FileSync-Timestamp"
-	nonceHeader     = "X-FileSync-Nonce"
-	signatureHeader = "X-FileSync-Signature"
-	requestTimeSkew = 30 * time.Second
-	nonceLifetime   = 2 * time.Minute
-	pairingLifetime = 2 * time.Minute
+	deviceIDHeader       = "X-FileSync-Device-ID"
+	timestampHeader      = "X-FileSync-Timestamp"
+	nonceHeader          = "X-FileSync-Nonce"
+	signatureHeader      = "X-FileSync-Signature"
+	requestTimeSkew      = 30 * time.Second
+	nonceLifetime        = 2 * time.Minute
+	pairingLifetime      = 2 * time.Minute
+	pairingFailureWindow = 5 * time.Minute
+	pairingBlockDuration = 5 * time.Minute
 )
 
 // Rabindra Neupane
@@ -159,12 +161,22 @@ func (registry *DeviceRegistry) rememberRequestNonce(principal string, nonce str
 }
 
 // Rabindra Neupane
-// authenticateRegisteredRequest verifies a signed request from an existing device.
+// authenticateRegisteredRequest verifies a signed request from an existing device
+// and requires a matching, authorized mTLS client certificate when served over TLS.
 func (registry *DeviceRegistry) authenticateRegisteredRequest(request *http.Request, body []byte, expectedDeviceID string) (string, error) {
 	// Require the authenticated header identity to match body data when supplied.
 	deviceID := request.Header.Get(deviceIDHeader)
 	if deviceID == "" || (expectedDeviceID != "" && deviceID != expectedDeviceID) {
 		return "", fmt.Errorf("registered device identity does not match the request")
+	}
+	// Bind the request to the matching client certificate when served over TLS.
+	if certificateDeviceID, certificateValid := VerifiedPeerDeviceID(request); !certificateValid || certificateDeviceID != deviceID {
+		return "", &coordinatorError{Code: coordinatorErrorAuthentication, Message: "valid mutual TLS client certificate matching deviceId is required", StatusCode: http.StatusUnauthorized}
+	}
+	// Reject explicitly revoked devices right away.
+	var revokedCount int
+	if revokedCheckError := registry.database.QueryRowContext(request.Context(), "SELECT COUNT(*) FROM revoked_devices WHERE device_id=?", deviceID).Scan(&revokedCount); revokedCheckError == nil && revokedCount > 0 {
+		return "", &coordinatorError{Code: coordinatorErrorDeviceRevoked, Message: "device registration was removed; pair again", StatusCode: http.StatusUnauthorized}
 	}
 	// Find the secret assigned to this registered device.
 	var registrationKey string
@@ -196,42 +208,48 @@ func pairingCodeMatches(submittedCode string, activeCode string) bool {
 }
 
 // Rabindra Neupane
-// pairingAllowedLocked rejects an address that exceeded the pairing attempt limit.
-func (registry *DeviceRegistry) pairingAllowedLocked(deviceIP string) bool {
+// pairingBlockUntilLocked returns an active block and clears an expired attempt record.
+func (registry *DeviceRegistry) pairingBlockUntilLocked(deviceIP string) time.Time {
 	// Remove an expired attempt record before checking the current address.
 	attempt, exists := registry.pairingAttempts[deviceIP]
 	if !exists {
-		return true
+		return time.Time{}
 	}
 	now := time.Now()
 	if attempt.BlockedUntil.After(now) {
-		return false
+		return attempt.BlockedUntil
 	}
-	if now.Sub(attempt.WindowStart) > pairingLifetime {
+	if now.Sub(attempt.WindowStart) > pairingFailureWindow {
 		delete(registry.pairingAttempts, deviceIP)
 	}
-	return true
+	return time.Time{}
 }
 
 // Rabindra Neupane
-// recordPairingFailureLocked counts bad codes and temporarily blocks repeated guesses.
-func (registry *DeviceRegistry) recordPairingFailureLocked(deviceIP string) {
+// recordPairingFailureLocked counts bad codes and returns the remaining attempts and block time.
+func (registry *DeviceRegistry) recordPairingFailureLocked(deviceIP string) (int, time.Time) {
 	// Start a new failure window when no recent attempts exist.
 	now := time.Now()
 	attempt := registry.pairingAttempts[deviceIP]
-	if attempt.WindowStart.IsZero() || now.Sub(attempt.WindowStart) > pairingLifetime {
+	if attempt.WindowStart.IsZero() || now.Sub(attempt.WindowStart) > pairingFailureWindow {
 		attempt = pairingAttempt{WindowStart: now}
 	}
 	attempt.Failures++
 	// Block this address after five incorrect codes.
 	if attempt.Failures >= 5 {
-		attempt.BlockedUntil = now.Add(5 * time.Minute)
+		attempt.BlockedUntil = now.Add(pairingBlockDuration)
 	}
 	registry.pairingAttempts[deviceIP] = attempt
+	attemptsRemaining := 5 - attempt.Failures
+	if attemptsRemaining < 0 {
+		attemptsRemaining = 0
+	}
+	return attemptsRemaining, attempt.BlockedUntil
 }
 
 // Rabindra Neupane
-// StartPairing opens a short single-use registration window on the coordinator.
+// StartPairing opens a short registration window on the coordinator so one or
+// more clients can join with the generated code before it expires.
 func (registry *DeviceRegistry) StartPairing() (PairingStatus, error) {
 	// Create the code before locking shared coordinator state.
 	pairingCode, pairingCodeGenerationError := newPairingCode()
@@ -264,28 +282,119 @@ func (registry *DeviceRegistry) GetPairingStatus() PairingStatus {
 }
 
 // Rabindra Neupane
-// RevokeDevice removes a registered client so its secret can no longer authenticate.
+// RevokeDevice removes a registered client so its secret and mTLS certificate
+// can no longer authenticate with the coordinator or registered peers.
 func (registry *DeviceRegistry) RevokeDevice(deviceID string) error {
 	// Lock coordinator state while validating and deleting the registration.
 	registry.mutex.Lock()
-	defer registry.mutex.Unlock()
 	if !registry.settings.Coordinator {
+		registry.mutex.Unlock()
 		return fmt.Errorf("only the coordinator can remove registered devices")
 	}
 	if deviceID == "" || deviceID == registry.settings.DeviceID {
+		registry.mutex.Unlock()
 		return fmt.Errorf("select a client device to remove")
 	}
-	// Delete the credential so future signed requests are rejected immediately.
-	deletionResult, deviceDeletionError := registry.database.Exec("DELETE FROM device_registry WHERE device_id=?", deviceID)
+	// Delete registration, remove chunk locations, and record revocation together.
+	databaseTransaction, transactionStartError := registry.database.Begin()
+	if transactionStartError != nil {
+		registry.mutex.Unlock()
+		return transactionStartError
+	}
+	if _, chunkLocationDeletionError := databaseTransaction.Exec("DELETE FROM chunk_locations WHERE device_id=?", deviceID); chunkLocationDeletionError != nil {
+		databaseTransaction.Rollback()
+		registry.mutex.Unlock()
+		return chunkLocationDeletionError
+	}
+	deletionResult, deviceDeletionError := databaseTransaction.Exec("DELETE FROM device_registry WHERE device_id=?", deviceID)
 	if deviceDeletionError != nil {
+		databaseTransaction.Rollback()
+		registry.mutex.Unlock()
 		return deviceDeletionError
 	}
 	deletedRows, deletedRowReadingError := deletionResult.RowsAffected()
 	if deletedRowReadingError != nil {
+		databaseTransaction.Rollback()
+		registry.mutex.Unlock()
 		return deletedRowReadingError
 	}
 	if deletedRows == 0 {
+		databaseTransaction.Rollback()
+		registry.mutex.Unlock()
 		return fmt.Errorf("registered device was not found")
 	}
+	if _, revocationInsertError := databaseTransaction.Exec("INSERT OR REPLACE INTO revoked_devices (device_id, revoked_at) VALUES (?, ?)", deviceID, time.Now().UnixNano()); revocationInsertError != nil {
+		databaseTransaction.Rollback()
+		registry.mutex.Unlock()
+		return revocationInsertError
+	}
+	if commitError := databaseTransaction.Commit(); commitError != nil {
+		registry.mutex.Unlock()
+		return commitError
+	}
+	if registry.revokedDevices == nil {
+		registry.revokedDevices = make(map[string]bool)
+	}
+	registry.revokedDevices[deviceID] = true
+	delete(registry.authorizedDevices, deviceID)
+	authorizedIDs, revokedIDs := registry.loadAuthorizationSnapshotLocked()
+	peersToNotify := registry.onlinePeerTargetsLocked()
+	registry.mutex.Unlock()
+
+	registry.pushRevocationToPeers(peersToNotify, authorizedIDs, revokedIDs)
 	return nil
+}
+
+// Rabindra Neupane
+// IsDeviceAuthorized checks whether a device is currently registered and has not been revoked.
+func (registry *DeviceRegistry) IsDeviceAuthorized(deviceID string) bool {
+	if registry == nil || !isHexToken(deviceID, 16) {
+		return false
+	}
+	registry.mutex.Lock()
+	isCoordinator := registry.settings.Coordinator
+	registered := registry.registered
+	revoked := registry.revokedDevices[deviceID]
+	authorized := registry.authorizedDevices[deviceID]
+	registry.mutex.Unlock()
+
+	if revoked {
+		return false
+	}
+	if isCoordinator {
+		var revokedCount int
+		if revokedQueryError := registry.database.QueryRow("SELECT COUNT(*) FROM revoked_devices WHERE device_id=?", deviceID).Scan(&revokedCount); revokedQueryError == nil && revokedCount > 0 {
+			return false
+		}
+		var activeCount int
+		if activeQueryError := registry.database.QueryRow("SELECT COUNT(*) FROM device_registry WHERE device_id=?", deviceID).Scan(&activeCount); activeQueryError != nil {
+			return false
+		}
+		return activeCount > 0
+	}
+	if !registered {
+		return false
+	}
+	if authorized {
+		return true
+	}
+	// Check the coordinator once in case a peer paired after our last heartbeat.
+	registeredDevices, deviceListError := registry.Devices()
+	if deviceListError != nil {
+		return false
+	}
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	if registry.revokedDevices[deviceID] {
+		return false
+	}
+	if registry.authorizedDevices == nil {
+		registry.authorizedDevices = make(map[string]bool)
+	}
+	for _, registeredDevice := range registeredDevices {
+		if registeredDevice.DeviceID != "" && !registry.revokedDevices[registeredDevice.DeviceID] {
+			registry.authorizedDevices[registeredDevice.DeviceID] = true
+		}
+	}
+	return registry.authorizedDevices[deviceID]
 }

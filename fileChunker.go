@@ -9,82 +9,110 @@ import (
 	"os"
 )
 
-// Initial fixed size chunk set to 1 KB (1024)
-const chunkSize = 1024
+// Use 4 KiB chunks by default so small edits transfer less data while large files remain practical.
+const defaultChunkSize = 4 * 1024
 
-// Chunk that represents a fixed size chunk
+// effectiveChunkSize returns the active fixed chunk size for this App instance.
+func (app *App) effectiveChunkSize() int {
+	// Use a valid per-app setting when one has been configured.
+	if app != nil && app.chunkSize >= 1024 && app.chunkSize <= 16<<20 {
+		return app.chunkSize
+	}
+	// Fall back to the safe default for a new or unset application.
+	return defaultChunkSize
+}
+
+// GetChunkSize returns the active fixed chunk size in bytes.
+func (app *App) GetChunkSize() int {
+	// Return the validated size used by the next chunking operation.
+	return app.effectiveChunkSize()
+}
+
+// SetChunkSize updates the fixed chunk size in bytes for subsequent sync and benchmark runs.
+func (app *App) SetChunkSize(size int) error {
+	// Reject values outside the transfer protocol limits.
+	if size < 1024 || size > 16<<20 {
+		return fmt.Errorf("chunk size must be between 1024 bytes and 16 MiB")
+	}
+	// Save the chosen size for future local snapshots.
+	app.chunkSize = size
+	return nil
+}
+
+// Chunk represents one fixed-size file block and its SHA-256 hash.
 type Chunk struct {
 	Index int
 	Data  []byte
 	Hash  string // SHA-256 hash of Data, hex-encoded
 }
 
-// Function that divides a file into chunks
+// ChunkFile divides a file into fixed blocks and hashes each block for comparison.
 func (app *App) ChunkFile(filePath string) ([]Chunk, error) {
-	// An array that store chunks created from a file
+	// Read the active size once so every block in this snapshot is consistent.
+	activeChunkSize := app.effectiveChunkSize()
+	// Collect the ordered chunks created from the file.
 	var fileChunks []Chunk
 
-	// Open a file that needs to be chunked
+	// Open the source file for sequential chunk reads.
 	fileToChunk, fileOpenError := os.Open(filePath)
 
-	// Check error during file opening
+	// Stop when the source file cannot be opened.
 	if fileOpenError != nil {
 		fmt.Print("File opening error: ", fileOpenError)
 		return fileChunks, fileOpenError
 	}
 
-	// Closes the file when chunking is complete
+	// Close the source file after chunking finishes.
 	defer fileToChunk.Close()
 
-	// Start chunk number at 0
+	// Start chunk numbering at zero for stable storage and transfer indexes.
 	chunkIndex := 0
 
 	for {
 
-		// Ceate a temporary buffer for one fixed-size chunk
+		// Allocate one reusable-size buffer for the next file block.
 		chunkBuffer := make(
 			[]byte,
-			chunkSize,
+			activeChunkSize,
 		)
 
-		// Read up to 1 KB of data from a file
+		// Read up to the active chunk size from the source file.
 		totalBytesRead, fileReadingError :=
 			fileToChunk.Read(chunkBuffer)
 
-		// If data read is more than 0, begin chunking
+		// Hash and store every non-empty block before checking EOF.
 		if totalBytesRead > 0 {
 
-			// Store data into chunkData of only the bytes actually read
+			// Copy only the bytes read so the final short chunk has no padding.
 			chunkData := make(
 				[]byte,
 				totalBytesRead,
 			)
 
-			// Copy the file data from the buffer into the chunk
+			// Preserve this block after the next read reuses its buffer.
 			copy(
 				chunkData,
 				chunkBuffer[:totalBytesRead],
 			)
 
-			// Generate SHA-256 from the chunk dataa
-			// This hash will be later compared to detect changed chunks
+			// Hash the block so peers can identify changed content.
 			chunkHash :=
 				sha256.Sum256(chunkData)
 
-			// Create a new chunk containing its index, data, hash
+			// Record the block index, immutable bytes, and comparison hash.
 			newChunk := Chunk{
 				Index: chunkIndex,
 				Data:  chunkData,
 				Hash:  fmt.Sprintf("%x", chunkHash),
 			}
 
-			// Add the chunk to the list of file chunks
+			// Append the ordered block to the file snapshot.
 			fileChunks = append(
 				fileChunks,
 				newChunk,
 			)
 
-			// Display chunk information for testing
+			// Print chunk details for transfer diagnostics.
 			fmt.Println(
 				"Chunk:",
 				chunkIndex,
@@ -95,13 +123,12 @@ func (app *App) ChunkFile(filePath string) ([]Chunk, error) {
 			chunkIndex++
 		}
 
-		// Testing for end-of-file.
-		// EOF means file chunking is complete
+		// Stop after processing the final partial block at end of file.
 		if fileReadingError == io.EOF {
 			break
 		}
 
-		// Print any file reading error to terminal
+		// Return unexpected read failures to the caller.
 		if fileReadingError != nil {
 
 			fmt.Println(
@@ -113,7 +140,7 @@ func (app *App) ChunkFile(filePath string) ([]Chunk, error) {
 		}
 	}
 
-	// Prints chunk information
+	// Print the completed block count for diagnostics.
 	fmt.Println(
 		"Total Chunks gotten:",
 		len(fileChunks),

@@ -6,6 +6,10 @@ export function AddFiles() {
   return window['go']['main']['App']['AddFiles']();
 }
 
+export function CheckArchive() {
+  return window['go']['main']['App']['CheckArchive']();
+}
+
 export function ChunkFile(arg1) {
   return window['go']['main']['App']['ChunkFile'](arg1);
 }
@@ -14,12 +18,40 @@ export function ConfigureCoordinator(arg1, arg2, arg3) {
   return window['go']['main']['App']['ConfigureCoordinator'](arg1, arg2, arg3);
 }
 
+export function DeleteArchivedFilePermanently(arg1) {
+  return window['go']['main']['App']['DeleteArchivedFilePermanently'](arg1);
+}
+
 export function DiscoverDevices() {
   return window['go']['main']['App']['DiscoverDevices']();
 }
 
+export function FetchMissingChunkFromPeers(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['FetchMissingChunkFromPeers'](arg1, arg2, arg3, arg4);
+}
+
 export function FileWatcher(arg1) {
   return window['go']['main']['App']['FileWatcher'](arg1);
+}
+
+export function GetArchiveSettings() {
+  return window['go']['main']['App']['GetArchiveSettings']();
+}
+
+export function GetArchivedFiles() {
+  return window['go']['main']['App']['GetArchivedFiles']();
+}
+
+export function GetAutoSync() {
+  return window['go']['main']['App']['GetAutoSync']();
+}
+
+export function GetChunkSize() {
+  return window['go']['main']['App']['GetChunkSize']();
+}
+
+export function GetConflictDetails(arg1) {
+  return window['go']['main']['App']['GetConflictDetails'](arg1);
 }
 
 export function GetConflicts() {
@@ -30,8 +62,8 @@ export function GetCoordinatorPairingStatus() {
   return window['go']['main']['App']['GetCoordinatorPairingStatus']();
 }
 
-export function GetLocalIP() {
-  return window['go']['main']['App']['GetLocalIP']();
+export function GetFileSyncStatuses() {
+  return window['go']['main']['App']['GetFileSyncStatuses']();
 }
 
 export function GetRegisteredDevices() {
@@ -50,8 +82,8 @@ export function ListSyncedFiles() {
   return window['go']['main']['App']['ListSyncedFiles']();
 }
 
-export function PingDevice(arg1) {
-  return window['go']['main']['App']['PingDevice'](arg1);
+export function PullFile(arg1, arg2) {
+  return window['go']['main']['App']['PullFile'](arg1, arg2);
 }
 
 export function ReconstructFile(arg1) {
@@ -66,8 +98,12 @@ export function ResolveConflict(arg1, arg2) {
   return window['go']['main']['App']['ResolveConflict'](arg1, arg2);
 }
 
-export function SaveChunks(arg1, arg2) {
-  return window['go']['main']['App']['SaveChunks'](arg1, arg2);
+export function RestoreArchivedFile(arg1) {
+  return window['go']['main']['App']['RestoreArchivedFile'](arg1);
+}
+
+export function SaveArchiveSettings(arg1) {
+  return window['go']['main']['App']['SaveArchiveSettings'](arg1);
 }
 
 export function ScheduleFileProcessing(arg1) {
@@ -76,6 +112,14 @@ export function ScheduleFileProcessing(arg1) {
 
 export function SendFile(arg1, arg2) {
   return window['go']['main']['App']['SendFile'](arg1, arg2);
+}
+
+export function SetAutoSync(arg1, arg2) {
+  return window['go']['main']['App']['SetAutoSync'](arg1, arg2);
+}
+
+export function SetChunkSize(arg1) {
+  return window['go']['main']['App']['SetChunkSize'](arg1);
 }
 
 export function StartCoordinatorPairing() {
