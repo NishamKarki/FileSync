@@ -15,6 +15,7 @@ import {
     SetChunkSize,
     GetAutoSync,
     SetAutoSync,
+    SetAutoSyncTarget,
     GetFileSyncStatuses,
     ConfigureCoordinator,
     GetRegistrationStatus,
@@ -99,8 +100,8 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
         <div class="workspace-shell">
             <header class="workspace-header">
                 <div>
-                    <h1 id="workspace-title">Sync Workspace</h1>
-                    <p><span class="folder-dot"></span><span>Synced Files</span></p>
+                    <h1 id="workspace-title">FileSync Workspace</h1>
+                    <p><span id="workspace-subtitle-dot" class="folder-dot"></span><span id="workspace-subtitle">Synced Files</span></p>
                 </div>
             </header>
             <main id="sync-dashboard-panel" class="app-tab-panel" aria-labelledby="sync-dashboard-tab">
@@ -340,7 +341,11 @@ function showDashboardTab(selectedTab: 'sync' | 'connections') {
     syncTabButton.setAttribute('aria-selected', String(showingSyncWorkspace));
     connectionsTabButton.setAttribute('aria-selected', String(!showingSyncWorkspace));
     const workspaceTitleElement = document.getElementById('workspace-title');
-    if (workspaceTitleElement) workspaceTitleElement.textContent = showingSyncWorkspace ? 'Sync Workspace' : 'Connections & Peers';
+    if (workspaceTitleElement) workspaceTitleElement.textContent = showingSyncWorkspace ? 'FileSync Workspace' : 'Connections & Peers';
+    const workspaceSubtitleElement = document.getElementById('workspace-subtitle');
+    if (workspaceSubtitleElement) workspaceSubtitleElement.textContent = showingSyncWorkspace
+        ? 'Synced Files'
+        : 'Device registration and pairing';
 }
 
 document.getElementById('sync-dashboard-tab')?.addEventListener('click', () => showDashboardTab('sync'));
@@ -388,6 +393,7 @@ let pairingAttemptsRemaining = 5;
 let registrationTabInitialized = false;
 let latestRegisteredDevices: ListedDevice[] = [];
 let registrationRetryUntil = 0;
+let localRegistrationIsReady = false;
 
 type ListedDevice = { id: string; name: string; ip: string; port: number; online: boolean; lastSeen?: string; coordinator?: boolean };
 
@@ -412,6 +418,7 @@ function selectSyncDestination(selectedValue: string) {
             deviceCard.classList.remove('selected-device');
         });
         renderPeerPicker(latestRegisteredDevices);
+        updateTransferActionAvailability();
         void syncAutoSyncSetting();
         return;
     }
@@ -428,6 +435,7 @@ function selectSyncDestination(selectedValue: string) {
         deviceCard.classList.toggle('selected-device', deviceCard.dataset.deviceId === selectedDeviceID);
     });
     renderPeerPicker(latestRegisteredDevices);
+    updateTransferActionAvailability();
     void syncAutoSyncSetting();
 }
 
@@ -443,6 +451,7 @@ function renderSyncDestinations(devices: ListedDevice[]) {
         selectedDeviceAddress = '__all__';
         destinationStatusElement.textContent = `Selected: All online peers (${onlinePeers.length})`;
         renderPeerPicker(devices);
+        updateTransferActionAvailability();
         return;
     }
 
@@ -451,6 +460,7 @@ function renderSyncDestinations(devices: ListedDevice[]) {
         selectedDeviceAddress = listedDeviceAddress(selectedDevice);
         destinationStatusElement.textContent = `Selected: ${selectedDevice.name || 'Unknown device'} (${selectedDeviceAddress})`;
         renderPeerPicker(devices);
+        updateTransferActionAvailability();
         return;
     }
 
@@ -460,6 +470,7 @@ function renderSyncDestinations(devices: ListedDevice[]) {
         ? 'No destination selected.'
         : 'No other online devices are available.';
     renderPeerPicker(devices);
+    updateTransferActionAvailability();
 }
 
 // Rabindra Neupane
@@ -839,6 +850,7 @@ const hasWailsRuntime = () => Boolean((window as { runtime?: unknown }).runtime)
 // Fetches registration state and registered peers from Go and refreshes the UI.
 async function refreshRegistration() {
     if (!hasWailsGo()) {
+        localRegistrationIsReady = false;
         const registrationStatusLabel = document.getElementById('registration-status');
         if (registrationStatusLabel) registrationStatusLabel.textContent = 'Run via FileSync.exe or wails dev to connect to coordinator.';
         const sidebarDeviceName = document.getElementById('sidebar-device-name');
@@ -854,6 +866,7 @@ async function refreshRegistration() {
         const fileListStatus = document.getElementById('file-list-status');
         if (fileListStatus) fileListStatus.textContent = '0 files in Synced Files';
         renderPeerPicker([]);
+        updateTransferActionAvailability();
         return;
     }
     if (registrationRefreshRunning) return;
@@ -865,6 +878,7 @@ async function refreshRegistration() {
         ownDeviceName = registrationStatus.deviceName;
         ownDeviceAddress = registrationStatus.localAddress;
         ownDeviceIsCoordinator = registrationStatus.coordinator;
+        localRegistrationIsReady = registrationStatus.registered;
 
         const sidebarDeviceName = document.getElementById('sidebar-device-name');
         const sidebarDeviceAddress = document.getElementById('sidebar-device-address');
@@ -907,6 +921,7 @@ async function refreshRegistration() {
         }
         if (registrationStatus.coordinator) await refreshPairingStatus();
     } catch (registrationError) {
+        localRegistrationIsReady = false;
         if (registrationStatusLabel) registrationStatusLabel.textContent = friendlyConnectionError(registrationError);
         showConnectionHelp(registrationError);
         if (!showingDiscovery) {
@@ -914,8 +929,10 @@ async function refreshRegistration() {
             const devicesContainer = document.getElementById('connected-devices');
             if (devicesContainer) devicesContainer.textContent = 'Coordinator unavailable. Registration will retry automatically.';
         }
+        updateTransferActionAvailability();
     } finally {
         registrationRefreshRunning = false;
+        updateTransferActionAvailability();
     }
 }
 
@@ -1182,10 +1199,7 @@ let transferInProgress = false;
 // Disables transfer action buttons while a sync, pull, or recovery is running.
 function setTransferBusy(isBusy: boolean) {
     transferInProgress = isBusy;
-    for (const buttonID of ['sync-now-button', 'send-whole-file-button', 'pull-file-button', 'reconstruct-file-button']) {
-        const actionButton = document.querySelector<HTMLButtonElement>(`#${buttonID}`);
-        if (actionButton) actionButton.disabled = isBusy;
-    }
+    updateTransferActionAvailability();
 }
 
 const autoSyncCheckbox = document.querySelector<HTMLInputElement>('#auto-sync-toggle');
@@ -1193,6 +1207,34 @@ const chunkSizeReadout = document.getElementById('chunk-size-readout');
 const chunkPills = Array.from(document.querySelectorAll<HTMLButtonElement>('#chunk-size-pills .chunk-pill'));
 const pullFileButton = document.querySelector<HTMLButtonElement>('#pull-file-button');
 const reconstructFileButton = document.querySelector<HTMLButtonElement>('#reconstruct-file-button');
+
+// Updates action availability so the next required step is clear before a transfer starts.
+function updateTransferActionAvailability() {
+    const hasSelectedFiles = selectedFileNames.size > 0;
+    const hasDestination = Boolean(selectedDeviceAddress);
+    const hasSpecificDestination = hasDestination && selectedDeviceID !== '__all__';
+    const canTransfer = !transferInProgress && localRegistrationIsReady && hasSelectedFiles && hasDestination;
+    const canPull = !transferInProgress && localRegistrationIsReady && hasSelectedFiles && hasSpecificDestination;
+    const canReconstruct = !transferInProgress && hasSelectedFiles;
+    const actionStates: Array<[string, boolean, string]> = [
+        ['sync-now-button', canTransfer, canTransfer ? 'Sync the selected files' : 'Select file(s), connect this device, and choose an online destination'],
+        ['send-whole-file-button', canTransfer, canTransfer ? 'Send the selected files as whole-file benchmarks' : 'Select file(s), connect this device, and choose an online destination'],
+        ['pull-file-button', canPull, canPull ? 'Pull selected files from the chosen peer' : 'Select file(s) and one specific online peer'],
+        ['reconstruct-file-button', canReconstruct, canReconstruct ? 'Reconstruct and verify selected files' : 'Select file(s) to reconstruct and verify']
+    ];
+    for (const [buttonID, enabled, hint] of actionStates) {
+        const actionButton = document.querySelector<HTMLButtonElement>(`#${buttonID}`);
+        if (!actionButton) continue;
+        actionButton.disabled = !enabled;
+        actionButton.title = hint;
+    }
+    if (autoSyncCheckbox) {
+        autoSyncCheckbox.disabled = !localRegistrationIsReady || !hasDestination;
+        autoSyncCheckbox.title = autoSyncCheckbox.disabled
+            ? 'Choose an online destination after connecting this device'
+            : 'Automatically sync future file changes to the selected destination';
+    }
+}
 
 // Rabindra Neupane
 // Highlights the active chunk size pill and updates the KiB readout label.
@@ -1209,6 +1251,7 @@ async function applyChunkSize(chunkSizeBytes: number) {
     try {
         await SetChunkSize(chunkSizeBytes);
         updateChunkSizeDisplay(chunkSizeBytes);
+        window.dispatchEvent(new CustomEvent('filesync-settings-changed'));
         if (recentFileActivity) recentFileActivity.textContent = `Fixed chunk size set to ${chunkSizeBytes} bytes (${Math.round(chunkSizeBytes / 1024)} KiB).`;
     } catch (chunkSizeError) {
         if (recentFileActivity) recentFileActivity.textContent = `Cannot update chunk size: ${chunkSizeError}`;
@@ -1221,7 +1264,8 @@ async function syncAutoSyncSetting() {
     if (!autoSyncCheckbox) return;
     const syncTarget = selectedDeviceID === '__all__' ? 'all' : (selectedDeviceAddress ?? '');
     try {
-        await SetAutoSync(autoSyncCheckbox.checked, syncTarget);
+        await SetAutoSyncTarget(syncTarget);
+        await SetAutoSync(autoSyncCheckbox.checked);
     } catch (autoSyncError) {
         if (recentFileActivity) recentFileActivity.textContent = `Could not update auto-sync: ${autoSyncError}`;
     }
@@ -1232,7 +1276,9 @@ chunkPills.forEach(chunkPill => {
     chunkPill.addEventListener('click', () => { void applyChunkSize(Number(chunkPill.dataset.chunkSize)); });
 });
 
-void (async () => {
+// Rabindra Neupane
+// Reloads chunk size and auto-sync controls whenever Settings modifies them.
+async function refreshWorkspaceControlsFromSettings() {
     if (!hasWailsGo()) return;
     try {
         const [activeChunkSize, autoSyncEnabled] = await Promise.all([GetChunkSize(), GetAutoSync()]);
@@ -1241,7 +1287,10 @@ void (async () => {
     } catch {
         // Ignore startup sync while backend warms up.
     }
-})();
+}
+
+void refreshWorkspaceControlsFromSettings();
+window.addEventListener('filesync-settings-changed', () => { void refreshWorkspaceControlsFromSettings(); });
 
 // Rabindra Neupane
 const syncNowButton = document.querySelector<HTMLButtonElement>('#sync-now-button');
@@ -1427,6 +1476,7 @@ function updateFileSelection() {
         selectAllCheckbox.checked = rowCheckboxes.length > 0 && rowCheckboxes.every(checkboxInput => checkboxInput.checked);
         selectAllCheckbox.indeterminate = selectedFileNames.size > 0 && !selectAllCheckbox.checked;
     }
+    updateTransferActionAvailability();
 }
 
 // Rabindra Neupane
@@ -1565,6 +1615,7 @@ document.getElementById('select-all-files')?.addEventListener('change', changeEv
 
 // Rabindra Neupane
 void refreshSyncedFiles();
+updateTransferActionAvailability();
 const fileListTimer = window.setInterval(() => { void refreshSyncedFiles(); }, 2000);
 window.addEventListener('beforeunload', () => window.clearInterval(fileListTimer));
 
@@ -1588,6 +1639,11 @@ if (hasWailsRuntime()) {
         if (recentFileActivity && !transferInProgress) {
             recentFileActivity.textContent = recentActivites.join('\n');
         }
+    });
+
+    EventsOn('settings-updated', () => {
+        void refreshWorkspaceControlsFromSettings();
+        void refreshSyncedFiles();
     });
 }
 

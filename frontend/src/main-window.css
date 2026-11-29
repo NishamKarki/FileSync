@@ -694,8 +694,23 @@ input[type="radio"]:checked::before {
     line-height: 1.5;
     font-variant-numeric: tabular-nums;
 }
-#transfer-error-details { margin-top: 8px; font-size: 12px; color: var(--text-muted); }
-#transfer-error-text { margin: 6px 0 0; padding: 8px; border-radius: 6px; background: var(--bg-base); color: #fca5a5; overflow-x: auto; font-size: 11px; }
+#transfer-error-details,
+#connection-help details { margin-top: 8px; min-width: 0; font-size: 12px; color: var(--text-muted); }
+#transfer-error-text,
+#connection-help pre {
+    max-width: 100%;
+    margin: 6px 0 0;
+    padding: 8px;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    white-space: pre-wrap;
+    border-radius: 6px;
+    background: var(--bg-base);
+    color: #fca5a5;
+    font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
+    font-size: 11px;
+    line-height: 1.45;
+}
 
 /* Connections & Peers — Balanced 2-Column Grid Above Registered Devices */
 .setup-card, .connection-summary, .registered-devices-section {
