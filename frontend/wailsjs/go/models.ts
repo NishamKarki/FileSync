@@ -285,6 +285,7 @@ export namespace main {
 	    key: string;
 	    label: string;
 	    path: string;
+	    sizeBytes: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new WorkspaceFolderInfo(source);
@@ -295,6 +296,7 @@ export namespace main {
 	        this.key = source["key"];
 	        this.label = source["label"];
 	        this.path = source["path"];
+	        this.sizeBytes = source["sizeBytes"];
 	    }
 	}
 

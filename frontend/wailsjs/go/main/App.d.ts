@@ -5,8 +5,6 @@ import {network} from '../models';
 import {context} from '../models';
 import {fsnotify} from '../models';
 
-export function AddDroppedFiles(arg1:Array<string>):Promise<main.FileImportResult>;
-
 export function AddDroppedFilesToFolder(arg1:Array<string>,arg2:string):Promise<main.FileImportResult>;
 
 export function AddFiles():Promise<main.FileImportResult>;
@@ -26,6 +24,8 @@ export function ConfigureCoordinator(arg1:boolean,arg2:string,arg3:string):Promi
 export function CreateSyncFolder(arg1:string):Promise<void>;
 
 export function DeleteArchivedFilePermanently(arg1:number):Promise<void>;
+
+export function DeleteSyncedFolder(arg1:string):Promise<void>;
 
 export function DiscoverDevices():Promise<Array<network.Device>>;
 

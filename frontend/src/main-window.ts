@@ -10,6 +10,7 @@ import {
     ArchiveSyncedFile,
     CancelActiveTransfer,
     CreateSyncFolder,
+    DeleteSyncedFolder,
     ListSyncedFiles,
     MoveSyncedEntry,
     OpenSyncedFilesFolder,
@@ -2287,8 +2288,28 @@ function createFileActionButton(label: string, disabled: boolean, hint: string, 
     return menuButton;
 }
 
-// openFileActionsMenu displays real single-file actions without clipping inside the table.
-function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string) {
+// Deletes a folder from Synced Files after user confirmation.
+async function deleteSingleFolder(folderName: string) {
+    if (!window.confirm(`Delete folder "${folderName}" and all files inside it from Synced Files?`)) return;
+    try {
+        await DeleteSyncedFolder(folderName);
+        selectedFileNames.delete(folderName);
+        for (const selectedName of [...selectedFileNames]) {
+            if (selectedName.startsWith(`${folderName}/`)) selectedFileNames.delete(selectedName);
+        }
+        if (currentFolderPath === folderName || currentFolderPath.startsWith(`${folderName}/`)) {
+            currentFolderPath = parentFolderOf(folderName);
+        }
+        fileListSignature = '';
+        await refreshSyncedFiles();
+        if (recentFileActivity) recentFileActivity.textContent = `Deleted folder ${folderName}.`;
+    } catch (deleteError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Could not delete folder ${folderName}: ${deleteError}`;
+    }
+}
+
+// openFileActionsMenu displays single-file or folder actions without clipping inside the table.
+function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string, isFolder = false) {
     if (activeFileActionsButton === actionButton) {
         closeFileActionsMenu();
         return;
@@ -2301,31 +2322,56 @@ function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string) 
     menu.className = 'file-actions-menu';
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', `Actions for ${fileName}`);
-    menu.append(
-        createFileActionButton('Sync now', !canSync, 'Choose an online destination to sync this file.', () => {
-            selectSingleFile(fileName);
-            void transferSelectedFiles(false);
-        }),
-        createFileActionButton('Fetch latest from peer', !canFetch, 'Choose one specific online device to fetch this file.', () => {
-            selectSingleFile(fileName);
-            void pullSingleFile(fileName);
-        }),
-        createFileActionButton('Reconstruct and verify', transferInProgress, 'Wait for the current transfer to finish.', () => {
-            selectSingleFile(fileName);
-            void reconstructSingleFile(fileName);
-        }),
-        createFileActionButton('Open Synced Files folder', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
-            void OpenSyncedFilesFolder().catch(folderError => {
-                if (recentFileActivity) recentFileActivity.textContent = `Could not open Synced Files: ${folderError}`;
-            });
-        }),
-        createFileActionButton('Save to computer', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
-            void saveSingleFileToComputer(fileName);
-        }),
-        createFileActionButton('Delete from workspace (archive first)', transferInProgress, 'Wait for the current transfer to finish.', () => {
-            void archiveSingleFile(fileName);
-        }),
-    );
+    if (isFolder) {
+        menu.append(
+            createFileActionButton('Open folder', false, '', () => {
+                currentFolderPath = fileName;
+                fileListSignature = '';
+                void refreshSyncedFiles();
+            }),
+            createFileActionButton('Sync folder now', !canSync, 'Choose an online destination to sync this folder.', () => {
+                selectSingleFile(fileName);
+                void transferSelectedFiles(false);
+            }),
+            createFileActionButton('Open Synced Files folder', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+                void OpenSyncedFilesFolder().catch(folderError => {
+                    if (recentFileActivity) recentFileActivity.textContent = `Could not open Synced Files: ${folderError}`;
+                });
+            }),
+            createFileActionButton('Download as ZIP', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+                void saveSingleFileToComputer(fileName);
+            }),
+            createFileActionButton('Delete folder', transferInProgress, 'Wait for the current transfer to finish.', () => {
+                void deleteSingleFolder(fileName);
+            }),
+        );
+    } else {
+        menu.append(
+            createFileActionButton('Sync now', !canSync, 'Choose an online destination to sync this file.', () => {
+                selectSingleFile(fileName);
+                void transferSelectedFiles(false);
+            }),
+            createFileActionButton('Fetch latest from peer', !canFetch, 'Choose one specific online device to fetch this file.', () => {
+                selectSingleFile(fileName);
+                void pullSingleFile(fileName);
+            }),
+            createFileActionButton('Reconstruct and verify', transferInProgress, 'Wait for the current transfer to finish.', () => {
+                selectSingleFile(fileName);
+                void reconstructSingleFile(fileName);
+            }),
+            createFileActionButton('Open Synced Files folder', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+                void OpenSyncedFilesFolder().catch(folderError => {
+                    if (recentFileActivity) recentFileActivity.textContent = `Could not open Synced Files: ${folderError}`;
+                });
+            }),
+            createFileActionButton('Save to computer', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+                void saveSingleFileToComputer(fileName);
+            }),
+            createFileActionButton('Delete from workspace (archive first)', transferInProgress, 'Wait for the current transfer to finish.', () => {
+                void archiveSingleFile(fileName);
+            }),
+        );
+    }
     document.body.appendChild(menu);
     const buttonBounds = actionButton.getBoundingClientRect();
     const menuBounds = menu.getBoundingClientRect();
@@ -2535,24 +2581,22 @@ async function refreshSyncedFiles() {
                     }
                     fileRow.appendChild(tableCell);
                 }
-                // Add a compact overflow trigger for safe actions on regular files.
+                // Add a compact overflow trigger for file or folder actions.
                 const actionsCell = document.createElement('td');
                 actionsCell.className = 'file-actions-cell';
-                if (!isFolder) {
-                    const actionsButton = document.createElement('button');
-                    actionsButton.type = 'button';
-                    actionsButton.className = 'file-actions-trigger';
-                    actionsButton.setAttribute('aria-label', `Actions for ${syncedFile.name}`);
-                    actionsButton.setAttribute('aria-haspopup', 'menu');
-                    actionsButton.setAttribute('aria-expanded', 'false');
-                    actionsButton.appendChild(createLucideIcon(MoreHorizontal, { size: 16 }));
-                    actionsButton.addEventListener('click', clickEvent => {
-                        // Prevent the table selection handler from changing the selected files.
-                        clickEvent.stopPropagation();
-                        openFileActionsMenu(actionsButton, syncedFile.name);
-                    });
-                    actionsCell.appendChild(actionsButton);
-                }
+                const actionsButton = document.createElement('button');
+                actionsButton.type = 'button';
+                actionsButton.className = 'file-actions-trigger';
+                actionsButton.setAttribute('aria-label', `Actions for ${syncedFile.name}`);
+                actionsButton.setAttribute('aria-haspopup', 'menu');
+                actionsButton.setAttribute('aria-expanded', 'false');
+                actionsButton.appendChild(createLucideIcon(MoreHorizontal, { size: 16 }));
+                actionsButton.addEventListener('click', clickEvent => {
+                    // Prevent the table selection handler from changing the selected items.
+                    clickEvent.stopPropagation();
+                    openFileActionsMenu(actionsButton, syncedFile.name, isFolder);
+                });
+                actionsCell.appendChild(actionsButton);
                 fileRow.appendChild(actionsCell);
                 fileTableBody.appendChild(fileRow);
             }
@@ -3047,6 +3091,10 @@ if (hasWailsRuntime()) {
         appendSystemLog('info', 'Workspace settings updated');
     });
 }
+
+window.addEventListener('filesync:settings-updated', () => {
+    void refreshWorkspaceControlsFromSettings();
+});
 
 // Rabindra Neupane
 void refreshRegistration();

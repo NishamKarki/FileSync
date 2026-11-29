@@ -2,8 +2,18 @@
 // Settings page in the Windows Settings layout: back arrow and "Settings" header,
 // group navigation on the left, and the selected group's rows on the right.
 
-import { GetArchiveSettings, GetWorkspaceFolders, OpenWorkspaceFolder, SaveArchiveSettings } from '../wailsjs/go/main/App';
-import { Archive, ArrowLeft, Clock, Folder, Lock, ScrollText, Terminal, createLucideIcon } from './icons';
+import {
+    GetArchiveSettings,
+    GetAutoSync,
+    GetChunkSize,
+    GetRegistrationStatus,
+    GetWorkspaceFolders,
+    OpenWorkspaceFolder,
+    SaveArchiveSettings,
+    SetAutoSync,
+    SetChunkSize,
+} from '../wailsjs/go/main/App';
+import { Archive, ArrowLeft, Clock, Copy, Folder, Lock, Network, ScrollText, SlidersHorizontal, Terminal, createLucideIcon } from './icons';
 import {
     type SystemLogLevel,
     clearActivityFeedEntries,
@@ -30,8 +40,10 @@ const autoDeleteChoices = [
 
 // The groups in the left list, in order. Each one draws its own page.
 const settingsGroups = [
+    { id: 'sync', title: 'Sync & Chunking', icon: SlidersHorizontal, render: renderSyncPage },
     { id: 'folders', title: 'Folders', icon: Folder, render: renderFoldersPage },
     { id: 'archive', title: 'Archive', icon: Archive, render: renderArchivePage },
+    { id: 'device', title: 'Device & Network', icon: Network, render: renderDevicePage },
     { id: 'activity', title: 'Activity History', icon: ScrollText, render: renderActivityHistoryPage },
     { id: 'logs', title: 'System Logs', icon: Terminal, render: renderSystemLogsPage },
 ];
@@ -181,6 +193,158 @@ async function renderSystemLogsPage(content: HTMLElement) {
     cleanupActiveGroup = subscribeSystemLogs(render);
 }
 
+const chunkSizeChoices = [
+    { value: 1024, label: '1 KiB' },
+    { value: 4096, label: '4 KiB (Default)' },
+    { value: 16384, label: '16 KiB' },
+    { value: 65536, label: '64 KiB' },
+    { value: 262144, label: '256 KiB' },
+];
+
+function formatFolderBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+async function renderSyncPage(content: HTMLElement) {
+    const chunkRow = document.createElement('div');
+    chunkRow.className = 'settings-row';
+    chunkRow.innerHTML = `
+        <span class="settings-icon" data-slot="chunk"></span>
+        <div class="settings-row-text">
+            <label for="settings-chunk-size">Default fixed chunk size</label>
+            <p>Block size used when splitting files for incremental sync</p>
+        </div>
+        <span id="settings-sync-saved" class="settings-saved" role="status"></span>
+        <select id="settings-chunk-size">
+            ${chunkSizeChoices.map(choice => `<option value="${choice.value}">${choice.label}</option>`).join('')}
+        </select>`;
+    chunkRow.querySelector('[data-slot="chunk"]')?.appendChild(createLucideIcon(SlidersHorizontal, { size: 16 }));
+
+    const autoSyncRow = document.createElement('div');
+    autoSyncRow.className = 'settings-row';
+    autoSyncRow.innerHTML = `
+        <span class="settings-icon" data-slot="autosync"></span>
+        <div class="settings-row-text">
+            <label for="settings-auto-sync">Auto-sync on file change</label>
+            <p>Automatically push modified files to online peers</p>
+        </div>
+        <input id="settings-auto-sync" type="checkbox">`;
+    autoSyncRow.querySelector('[data-slot="autosync"]')?.appendChild(createLucideIcon(Clock, { size: 16 }));
+
+    content.append(chunkRow, autoSyncRow);
+    const chunkSelect = chunkRow.querySelector<HTMLSelectElement>('#settings-chunk-size');
+    const autoSyncCheckbox = autoSyncRow.querySelector<HTMLInputElement>('#settings-auto-sync');
+    const note = chunkRow.querySelector<HTMLElement>('#settings-sync-saved');
+
+    const notifySyncSaved = (message: string, isError: boolean) => {
+        if (!note) return;
+        note.textContent = message;
+        note.classList.toggle('settings-saved-error', isError);
+        window.clearTimeout(savedTimer);
+        if (!isError) savedTimer = window.setTimeout(() => { note.textContent = ''; }, 2000);
+    };
+
+    if (!hasGoBindings()) {
+        if (chunkSelect) chunkSelect.value = '4096';
+        return;
+    }
+
+    try {
+        const [chunkSize, autoSync] = await Promise.all([GetChunkSize(), GetAutoSync()]);
+        if (chunkSelect) chunkSelect.value = String(chunkSize);
+        if (autoSyncCheckbox) autoSyncCheckbox.checked = autoSync;
+    } catch (loadError) {
+        notifySyncSaved(`Cannot load: ${loadError}`, true);
+    }
+
+    chunkSelect?.addEventListener('change', async () => {
+        try {
+            await SetChunkSize(Number(chunkSelect.value));
+            window.dispatchEvent(new CustomEvent('filesync:settings-updated'));
+            notifySyncSaved('Saved', false);
+        } catch (saveError) {
+            notifySyncSaved(`Error: ${saveError}`, true);
+        }
+    });
+
+    autoSyncCheckbox?.addEventListener('change', async () => {
+        try {
+            await SetAutoSync(autoSyncCheckbox.checked, 'all');
+            window.dispatchEvent(new CustomEvent('filesync:settings-updated'));
+            notifySyncSaved('Saved', false);
+        } catch (saveError) {
+            notifySyncSaved(`Error: ${saveError}`, true);
+        }
+    });
+}
+
+async function renderDevicePage(content: HTMLElement) {
+    if (!hasGoBindings()) {
+        const emptyRow = document.createElement('div');
+        emptyRow.className = 'settings-row settings-row-info';
+        emptyRow.textContent = 'Device details are available when running the desktop app.';
+        content.appendChild(emptyRow);
+        return;
+    }
+
+    try {
+        const status = await GetRegistrationStatus();
+        const rows: { label: string; value: string; copyable?: boolean }[] = [
+            { label: 'Device Name', value: status.deviceName || 'Not set', copyable: true },
+            { label: 'Device ID', value: status.deviceId || 'Not registered', copyable: Boolean(status.deviceId) },
+            { label: 'Role', value: status.coordinator ? 'Coordinator' : 'Client' },
+            { label: 'Local Address', value: status.localAddress || 'Unavailable', copyable: Boolean(status.localAddress) },
+            { label: 'Coordinator Address', value: status.coordinatorAddress || 'None', copyable: Boolean(status.coordinatorAddress) },
+            { label: 'Registration State', value: status.registered ? `Connected (${status.state || 'registered'})` : (status.state || 'Not connected') },
+        ];
+
+        for (const item of rows) {
+            const row = document.createElement('div');
+            row.className = 'settings-row';
+
+            const textWrap = document.createElement('div');
+            textWrap.className = 'settings-row-text';
+            const title = document.createElement('p');
+            title.className = 'settings-row-title';
+            title.textContent = item.label;
+            const valueText = document.createElement('p');
+            valueText.className = 'settings-folder-path';
+            valueText.textContent = item.value;
+            textWrap.append(title, valueText);
+            row.appendChild(textWrap);
+
+            if (item.copyable) {
+                const copyButton = document.createElement('button');
+                copyButton.type = 'button';
+                copyButton.className = 'settings-open-button settings-copy-button';
+                copyButton.append(createLucideIcon(Copy, { size: 13 }), document.createTextNode('Copy'));
+                copyButton.addEventListener('click', async () => {
+                    try {
+                        await navigator.clipboard.writeText(item.value);
+                        const labelNode = copyButton.lastChild;
+                        if (labelNode) labelNode.textContent = 'Copied';
+                        window.setTimeout(() => {
+                            if (labelNode) labelNode.textContent = 'Copy';
+                        }, 1500);
+                    } catch {
+                        // Clipboard unavailable in restricted contexts
+                    }
+                });
+                row.appendChild(copyButton);
+            }
+            content.appendChild(row);
+        }
+    } catch (loadError) {
+        const errorRow = document.createElement('div');
+        errorRow.className = 'settings-row settings-row-info';
+        errorRow.textContent = `Cannot load device details: ${loadError}`;
+        content.appendChild(errorRow);
+    }
+}
+
 async function renderFoldersPage(content: HTMLElement) {
     if (!hasGoBindings()) {
         const emptyRow = document.createElement('div');
@@ -216,6 +380,10 @@ async function renderFoldersPage(content: HTMLElement) {
             pathText.title = folder.path;
             textWrap.append(title, pathText);
 
+            const sizeBadge = document.createElement('span');
+            sizeBadge.className = 'settings-folder-size';
+            sizeBadge.textContent = formatFolderBytes(folder.sizeBytes ?? 0);
+
             const openButton = document.createElement('button');
             openButton.type = 'button';
             openButton.className = 'settings-open-button';
@@ -233,7 +401,7 @@ async function renderFoldersPage(content: HTMLElement) {
                 }
             });
 
-            row.append(iconWrap, textWrap, openButton);
+            row.append(iconWrap, textWrap, sizeBadge, openButton);
             content.appendChild(row);
         }
     } catch (loadError) {

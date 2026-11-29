@@ -32,10 +32,6 @@ function notifySystemLogListeners() {
     for (const listener of systemLogListeners) listener();
 }
 
-export function getActivityFeedEntries(): readonly ActivityFeedEntry[] {
-    return activityFeedEntries;
-}
-
 export function appendActivityFeedEntry(source: string, message: string) {
     const trimmed = message.trim();
     if (!trimmed || trimmed === 'No recent activity') return;
@@ -62,10 +58,6 @@ export function subscribeActivityFeed(listener: () => void): () => void {
     return () => {
         activityListeners.delete(listener);
     };
-}
-
-export function getSystemLogEntries(): readonly SystemLogEntry[] {
-    return systemLogEntries;
 }
 
 export function appendSystemLog(level: SystemLogLevel, message: string) {

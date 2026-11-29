@@ -3,6 +3,7 @@
 package main
 
 import (
+	"archive/zip"
 	"fmt"
 	"io"
 	"os"
@@ -34,12 +35,7 @@ func (app *App) AddFiles() (*FileImportResult, error) {
 		return nil, fileDialogError
 	}
 	// Import every path chosen in the system dialog.
-	return app.importFiles(selectedFilePaths), nil
-}
-
-// AddDroppedFiles imports files or folders dropped onto the Sync Workspace.
-func (app *App) AddDroppedFiles(selectedFilePaths []string) *FileImportResult {
-	return app.AddDroppedFilesToFolder(selectedFilePaths, "")
+	return app.importPathsIntoFolder(selectedFilePaths, ""), nil
 }
 
 // AddDroppedFilesToFolder imports dropped files or folders into a target subfolder inside Synced Files.
@@ -81,6 +77,50 @@ func (app *App) CreateSyncFolder(relativeFolderPath string) error {
 		runtime.EventsEmit(app.ctx, "file-change", "Created folder: "+cleanRelPath)
 	}
 	app.emitSystemLog("info", "Workspace", "Created folder "+cleanRelPath)
+	return nil
+}
+
+// DeleteSyncedFolder removes a subfolder (and any contents inside it) from Synced Files.
+func (app *App) DeleteSyncedFolder(folderRelPath string) error {
+	if app.syncFolderPath == "" {
+		return fmt.Errorf("Synced Files is not ready")
+	}
+	cleanRelPath, pathError := validateSyncedRelativePath(folderRelPath)
+	if pathError != nil {
+		return fmt.Errorf("select a valid folder name")
+	}
+	folderPath := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRelPath))
+	folderInfo, statErr := os.Stat(folderPath)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return fmt.Errorf("%s is no longer in Synced Files", cleanRelPath)
+		}
+		return statErr
+	}
+	if !folderInfo.IsDir() {
+		return fmt.Errorf("%s is not a folder", cleanRelPath)
+	}
+
+	app.fileProcessingMutex.Lock()
+	defer app.fileProcessingMutex.Unlock()
+
+	_ = filepath.WalkDir(folderPath, func(walkPath string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		suppressArchiveForPath(walkPath)
+		if app.fileWatcher != nil && entry.IsDir() {
+			_ = app.fileWatcher.Remove(walkPath)
+		}
+		return nil
+	})
+	if removeErr := os.RemoveAll(folderPath); removeErr != nil {
+		return fmt.Errorf("delete folder %s: %w", cleanRelPath, removeErr)
+	}
+	if app.ctx != nil && app.ctx.Value("events") != nil {
+		runtime.EventsEmit(app.ctx, "file-change", "Deleted folder: "+cleanRelPath)
+	}
+	app.emitSystemLog("info", "Workspace", "Deleted folder "+cleanRelPath)
 	return nil
 }
 
@@ -176,11 +216,6 @@ func (app *App) MoveSyncedEntry(sourceRelPath string, targetFolderRelPath string
 	}
 	app.emitSystemLog("info", "Workspace", fmt.Sprintf("Moved %s -> %s", cleanSource, newRelSlash))
 	return newRelSlash, nil
-}
-
-// importFiles copies a set of valid files into Synced Files root.
-func (app *App) importFiles(selectedFilePaths []string) *FileImportResult {
-	return app.importPathsIntoFolder(selectedFilePaths, "")
 }
 
 // importPathsIntoFolder copies files and folders into targetFolderRelPath inside Synced Files.
@@ -288,11 +323,6 @@ func (app *App) importDirectoryTree(sourceDir string, destParent string) (string
 		return folderName, importedFiles, walkErr
 	}
 	return filepath.ToSlash(relFolder), importedFiles, walkErr
-}
-
-// addSelectedFile copies one selected file into Synced Files root.
-func (app *App) addSelectedFile(selectFilePath string) string {
-	return app.addSelectedFileToDir(selectFilePath, app.syncFolderPath)
 }
 
 func (app *App) addSelectedFileToDir(selectFilePath string, targetDir string) string {
@@ -426,9 +456,24 @@ func folderLaunchCommand(operatingSystem string, folderPath string) (string, []s
 
 // WorkspaceFolderInfo describes one managed FileSync directory for the Settings page.
 type WorkspaceFolderInfo struct {
-	Key   string `json:"key"`
-	Label string `json:"label"`
-	Path  string `json:"path"`
+	Key       string `json:"key"`
+	Label     string `json:"label"`
+	Path      string `json:"path"`
+	SizeBytes int64  `json:"sizeBytes"`
+}
+
+func calculateDirectoryBytes(dirPath string) int64 {
+	var total int64
+	_ = filepath.WalkDir(dirPath, func(_ string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return nil
+		}
+		if info, infoErr := entry.Info(); infoErr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
 }
 
 func (app *App) workspaceFolderList() ([]WorkspaceFolderInfo, error) {
@@ -454,9 +499,16 @@ func (app *App) workspaceFolderList() ([]WorkspaceFolderInfo, error) {
 	}, nil
 }
 
-// GetWorkspaceFolders returns the 6 FileSync directories and their local paths.
+// GetWorkspaceFolders returns the 6 FileSync directories, their local paths, and disk usage.
 func (app *App) GetWorkspaceFolders() ([]WorkspaceFolderInfo, error) {
-	return app.workspaceFolderList()
+	folders, err := app.workspaceFolderList()
+	if err != nil {
+		return nil, err
+	}
+	for i := range folders {
+		folders[i].SizeBytes = calculateDirectoryBytes(folders[i].Path)
+	}
+	return folders, nil
 }
 
 // OpenWorkspaceFolder opens one allowlisted FileSync directory in the OS file manager.
@@ -494,27 +546,25 @@ func (app *App) OpenSyncedFilesFolder() error {
 	return app.OpenWorkspaceFolder("synced")
 }
 
-// Rabindra Neupane
-// SaveSyncedFileToComputer copies one workspace file to a location chosen by the user.
+// SaveSyncedFileToComputer copies one workspace file (or zips a workspace folder) to a location chosen by the user.
 func (app *App) SaveSyncedFileToComputer(fileName string) (string, error) {
-	// Reject paths so the frontend can save only a direct file from Synced Files.
-	if fileName == "" || fileName == "." || fileName == ".." || filepath.Base(fileName) != fileName {
-		return "", fmt.Errorf("select a valid file name")
+	cleanRelPath, pathError := validateSyncedRelativePath(fileName)
+	if pathError != nil {
+		return "", fmt.Errorf("select a valid file or folder name")
 	}
-	// Check that Wails startup prepared the workspace and native dialog context.
 	if app.syncFolderPath == "" || app.ctx == nil {
 		return "", fmt.Errorf("Synced Files is not ready")
 	}
-	// Read the known source file before showing it in the save workflow.
-	sourcePath := filepath.Join(app.syncFolderPath, fileName)
+	sourcePath := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRelPath))
 	sourceInformation, sourceStatError := os.Stat(sourcePath)
 	if sourceStatError != nil {
-		return "", fmt.Errorf("read synced file: %w", sourceStatError)
+		return "", fmt.Errorf("read synced item: %w", sourceStatError)
 	}
-	if !sourceInformation.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file", fileName)
+	isDir := sourceInformation.IsDir()
+	if !isDir && !sourceInformation.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file or folder", cleanRelPath)
 	}
-	// Prefer Downloads when it exists, while allowing the user to choose any location.
+
 	defaultDirectory := ""
 	if homeDirectory, homeDirectoryError := os.UserHomeDir(); homeDirectoryError == nil {
 		downloadsDirectory := filepath.Join(homeDirectory, "Downloads")
@@ -522,34 +572,116 @@ func (app *App) SaveSyncedFileToComputer(fileName string) (string, error) {
 			defaultDirectory = downloadsDirectory
 		}
 	}
-	// Let the operating system collect the destination and handle overwrite confirmation.
-	destinationPath, saveDialogError := runtime.SaveFileDialog(app.ctx, runtime.SaveDialogOptions{
+
+	baseName := filepath.Base(sourcePath)
+	dialogOptions := runtime.SaveDialogOptions{
 		Title:            "Save FileSync file to computer",
 		DefaultDirectory: defaultDirectory,
-		DefaultFilename:  fileName,
-	})
+		DefaultFilename:  baseName,
+	}
+	if isDir {
+		dialogOptions.Title = "Save FileSync folder as ZIP"
+		dialogOptions.DefaultFilename = baseName + ".zip"
+		dialogOptions.Filters = []runtime.FileFilter{{DisplayName: "ZIP Archive (*.zip)", Pattern: "*.zip"}}
+	}
+
+	destinationPath, saveDialogError := runtime.SaveFileDialog(app.ctx, dialogOptions)
 	if saveDialogError != nil {
 		return "", fmt.Errorf("choose save location: %w", saveDialogError)
 	}
-	// Treat canceling the native dialog as a successful no-op.
 	if destinationPath == "" {
 		return "", nil
 	}
-	// Prevent the save destination from replacing the active workspace source.
+	if isDir && !strings.EqualFold(filepath.Ext(destinationPath), ".zip") {
+		destinationPath += ".zip"
+	}
+
 	absSourcePath, sourcePathError := filepath.Abs(sourcePath)
 	absDestinationPath, destinationPathError := filepath.Abs(destinationPath)
 	if sourcePathError == nil && destinationPathError == nil && filepath.Clean(absSourcePath) == filepath.Clean(absDestinationPath) {
 		return "", fmt.Errorf("choose a folder outside Synced Files")
 	}
-	// Keep FileSync operations from changing the source while its copy is written.
+
 	app.fileProcessingMutex.Lock()
 	defer app.fileProcessingMutex.Unlock()
-	// Copy through a temporary file so an incomplete save never replaces the chosen file.
+	if isDir {
+		if zipError := writeFolderZipToComputer(sourcePath, destinationPath); zipError != nil {
+			return "", zipError
+		}
+		app.emitSystemLog("info", "Workspace", "Downloaded folder "+cleanRelPath+" as ZIP")
+		return destinationPath, nil
+	}
 	if fileSavingError := copyFileToComputer(sourcePath, destinationPath, sourceInformation.Mode()); fileSavingError != nil {
 		return "", fileSavingError
 	}
-	app.emitSystemLog("info", "Workspace", "Downloaded "+fileName+" to the computer")
+	app.emitSystemLog("info", "Workspace", "Downloaded "+cleanRelPath+" to the computer")
 	return destinationPath, nil
+}
+
+func writeFolderZipToComputer(sourceDir string, destinationZipPath string) error {
+	destinationDirectory := filepath.Dir(destinationZipPath)
+	temporaryFile, temporaryFileError := os.CreateTemp(destinationDirectory, ".filesync-zip-*")
+	if temporaryFileError != nil {
+		return temporaryFileError
+	}
+	temporaryPath := temporaryFile.Name()
+	defer os.Remove(temporaryPath)
+
+	zipWriter := zip.NewWriter(temporaryFile)
+	rootName := filepath.Base(sourceDir)
+	walkErr := filepath.WalkDir(sourceDir, func(walkPath string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		relPath, relErr := filepath.Rel(sourceDir, walkPath)
+		if relErr != nil {
+			return relErr
+		}
+		zipEntryName := rootName
+		if relPath != "." {
+			zipEntryName = filepath.ToSlash(filepath.Join(rootName, relPath))
+		}
+		if entry.IsDir() {
+			_, headerErr := zipWriter.Create(zipEntryName + "/")
+			return headerErr
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			return infoErr
+		}
+		header, headerErr := zip.FileInfoHeader(info)
+		if headerErr != nil {
+			return headerErr
+		}
+		header.Name = zipEntryName
+		header.Method = zip.Deflate
+		entryWriter, createErr := zipWriter.CreateHeader(header)
+		if createErr != nil {
+			return createErr
+		}
+		sourceFile, openErr := os.Open(walkPath)
+		if openErr != nil {
+			return openErr
+		}
+		_, copyErr := io.Copy(entryWriter, sourceFile)
+		sourceFile.Close()
+		return copyErr
+	})
+	closeZipErr := zipWriter.Close()
+	closeFileErr := temporaryFile.Close()
+	if walkErr != nil {
+		return walkErr
+	}
+	if closeZipErr != nil {
+		return closeZipErr
+	}
+	if closeFileErr != nil {
+		return closeFileErr
+	}
+	return os.Rename(temporaryPath, destinationZipPath)
 }
 
 // Rabindra Neupane
