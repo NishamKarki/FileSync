@@ -17,6 +17,14 @@ import {
     GetAutoSync,
     SetAutoSync,
     GetFileSyncStatuses,
+    GetFileIntegrityDetails,
+    GetTransferHistory,
+    GetPeerChunkAvailability,
+    RecoverMissingChunksFromPeers,
+    SimulateMissingLocalChunks,
+    RunGuidedBenchmark,
+    ExportBenchmarkReport,
+    TestPeerConnection,
     ConfigureCoordinator,
     GetRegistrationStatus,
     GetRegisteredDevices,
@@ -139,6 +147,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                                     <th>Status</th>
                                     <th>Size</th>
                                     <th>Modified</th>
+                                    <th><span class="visually-hidden">Details</span></th>
                                 </tr>
                             </thead>
                             <tbody id="synced-file-list"></tbody>
@@ -153,6 +162,16 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                         </button>
                     </div>
                 </section>
+                <aside id="file-integrity-inspector" class="file-integrity-inspector" hidden>
+                    <div class="integrity-inspector-heading"><h2 id="integrity-file-name">File integrity details</h2><button id="close-integrity-inspector" type="button" aria-label="Close file integrity details">×</button></div>
+                    <dl id="integrity-details-list" class="integrity-details-list"></dl>
+                    <div class="integrity-actions">
+                        <button id="check-peer-chunks-button" class="btn-secondary" type="button">Show peer chunk availability</button>
+                        <button id="recover-peer-chunks-button" class="btn-secondary" type="button">Recover missing chunks</button>
+                        <button id="simulate-missing-chunk-button" class="btn-secondary" type="button">Demo: remove one cached chunk</button>
+                    </div>
+                    <p id="integrity-action-status" class="integrity-action-status" role="status"></p>
+                </aside>
                 <section id="sync-destination-section" class="sync-destination-section">
                     <div class="destination-heading">
                         <span id="selected-file-count" class="selection-pill">0 files selected</span>
@@ -205,6 +224,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                                     <span id="whole-file-icon" class="icon-slot-16"></span>
                                     <span class="btn-label">Send Whole File</span>
                                 </button>
+                                <button id="open-benchmark-button" class="diagnostics-action" type="button">Open Benchmark Lab</button>
                             </div>
                         </details>
                     </div>
@@ -218,7 +238,13 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                         <span class="activity-pulse">Live</span>
                     </summary>
                     <div class="activity-body">
-                        <p id="recent-activity">No recent activity</p>
+                        <section id="transfer-progress-strip" class="transfer-progress-strip" hidden aria-live="polite">
+                            <div class="transfer-progress-heading"><strong id="transfer-progress-title">Preparing transfer</strong><span id="transfer-progress-percent">0%</span></div>
+                            <div class="transfer-progress-track"><span id="transfer-progress-fill"></span></div>
+                            <p id="transfer-progress-meta"></p>
+                            <p id="transfer-resume-banner" class="transfer-resume-banner" hidden></p>
+                        </section>
+                        <div id="recent-activity">No recent activity</div>
                         <details id="transfer-error-details" hidden>
                             <summary>Technical details</summary>
                             <pre id="transfer-error-text"></pre>
@@ -226,6 +252,18 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                     </div>
                 </details>
             </main>
+            <dialog id="benchmark-dialog" class="benchmark-dialog" aria-labelledby="benchmark-dialog-title">
+                <form method="dialog" class="benchmark-dialog-shell">
+                    <div class="benchmark-dialog-heading"><div><h2 id="benchmark-dialog-title">Benchmark Lab</h2><p>Compare a controlled incremental edit with a whole-file transfer.</p></div><button id="close-benchmark-button" type="submit" aria-label="Close Benchmark Lab">×</button></div>
+                    <div class="benchmark-controls">
+                        <label>File size<select id="benchmark-size"><option value="131072">128 KB</option><option value="4194304">4 MB</option><option value="33554432">32 MB</option></select></label>
+                        <label>Chunk size<select id="benchmark-chunk-size"><option value="4096">4 KB</option><option value="16384" selected>16 KB</option><option value="65536">64 KB</option><option value="262144">256 KB</option></select></label>
+                        <label>Edit location<select id="benchmark-edit-location"><option value="beginning">Beginning</option><option value="middle" selected>Middle</option><option value="end">End</option></select></label>
+                    </div>
+                    <div class="benchmark-actions"><button id="run-benchmark-button" class="btn-primary" type="button">Run comparison</button><button id="export-benchmark-button" class="btn-secondary" type="button">Export report</button></div>
+                    <div id="benchmark-result" class="benchmark-result" role="status">Choose an online destination, then run a controlled comparison.</div>
+                </form>
+            </dialog>
             <main id="connections-panel" class="app-tab-panel" aria-labelledby="connections-tab" hidden>
                 <div class="connections-heading">
                     <p>Configure this node, pair clients, and manage registered devices on your local network.</p>
@@ -639,6 +677,8 @@ function renderDevices(devices: ListedDevice[]) {
             ['Device ID', peerDevice.id || 'Not assigned'],
             ['Address', deviceAddress],
             ['Status', peerDevice.online ? 'Online' : 'Offline'],
+            ['Last seen', peerDevice.lastSeen ? formatLastSeen(peerDevice.lastSeen) : 'Not reported'],
+            ['Security', peerDevice.online ? 'Registered certificate' : 'Certificate not currently verified'],
             ['Role', peerDevice.coordinator ? 'Coordinator' : 'Client']
         ]);
         const isDeviceSelected = selectedDeviceID ? peerDevice.id === selectedDeviceID : deviceAddress === previousSelectedAddress;
@@ -659,6 +699,32 @@ function renderDevices(devices: ListedDevice[]) {
         const deviceEntry = document.createElement('div');
         deviceEntry.className = 'device-entry';
         deviceEntry.appendChild(deviceButton);
+        const diagnosticsButton = document.createElement('button');
+        diagnosticsButton.type = 'button';
+        diagnosticsButton.className = 'test-device-button';
+        diagnosticsButton.textContent = 'Test connection';
+        const diagnosticsResult = document.createElement('span');
+        diagnosticsResult.className = 'device-diagnostic-result';
+        diagnosticsButton.addEventListener('click', async () => {
+            diagnosticsButton.disabled = true;
+            diagnosticsButton.textContent = 'Testing...';
+            diagnosticsResult.textContent = '';
+            try {
+                const diagnostic = await TestPeerConnection(deviceAddress);
+                diagnosticsResult.textContent = diagnostic.reachable
+                    ? `Reachable · ${diagnostic.latencyMs} ms · mTLS verified`
+                    : `Unavailable${diagnostic.errorDetail ? ` · ${diagnostic.errorDetail}` : ''}`;
+            } catch (diagnosticError) {
+                diagnosticsResult.textContent = `Test failed: ${diagnosticError}`;
+            } finally {
+                diagnosticsButton.disabled = false;
+                diagnosticsButton.textContent = 'Test connection';
+            }
+        });
+        const diagnosticsRow = document.createElement('div');
+        diagnosticsRow.className = 'device-diagnostic-row';
+        diagnosticsRow.append(diagnosticsButton, diagnosticsResult);
+        deviceEntry.appendChild(diagnosticsRow);
         if (ownDeviceIsCoordinator && !peerDevice.coordinator) {
             const removeButton = document.createElement('button');
             removeButton.type = 'button';
@@ -1228,8 +1294,42 @@ const recentFileActivity = document.getElementById('recent-activity');
 const transferErrorDetails = document.querySelector<HTMLDetailsElement>('#transfer-error-details');
 const transferErrorText = document.querySelector<HTMLElement>('#transfer-error-text');
 
-let transferInProgress = false;
+// Rabindra Neupane
+// Loads concise persisted transfer results into the existing activity strip.
+async function refreshTransferHistory() {
+    if (!hasWailsGo() || transferInProgress || !recentFileActivity) return;
+    try {
+        const history = await GetTransferHistory(3);
+        if (!history.length) return;
+        recentFileActivity.replaceChildren();
+        for (const entry of history) {
+            const row = document.createElement('div');
+            row.className = 'history-entry';
+            const text = document.createElement('span');
+            text.textContent = `${entry.fileName}: ${entry.outcome} — ${entry.chunksSent}/${entry.totalChunks} chunks, ${entry.chunkBytesSent} bytes`;
+            const peer = entry.targetDeviceName || entry.targetAddress || 'local peer';
+            const timestamp = entry.timestamp ? formatModifiedTime(entry.timestamp) : 'Unknown time';
+            text.textContent = `${entry.fileName}: ${entry.outcome} · ${peer} · ${entry.chunksSent}/${entry.totalChunks} chunks · ${formatFileSize(entry.chunkBytesSent)} · ${timestamp}${entry.errorMessage ? ` · ${entry.errorMessage}` : ''}`;
+            row.appendChild(text);
+            if (entry.outcome === 'failed' && entry.targetAddress) {
+                const retryButton = document.createElement('button');
+                retryButton.type = 'button';
+                retryButton.textContent = 'Retry';
+                retryButton.addEventListener('click', async () => {
+                    retryButton.disabled = true;
+                    try { await SyncFile(entry.targetAddress, entry.fileName); await refreshTransferHistory(); }
+                    finally { retryButton.disabled = false; }
+                });
+                row.appendChild(retryButton);
+            }
+            recentFileActivity.appendChild(row);
+        }
+    } catch {
+        // Keep the last live activity message when stored metrics are unavailable.
+    }
+}
 
+let transferInProgress = false;
 // Rabindra Neupane
 // Disables transfer action buttons while a sync, pull, or recovery is running.
 function setTransferBusy(isBusy: boolean) {
@@ -1467,6 +1567,53 @@ reconstructFileButton?.addEventListener('click', async () => {
 syncNowButton?.addEventListener('click', () => { void transferSelectedFiles(false); });
 wholeFileButton?.addEventListener('click', () => { void transferSelectedFiles(true); });
 
+// Opens the guided benchmark controls without changing the current workspace selection.
+document.getElementById('open-benchmark-button')?.addEventListener('click', () => {
+    const dialog = document.querySelector<HTMLDialogElement>('#benchmark-dialog');
+    if (dialog && !dialog.open) dialog.showModal();
+});
+
+// Runs one controlled comparison against the selected single online destination.
+document.getElementById('run-benchmark-button')?.addEventListener('click', async () => {
+    const result = document.getElementById('benchmark-result');
+    const button = document.querySelector<HTMLButtonElement>('#run-benchmark-button');
+    const size = Number((document.querySelector<HTMLSelectElement>('#benchmark-size'))?.value ?? 0);
+    const chunkSize = Number((document.querySelector<HTMLSelectElement>('#benchmark-chunk-size'))?.value ?? 0);
+    const editLocation = (document.querySelector<HTMLSelectElement>('#benchmark-edit-location'))?.value ?? '';
+    if (!selectedDeviceAddress || selectedDeviceAddress === '__all__') {
+        if (result) result.textContent = 'Select one online destination before running a benchmark.';
+        return;
+    }
+    if (button) { button.disabled = true; button.textContent = 'Running comparison...'; }
+    try {
+        if (result) result.textContent = 'Creating deterministic fixture, syncing baseline, then measuring both modes...';
+        const comparison = await RunGuidedBenchmark(selectedDeviceAddress, size, chunkSize, editLocation);
+        if (result) result.textContent = `Verified ${comparison.fileName}: incremental ${formatFileSize(comparison.incrementalBytes)} in ${comparison.incrementalMs.toFixed(1)} ms (${comparison.chunksSent}/${comparison.totalChunks} chunks) vs whole-file ${formatFileSize(comparison.wholeFileBytes)} in ${comparison.wholeFileMs.toFixed(1)} ms. Saved ${comparison.bytesSavedPercent.toFixed(1)}%.`;
+        await refreshSyncedFiles();
+        await refreshTransferHistory();
+    } catch (benchmarkError) {
+        if (result) result.textContent = `Benchmark failed: ${friendlyTransferError(benchmarkError)}`;
+    } finally {
+        if (button) { button.disabled = false; button.textContent = 'Run comparison'; }
+    }
+});
+
+// Exports the on-disk measurement ledger as Markdown and CSV evidence.
+document.getElementById('export-benchmark-button')?.addEventListener('click', async () => {
+    const result = document.getElementById('benchmark-result');
+    const button = document.querySelector<HTMLButtonElement>('#export-benchmark-button');
+    if (button) { button.disabled = true; button.textContent = 'Exporting...'; }
+    try {
+        const reportPath = await ExportBenchmarkReport();
+        if (result) result.textContent = `Benchmark report exported to ${reportPath}`;
+    } catch (exportError) {
+        if (result) result.textContent = `Export failed: ${exportError}`;
+    } finally {
+        if (button) { button.disabled = false; button.textContent = 'Export report'; }
+    }
+});
+
+
 // Rabindra Neupane
 // File picker implementation: Nisham Karki. Working-folder selection: Rabindra Neupane.
 const selectFileButton = document.querySelector<HTMLButtonElement>('#select-file-button');
@@ -1529,6 +1676,98 @@ function formatModifiedTime(timestampValue: string): string {
 }
 
 // Rabindra Neupane
+// Loads backend-verified integrity metadata for the selected workspace file.
+async function showFileIntegrityDetails(fileName: string) {
+    const inspector = document.getElementById('file-integrity-inspector');
+    const title = document.getElementById('integrity-file-name');
+    const list = document.getElementById('integrity-details-list');
+    if (!inspector || !title || !list) return;
+    title.textContent = fileName;
+    list.replaceChildren();
+    inspector.hidden = false;
+    try {
+        const details = await GetFileIntegrityDetails(fileName);
+        const values: Array<[string, string]> = [
+            ['Sync state', details.syncState],
+            ['SHA-256', details.sha256],
+            ['Chunk size', `${Math.round(details.chunkSize / 1024)} KiB`],
+            ['Verified chunks', `${details.verifiedChunks} / ${details.totalChunks}`],
+            ['Last synced', details.lastSyncedAt || 'Not synced yet'],
+            ['Bytes saved', `${details.lastBytesSavedPercent.toFixed(1)}%`],
+        ];
+        for (const [label, value] of values) {
+            const detailLabel = document.createElement('dt');
+            detailLabel.textContent = label;
+            const detailValue = document.createElement('dd');
+            detailValue.textContent = value;
+            list.append(detailLabel, detailValue);
+        }
+    } catch (detailsError) {
+        const errorValue = document.createElement('dd');
+        errorValue.textContent = `Unable to load integrity details: ${detailsError}`;
+        list.append(errorValue);
+    }
+}
+
+// Runs a safe distributed recovery for the file currently displayed in the inspector.
+async function recoverInspectorChunks(simulateMissingChunk: boolean) {
+    const inspectorTitle = document.getElementById('integrity-file-name');
+    const status = document.getElementById('integrity-action-status');
+    const recoverButton = document.querySelector<HTMLButtonElement>('#recover-peer-chunks-button');
+    const simulateButton = document.querySelector<HTMLButtonElement>('#simulate-missing-chunk-button');
+    const fileName = inspectorTitle?.textContent ?? '';
+    if (!fileName || fileName === 'File integrity details') return;
+    if (recoverButton) recoverButton.disabled = true;
+    if (simulateButton) simulateButton.disabled = true;
+    try {
+        if (simulateMissingChunk) {
+            if (status) status.textContent = 'Removing one cached chunk for the recovery demonstration...';
+            await SimulateMissingLocalChunks(fileName);
+        }
+        if (status) status.textContent = 'Locating verified chunks on registered peers...';
+        const recovery = await RecoverMissingChunksFromPeers(fileName);
+        const providers = recovery.suppliedBy.length
+            ? ` Supplied by ${[...new Set(recovery.suppliedBy.map(chunk => chunk.peerName || chunk.peerId || 'peer'))].join(', ')}.`
+            : ' All cached chunks were already verified.';
+        if (status) status.textContent = `Recovery complete: ${recovery.recoveredChunks} chunk(s) retrieved and reconstruction verified.${providers}`;
+        await showFileIntegrityDetails(fileName);
+    } catch (recoveryError) {
+        if (status) status.textContent = `Recovery failed: ${recoveryError}`;
+    } finally {
+        if (recoverButton) recoverButton.disabled = false;
+        if (simulateButton) simulateButton.disabled = false;
+    }
+}
+
+// Rabindra Neupane
+// Closes the inspector without changing file selection.
+document.getElementById('close-integrity-inspector')?.addEventListener('click', () => {
+    const inspector = document.getElementById('file-integrity-inspector');
+    if (inspector) inspector.hidden = true;
+});
+document.getElementById('recover-peer-chunks-button')?.addEventListener('click', () => { void recoverInspectorChunks(false); });
+document.getElementById('simulate-missing-chunk-button')?.addEventListener('click', () => { void recoverInspectorChunks(true); });
+document.getElementById('check-peer-chunks-button')?.addEventListener('click', async () => {
+    const fileName = document.getElementById('integrity-file-name')?.textContent ?? '';
+    const status = document.getElementById('integrity-action-status');
+    const button = document.querySelector<HTMLButtonElement>('#check-peer-chunks-button');
+    if (!fileName || fileName === 'File integrity details') return;
+    if (button) { button.disabled = true; button.textContent = 'Checking peers...'; }
+    try {
+        const availability = await GetPeerChunkAvailability(fileName);
+        const peerNames = [...new Set(availability.flatMap(chunk => chunk.devices.map(device => device.name || device.id)))];
+        const availableChunks = availability.filter(chunk => chunk.devices.length > 0).length;
+        if (status) status.textContent = peerNames.length
+            ? `${availableChunks}/${availability.length} chunks are available from: ${peerNames.join(', ')}.`
+            : `No online peer currently reports chunks for ${fileName}.`;
+    } catch (availabilityError) {
+        if (status) status.textContent = `Cannot check peer availability: ${availabilityError}`;
+    } finally {
+        if (button) { button.disabled = false; button.textContent = 'Show peer chunk availability'; }
+    }
+});
+
+// Rabindra Neupane
 // Loads files and sync statuses from Go and re-renders the workspace table only when changed.
 async function refreshSyncedFiles() {
     if (!hasWailsGo()) return;
@@ -1564,6 +1803,7 @@ async function refreshSyncedFiles() {
                     else selectedFileNames.delete(syncedFile.name);
                     selectionSource = 'Synced Files';
                     updateFileSelection();
+                    if (isChecked) void showFileIntegrityDetails(syncedFile.name);
                 };
                 fileCheckbox.addEventListener('change', () => {
                     toggleSelection(fileCheckbox.checked);
@@ -1591,6 +1831,14 @@ async function refreshSyncedFiles() {
                     }
                     fileRow.appendChild(tableCell);
                 }
+                const detailsCell = document.createElement('td');
+                const detailsButton = document.createElement('button');
+                detailsButton.type = 'button';
+                detailsButton.className = 'file-details-button';
+                detailsButton.textContent = 'Details';
+                detailsButton.addEventListener('click', () => { void showFileIntegrityDetails(syncedFile.name); });
+                detailsCell.appendChild(detailsButton);
+                fileRow.appendChild(detailsCell);
                 fileTableBody.appendChild(fileRow);
             }
             sizeFileList();
@@ -1607,7 +1855,6 @@ async function refreshSyncedFiles() {
         fileListRefreshing = false;
     }
 }
-
 // Rabindra Neupane
 // Opens the native file picker through Go and adds chosen files to Synced Files.
 async function addFilesToWorkspace(clickedButton = selectFileButton) {
@@ -1647,16 +1894,43 @@ document.getElementById('select-all-files')?.addEventListener('change', changeEv
     updateFileSelection();
 });
 
+
 // Rabindra Neupane
 void refreshSyncedFiles();
+void refreshTransferHistory();
 updateTransferActionAvailability();
 const fileListTimer = window.setInterval(() => { void refreshSyncedFiles(); }, 2000);
-window.addEventListener('beforeunload', () => window.clearInterval(fileListTimer));
+const transferHistoryTimer = window.setInterval(() => { void refreshTransferHistory(); }, 5000);
+window.addEventListener('beforeunload', () => { window.clearInterval(fileListTimer); window.clearInterval(transferHistoryTimer); });
 
 ///// Nisham Karki
 let recentActivites: string[] = [];
 
 if (hasWailsRuntime()) {
+    // Render the richer progress strip after the legacy activity text has been updated.
+    EventsOn('transfer-progress', (progress: { fileName: string; totalChunks: number; reusedChunks: number; chunksSent: number; bytesSent: number; speedBytesPerSec: number; etaSeconds: number; status: string; resumed: boolean }) => {
+        const strip = document.getElementById('transfer-progress-strip');
+        const title = document.getElementById('transfer-progress-title');
+        const percent = document.getElementById('transfer-progress-percent');
+        const fill = document.getElementById('transfer-progress-fill');
+        const metadata = document.getElementById('transfer-progress-meta');
+        const resumeBanner = document.getElementById('transfer-resume-banner');
+        const transferChunks = Math.max(1, progress.totalChunks - progress.reusedChunks);
+        const completedChunks = progress.status === 'completed' ? transferChunks : progress.chunksSent;
+        const progressPercent = Math.max(0, Math.min(100, Math.round((completedChunks / transferChunks) * 100)));
+        if (strip) strip.hidden = false;
+        if (title) title.textContent = `${progress.fileName || 'Transfer'} — ${progress.status}`;
+        if (percent) percent.textContent = `${progressPercent}%`;
+        if (fill) fill.style.width = `${progressPercent}%`;
+        const speed = progress.speedBytesPerSec > 0 ? `${formatFileSize(progress.speedBytesPerSec)}/s` : 'Calculating speed';
+        const eta = progress.etaSeconds > 0 ? `ETA ${Math.ceil(progress.etaSeconds)}s` : progress.status === 'completed' ? 'Completed' : '';
+        if (metadata) metadata.textContent = `${progress.chunksSent}/${progress.totalChunks} chunks · ${formatFileSize(progress.bytesSent)} sent · ${speed}${eta ? ` · ${eta}` : ''}`;
+        if (resumeBanner) {
+            resumeBanner.hidden = !(progress.resumed && progress.reusedChunks > 0);
+            resumeBanner.textContent = progress.resumed ? `Resuming: ${progress.reusedChunks.toLocaleString()} verified chunks reused — transferring ${Math.max(0, progress.totalChunks - progress.reusedChunks)} remaining chunks.` : '';
+        }
+    });
+
     EventsOn('file-change', (modifiedFile: string) => {
         void refreshSyncedFiles();
         recentActivites.unshift(modifiedFile);

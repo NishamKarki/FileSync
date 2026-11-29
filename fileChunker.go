@@ -14,13 +14,13 @@ const defaultChunkSize = 4 * 1024
 
 // effectiveChunkSize returns the active fixed chunk size for this App instance.
 func (app *App) effectiveChunkSize() int {
-	// Read the configured value under its lock because Settings can change it during a transfer.
+	// Use a valid per-app setting when one has been configured.
 	if app != nil {
 		app.syncDefaultsMutex.RLock()
-		configuredSize := app.chunkSize
+		configuredChunkSize := app.chunkSize
 		app.syncDefaultsMutex.RUnlock()
-		if configuredSize >= 1024 && configuredSize <= 16<<20 {
-			return configuredSize
+		if configuredChunkSize >= 1024 && configuredChunkSize <= 16<<20 {
+			return configuredChunkSize
 		}
 	}
 	// Fall back to the safe default for a new or unset application.

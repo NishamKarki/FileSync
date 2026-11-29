@@ -85,6 +85,32 @@ export namespace main {
 	        this.autoDelete = source["autoDelete"];
 	    }
 	}
+	export class BenchmarkComparisonResult {
+	    fileName: string;
+	    incrementalBytes: number;
+	    wholeFileBytes: number;
+	    bytesSavedPercent: number;
+	    incrementalMs: number;
+	    wholeFileMs: number;
+	    chunksSent: number;
+	    totalChunks: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new BenchmarkComparisonResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.fileName = source["fileName"];
+	        this.incrementalBytes = source["incrementalBytes"];
+	        this.wholeFileBytes = source["wholeFileBytes"];
+	        this.bytesSavedPercent = source["bytesSavedPercent"];
+	        this.incrementalMs = source["incrementalMs"];
+	        this.wholeFileMs = source["wholeFileMs"];
+	        this.chunksSent = source["chunksSent"];
+	        this.totalChunks = source["totalChunks"];
+	    }
+	}
 	export class Chunk {
 	    Index: number;
 	    Data: number[];
@@ -104,6 +130,7 @@ export namespace main {
 	export class VersionDetails {
 	    sizeBytes: number;
 	    modifiedAt: string;
+	    sha256: string;
 	    preview: string;
 	    found: boolean;
 	
@@ -115,6 +142,7 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sizeBytes = source["sizeBytes"];
 	        this.modifiedAt = source["modifiedAt"];
+	        this.sha256 = source["sha256"];
 	        this.preview = source["preview"];
 	        this.found = source["found"];
 	    }
@@ -122,6 +150,7 @@ export namespace main {
 	export class ConflictDetails {
 	    mine: VersionDetails;
 	    other: VersionDetails;
+	    senderDeviceName: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ConflictDetails(source);
@@ -131,6 +160,7 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.mine = this.convertValues(source["mine"], VersionDetails);
 	        this.other = this.convertValues(source["other"], VersionDetails);
+	        this.senderDeviceName = source["senderDeviceName"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -253,6 +283,140 @@ export namespace main {
 	        this.errors = source["errors"];
 	    }
 	}
+	export class FileIntegrityDetails {
+	    fileName: string;
+	    sha256: string;
+	    syncState: string;
+	    chunkSize: number;
+	    totalChunks: number;
+	    verifiedChunks: number;
+	    lastSyncedAt: string;
+	    lastBytesSavedPercent: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new FileIntegrityDetails(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.fileName = source["fileName"];
+	        this.sha256 = source["sha256"];
+	        this.syncState = source["syncState"];
+	        this.chunkSize = source["chunkSize"];
+	        this.totalChunks = source["totalChunks"];
+	        this.verifiedChunks = source["verifiedChunks"];
+	        this.lastSyncedAt = source["lastSyncedAt"];
+	        this.lastBytesSavedPercent = source["lastBytesSavedPercent"];
+	    }
+	}
+	export class PeerChunkAvailability {
+	    chunkIndex: number;
+	    chunkHash: string;
+	    devices: network.Device[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PeerChunkAvailability(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.chunkIndex = source["chunkIndex"];
+	        this.chunkHash = source["chunkHash"];
+	        this.devices = this.convertValues(source["devices"], network.Device);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class PeerDiagnosticResult {
+	    reachable: boolean;
+	    latencyMs: number;
+	    deviceId: string;
+	    deviceName: string;
+	    certificateValid: boolean;
+	    errorDetail?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PeerDiagnosticResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.reachable = source["reachable"];
+	        this.latencyMs = source["latencyMs"];
+	        this.deviceId = source["deviceId"];
+	        this.deviceName = source["deviceName"];
+	        this.certificateValid = source["certificateValid"];
+	        this.errorDetail = source["errorDetail"];
+	    }
+	}
+	export class PeerRecoveryChunk {
+	    chunkIndex: number;
+	    peerName: string;
+	    peerId: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PeerRecoveryChunk(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.chunkIndex = source["chunkIndex"];
+	        this.peerName = source["peerName"];
+	        this.peerId = source["peerId"];
+	    }
+	}
+	export class PeerRecoveryResult {
+	    fileName: string;
+	    recoveredChunks: number;
+	    suppliedBy: PeerRecoveryChunk[];
+	    reconstructed: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new PeerRecoveryResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.fileName = source["fileName"];
+	        this.recoveredChunks = source["recoveredChunks"];
+	        this.suppliedBy = this.convertValues(source["suppliedBy"], PeerRecoveryChunk);
+	        this.reconstructed = source["reconstructed"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	
 	export class StorageHealth {
 	    syncedFilesPath: string;
@@ -332,6 +496,36 @@ export namespace main {
 	        this.name = source["name"];
 	        this.size = source["size"];
 	        this.modified = source["modified"];
+	    }
+	}
+	export class TransferHistoryEntry {
+	    timestamp: string;
+	    fileName: string;
+	    targetDeviceName: string;
+	    targetAddress: string;
+	    mode: string;
+	    outcome: string;
+	    totalChunks: number;
+	    chunksSent: number;
+	    chunkBytesSent: number;
+	    errorMessage?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new TransferHistoryEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.timestamp = source["timestamp"];
+	        this.fileName = source["fileName"];
+	        this.targetDeviceName = source["targetDeviceName"];
+	        this.targetAddress = source["targetAddress"];
+	        this.mode = source["mode"];
+	        this.outcome = source["outcome"];
+	        this.totalChunks = source["totalChunks"];
+	        this.chunksSent = source["chunksSent"];
+	        this.chunkBytesSent = source["chunkBytesSent"];
+	        this.errorMessage = source["errorMessage"];
 	    }
 	}
 

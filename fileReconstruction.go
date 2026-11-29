@@ -466,3 +466,93 @@ func (app *App) recoverMissingChunksFromPeers(fileName string) error {
 	}
 	return nil
 }
+
+// RecoverMissingChunksFromPeers restores missing verified chunks from registered peers and rebuilds the file copy.
+func (app *App) RecoverMissingChunksFromPeers(fileName string) (*PeerRecoveryResult, error) {
+	// Validate the file name before reading metadata or chunk storage.
+	if fileName == "" || filepath.Base(fileName) != fileName {
+		return nil, fmt.Errorf("select a valid file name")
+	}
+	if app.db == nil || app.deviceRegistry == nil || !app.deviceRegistry.Status().Registered {
+		return nil, fmt.Errorf("peer chunk recovery requires a registered device")
+	}
+	// Read the ordered current-version chunk records used for reconstruction.
+	chunkRows, chunkQueryError := app.db.Query(`SELECT c.chunk_index, c.chunk_hash
+		FROM files f
+		JOIN file_versions v ON v.file_id = f.id AND v.version_number = f.current_version
+		JOIN chunks c ON c.file_version_id = v.id
+		WHERE f.id = ?
+		ORDER BY c.chunk_index`, fileName)
+	if chunkQueryError != nil {
+		return nil, fmt.Errorf("read file chunks: %w", chunkQueryError)
+	}
+	defer chunkRows.Close()
+	type expectedChunk struct {
+		index int
+		hash  string
+	}
+	expectedChunks := make([]expectedChunk, 0)
+	for chunkRows.Next() {
+		var chunk expectedChunk
+		if chunkScanError := chunkRows.Scan(&chunk.index, &chunk.hash); chunkScanError != nil {
+			return nil, fmt.Errorf("read chunk record: %w", chunkScanError)
+		}
+		expectedChunks = append(expectedChunks, chunk)
+	}
+	if chunkRowsError := chunkRows.Err(); chunkRowsError != nil {
+		return nil, fmt.Errorf("iterate chunk records: %w", chunkRowsError)
+	}
+	if len(expectedChunks) == 0 {
+		return nil, fmt.Errorf("no recorded chunks are available for %s", fileName)
+	}
+	// Retrieve only the chunks that are absent or fail their stored SHA-256 check.
+	result := &PeerRecoveryResult{FileName: fileName, SuppliedBy: make([]PeerRecoveryChunk, 0)}
+	for _, expected := range expectedChunks {
+		chunkPath := filepath.Join(app.chunkStoragePath, fileName, fmt.Sprintf("chunk_%d.chunk", expected.index))
+		if storedHash, storedHashError := hashStoredFile(chunkPath); storedHashError == nil && storedHash == expected.hash {
+			continue
+		}
+		provider, fetchError := app.fetchMissingChunkFromPeers(app.ctx, fileName, expected.index, expected.hash)
+		if fetchError != nil {
+			return nil, fmt.Errorf("recover chunk %d: %w", expected.index, fetchError)
+		}
+		result.RecoveredChunks++
+		result.SuppliedBy = append(result.SuppliedBy, PeerRecoveryChunk{ChunkIndex: expected.index, PeerName: provider.DeviceName, PeerID: provider.DeviceID})
+	}
+	// Rebuild the verified file after every required chunk is present locally.
+	if reconstructionError := app.ReconstructFile(fileName); reconstructionError != nil {
+		return nil, reconstructionError
+	}
+	result.Reconstructed = true
+	return result, nil
+}
+
+// SimulateMissingLocalChunks removes one cached chunk so the recovery demonstration can retrieve it from a peer.
+func (app *App) SimulateMissingLocalChunks(fileName string) error {
+	// Validate the demonstration target to keep deletion inside a file's chunk folder.
+	if fileName == "" || filepath.Base(fileName) != fileName {
+		return fmt.Errorf("select a valid file name")
+	}
+	// Read only normal chunk files and remove the highest index to preserve a predictable demo.
+	chunkFolder := filepath.Join(app.chunkStoragePath, fileName)
+	entries, readError := os.ReadDir(chunkFolder)
+	if readError != nil {
+		return fmt.Errorf("read local chunks: %w", readError)
+	}
+	chunkNames := make([]string, 0)
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "chunk_") && strings.HasSuffix(entry.Name(), ".chunk") {
+			chunkNames = append(chunkNames, entry.Name())
+		}
+	}
+	if len(chunkNames) == 0 {
+		return fmt.Errorf("no cached chunks are available to simulate a missing chunk")
+	}
+	sort.Strings(chunkNames)
+	// Delete exactly one cache artifact; the source file and metadata remain untouched.
+	if removeError := os.Remove(filepath.Join(chunkFolder, chunkNames[len(chunkNames)-1])); removeError != nil {
+		return fmt.Errorf("simulate missing chunk: %w", removeError)
+	}
+	app.scheduleLocalChunkInventoryReport()
+	return nil
+}

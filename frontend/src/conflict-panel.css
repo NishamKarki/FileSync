@@ -271,6 +271,15 @@
     font-size: 12px;
     font-variant-numeric: tabular-nums;
 }
+.conflict-version-hash {
+    margin: 7px 0 0;
+    overflow: hidden;
+    color: #9ca3af;
+    font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
+    font-size: 10.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 .conflict-preview {
     margin: 10px 0 0;
     padding: 8px 10px;

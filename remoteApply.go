@@ -194,6 +194,8 @@ func (app *App) applyIncomingTransfer(metadata network.FileMetadata, chunkRoot s
 	// Report the accepted cache so another peer can retrieve this verified copy.
 	// The report runs asynchronously and never turns a completed local apply into a failure.
 	app.scheduleLocalChunkInventoryReport()
+	// Record the accepted receiver-side transfer for the shared activity history.
+	app.recordIncomingTransfer(metadata)
 	// Log the verified receiver result for manual testing.
 	fmt.Printf("Received and verified %s in Synced Files (sender version %d; recorded with receiver's local sequence)\n", metadata.FileName, metadata.Version)
 	// Return success after file and metadata updates both complete.
