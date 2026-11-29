@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -156,4 +158,164 @@ func (app *App) ListSyncedFiles() ([]SyncedFile, error) {
 	}
 	// Return the complete current Synced Files list.
 	return files, nil
+}
+
+// folderLaunchCommand selects the native file-manager command for one supported desktop system.
+func folderLaunchCommand(operatingSystem string, folderPath string) (string, []string, error) {
+	// Use File Explorer on Windows so folders never open in a web browser.
+	switch operatingSystem {
+	case "windows":
+		return "explorer.exe", []string{folderPath}, nil
+	case "darwin":
+		return "open", []string{folderPath}, nil
+	case "linux":
+		return "xdg-open", []string{folderPath}, nil
+	default:
+		return "", nil, fmt.Errorf("opening folders is not supported on %s", operatingSystem)
+	}
+}
+
+// OpenSyncedFilesFolder opens the local FileSync working folder in the native file manager.
+func (app *App) OpenSyncedFilesFolder() error {
+	// Check that startup created the local working folder.
+	if app.syncFolderPath == "" {
+		return fmt.Errorf("Synced Files is not ready")
+	}
+	// Confirm that the known workspace path still exists as a folder.
+	folderInformation, folderStatError := os.Stat(app.syncFolderPath)
+	if folderStatError != nil {
+		return fmt.Errorf("read Synced Files folder: %w", folderStatError)
+	}
+	if !folderInformation.IsDir() {
+		return fmt.Errorf("Synced Files path is not a folder")
+	}
+	// Select the native file manager without accepting a path from the frontend.
+	program, arguments, commandSelectionError := folderLaunchCommand(goruntime.GOOS, app.syncFolderPath)
+	if commandSelectionError != nil {
+		return commandSelectionError
+	}
+	// Start the file manager asynchronously so the desktop UI remains responsive.
+	if folderOpeningError := exec.Command(program, arguments...).Start(); folderOpeningError != nil {
+		return fmt.Errorf("open Synced Files folder: %w", folderOpeningError)
+	}
+	return nil
+}
+
+// SaveSyncedFileToComputer copies one workspace file to a location chosen by the user.
+func (app *App) SaveSyncedFileToComputer(fileName string) (string, error) {
+	// Reject paths so the frontend can save only a direct file from Synced Files.
+	if fileName == "" || fileName == "." || fileName == ".." || filepath.Base(fileName) != fileName {
+		return "", fmt.Errorf("select a valid file name")
+	}
+	// Check that Wails startup prepared the workspace and native dialog context.
+	if app.syncFolderPath == "" || app.ctx == nil {
+		return "", fmt.Errorf("Synced Files is not ready")
+	}
+	// Read the known source file before showing it in the save workflow.
+	sourcePath := filepath.Join(app.syncFolderPath, fileName)
+	sourceInformation, sourceStatError := os.Stat(sourcePath)
+	if sourceStatError != nil {
+		return "", fmt.Errorf("read synced file: %w", sourceStatError)
+	}
+	if !sourceInformation.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", fileName)
+	}
+	// Prefer Downloads when it exists, while allowing the user to choose any location.
+	defaultDirectory := ""
+	if homeDirectory, homeDirectoryError := os.UserHomeDir(); homeDirectoryError == nil {
+		downloadsDirectory := filepath.Join(homeDirectory, "Downloads")
+		if downloadsInformation, downloadsStatError := os.Stat(downloadsDirectory); downloadsStatError == nil && downloadsInformation.IsDir() {
+			defaultDirectory = downloadsDirectory
+		}
+	}
+	// Let the operating system collect the destination and handle overwrite confirmation.
+	destinationPath, saveDialogError := runtime.SaveFileDialog(app.ctx, runtime.SaveDialogOptions{
+		Title:            "Save FileSync file to computer",
+		DefaultDirectory: defaultDirectory,
+		DefaultFilename:  fileName,
+	})
+	if saveDialogError != nil {
+		return "", fmt.Errorf("choose save location: %w", saveDialogError)
+	}
+	// Treat canceling the native dialog as a successful no-op.
+	if destinationPath == "" {
+		return "", nil
+	}
+	// Prevent the save destination from replacing the active workspace source.
+	absSourcePath, sourcePathError := filepath.Abs(sourcePath)
+	absDestinationPath, destinationPathError := filepath.Abs(destinationPath)
+	if sourcePathError == nil && destinationPathError == nil && filepath.Clean(absSourcePath) == filepath.Clean(absDestinationPath) {
+		return "", fmt.Errorf("choose a folder outside Synced Files")
+	}
+	// Keep FileSync operations from changing the source while its copy is written.
+	app.fileProcessingMutex.Lock()
+	defer app.fileProcessingMutex.Unlock()
+	// Copy through a temporary file so an incomplete save never replaces the chosen file.
+	if fileSavingError := copyFileToComputer(sourcePath, destinationPath, sourceInformation.Mode()); fileSavingError != nil {
+		return "", fileSavingError
+	}
+	return destinationPath, nil
+}
+
+// copyFileToComputer writes a complete temporary copy before atomically replacing the chosen destination.
+func copyFileToComputer(sourcePath string, destinationPath string, sourceMode os.FileMode) error {
+	// Open the source only after the caller holds the workspace processing lock.
+	sourceFile, sourceOpeningError := os.Open(sourcePath)
+	if sourceOpeningError != nil {
+		return sourceOpeningError
+	}
+	defer sourceFile.Close()
+	// Create the temporary output beside the requested destination for an atomic rename.
+	destinationDirectory := filepath.Dir(destinationPath)
+	temporaryFile, temporaryFileError := os.CreateTemp(destinationDirectory, ".filesync-download-*")
+	if temporaryFileError != nil {
+		return temporaryFileError
+	}
+	temporaryPath := temporaryFile.Name()
+	defer os.Remove(temporaryPath)
+	// Stream source bytes to disk and preserve the source permission mode when possible.
+	if _, copyError := io.Copy(temporaryFile, sourceFile); copyError != nil {
+		temporaryFile.Close()
+		return copyError
+	}
+	if permissionError := temporaryFile.Chmod(sourceMode.Perm()); permissionError != nil {
+		temporaryFile.Close()
+		return permissionError
+	}
+	if closeError := temporaryFile.Close(); closeError != nil {
+		return closeError
+	}
+	// Move any existing destination aside only after the replacement copy is complete.
+	backupPath := ""
+	if destinationInformation, destinationStatError := os.Stat(destinationPath); destinationStatError == nil {
+		// Reject a folder selection because only a file can be replaced safely.
+		if destinationInformation.IsDir() {
+			return fmt.Errorf("choose a file name, not a folder")
+		}
+		backupFile, backupCreationError := os.CreateTemp(destinationDirectory, ".filesync-backup-*")
+		if backupCreationError != nil {
+			return backupCreationError
+		}
+		backupPath = backupFile.Name()
+		if closeError := backupFile.Close(); closeError != nil {
+			return closeError
+		}
+		if removeError := os.Remove(backupPath); removeError != nil {
+			return removeError
+		}
+		if backupMoveError := os.Rename(destinationPath, backupPath); backupMoveError != nil {
+			return backupMoveError
+		}
+		defer os.Remove(backupPath)
+	} else if !os.IsNotExist(destinationStatError) {
+		return destinationStatError
+	}
+	// Publish the completed copy and restore the prior file if publishing fails.
+	if replaceError := os.Rename(temporaryPath, destinationPath); replaceError != nil {
+		if backupPath != "" {
+			_ = os.Rename(backupPath, destinationPath)
+		}
+		return replaceError
+	}
+	return nil
 }

@@ -7,6 +7,8 @@ import {fsnotify} from '../models';
 
 export function AddFiles():Promise<main.FileImportResult>;
 
+export function ArchiveSyncedFile(arg1:string):Promise<void>;
+
 export function CheckArchive():Promise<main.ArchiveCheckSummary>;
 
 export function ChunkFile(arg1:string):Promise<Array<main.Chunk>>;
@@ -45,6 +47,8 @@ export function HandleFileEvent(arg1:fsnotify.Event):Promise<void>;
 
 export function ListSyncedFiles():Promise<Array<main.SyncedFile>>;
 
+export function OpenSyncedFilesFolder():Promise<void>;
+
 export function PullFile(arg1:string,arg2:string):Promise<main.SyncResult>;
 
 export function ReconstructFile(arg1:string):Promise<void>;
@@ -56,6 +60,8 @@ export function ResolveConflict(arg1:number,arg2:string):Promise<main.ConflictRe
 export function RestoreArchivedFile(arg1:number):Promise<string>;
 
 export function SaveArchiveSettings(arg1:string):Promise<void>;
+
+export function SaveSyncedFileToComputer(arg1:string):Promise<string>;
 
 export function ScheduleFileProcessing(arg1:string):Promise<void>;
 

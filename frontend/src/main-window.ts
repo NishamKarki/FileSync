@@ -5,7 +5,10 @@
 // Go functions from app.go that Wails makes available to the frontend
 import {
     AddFiles,
+    ArchiveSyncedFile,
     ListSyncedFiles,
+    OpenSyncedFilesFolder,
+    SaveSyncedFileToComputer,
     DiscoverDevices,
     SendFile,
     SyncFile,
@@ -15,7 +18,6 @@ import {
     SetChunkSize,
     GetAutoSync,
     SetAutoSync,
-    SetAutoSyncTarget,
     GetFileSyncStatuses,
     ConfigureCoordinator,
     GetRegistrationStatus,
@@ -40,6 +42,7 @@ import {
     Download,
     File as FileIcon,
     FolderSync,
+    MoreHorizontal,
     Network,
     Plus,
     RefreshCw,
@@ -90,6 +93,22 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                     <span>Settings</span>
                 </button>
             </nav>
+            <details id="live-activity-card" class="activity-card sidebar-activity-card" open>
+                <summary class="activity-summary">
+                    <span class="activity-title-group">
+                        <span id="activity-icon" class="icon-slot-16"></span>
+                        <span>Live Activity</span>
+                    </span>
+                    <span class="activity-pulse">Live</span>
+                </summary>
+                <div class="activity-body">
+                    <p id="recent-activity">No recent activity</p>
+                    <details id="transfer-error-details" hidden>
+                        <summary>Technical details</summary>
+                        <pre id="transfer-error-text"></pre>
+                    </details>
+                </div>
+            </details>
             <section class="local-node-card" aria-label="Local FileSync node">
                 <span class="local-node-label">LOCAL NODE</span>
                 <strong id="sidebar-device-name">Loading device...</strong>
@@ -128,7 +147,62 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                 <section class="file-details">
                     <div class="file-table-bar">
                         <p id="file-list-status" role="status"></p>
-                        <span id="chunk-size-readout" class="chunk-size-readout">Chunk: 4 KiB</span>
+                        <div class="file-table-tools">
+                            <label class="file-search" for="file-search-input">
+                                <span id="file-search-icon" class="icon-slot-16"></span>
+                                <span class="sr-only">Search Synced Files</span>
+                                <input id="file-search-input" type="search" placeholder="Search files" autocomplete="off">
+                            </label>
+                            <details class="file-filter-menu">
+                                <summary id="file-filter-summary">
+                                    <span id="file-filter-icon" class="icon-slot-16"></span>
+                                    <span>Filters</span>
+                                </summary>
+                                <div class="file-filter-popover">
+                                    <label for="file-status-filter-input">Sync status
+                                        <select id="file-status-filter-input"><option value="">All statuses</option></select>
+                                    </label>
+                                    <label for="file-type-filter-input">File type
+                                        <select id="file-type-filter-input">
+                                            <option value="">All types</option>
+                                            <option value="document">Documents</option>
+                                            <option value="spreadsheet">Spreadsheets</option>
+                                            <option value="pdf">PDFs</option>
+                                            <option value="image">Images</option>
+                                            <option value="video">Videos</option>
+                                            <option value="archive">Archives</option>
+                                            <option value="other">Other files</option>
+                                        </select>
+                                    </label>
+                                    <label for="file-date-filter-input">Date modified
+                                        <select id="file-date-filter-input">
+                                            <option value="all">All dates</option>
+                                            <option value="today">Today</option>
+                                            <option value="week">Last 7 days</option>
+                                            <option value="month">Last 30 days</option>
+                                            <option value="custom">Custom range</option>
+                                        </select>
+                                    </label>
+                                    <div id="custom-date-range" class="custom-date-range" hidden>
+                                        <label for="file-date-start">From <input id="file-date-start" type="date"></label>
+                                        <label for="file-date-end">To <input id="file-date-end" type="date"></label>
+                                    </div>
+                                    <label for="file-size-filter-input">File size
+                                        <select id="file-size-filter-input">
+                                            <option value="">All sizes</option>
+                                            <option value="small">Under 10 MB</option>
+                                            <option value="medium">10–100 MB</option>
+                                            <option value="large">Over 100 MB</option>
+                                        </select>
+                                    </label>
+                                </div>
+                            </details>
+                            <button id="refresh-files-button" class="table-icon-button" type="button" title="Reload the Synced Files list">
+                                <span id="refresh-files-icon" class="icon-slot-16"></span>
+                                <span id="refresh-files-label">Refresh</span>
+                            </button>
+                            <span id="chunk-size-readout" class="chunk-size-readout">Chunk: 4 KiB</span>
+                        </div>
                     </div>
                     <div id="file-table-scroll" class="file-table-scroll" tabindex="0" role="region" aria-label="Files in Synced Files, scroll to view more">
                         <table class="file-table">
@@ -139,10 +213,15 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                                     <th>Status</th>
                                     <th>Size</th>
                                     <th>Modified</th>
+                                    <th><span class="sr-only">File actions</span></th>
                                 </tr>
                             </thead>
                             <tbody id="synced-file-list"></tbody>
                         </table>
+                    </div>
+                    <div id="file-refresh-overlay" class="file-refresh-overlay" role="status" aria-live="polite" hidden>
+                        <span class="file-refresh-spinner" aria-hidden="true"></span>
+                        <span>Refreshing Synced Files folder…</span>
                     </div>
                     <div id="file-empty-state" class="file-empty-state" hidden>
                         <span id="empty-state-icon" class="icon-slot-16 empty-icon-slot"></span>
@@ -153,6 +232,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                         </button>
                     </div>
                 </section>
+                <div id="workspace-activity-anchor"></div>
                 <section id="sync-destination-section" class="sync-destination-section">
                     <div class="destination-heading">
                         <span id="selected-file-count" class="selection-pill">0 files selected</span>
@@ -209,22 +289,6 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                         </details>
                     </div>
                 </section>
-                <details class="activity-card" open>
-                    <summary class="activity-summary">
-                        <span class="activity-title-group">
-                            <span id="activity-icon" class="icon-slot-16"></span>
-                            <span>Live Activity</span>
-                        </span>
-                        <span class="activity-pulse">Live</span>
-                    </summary>
-                    <div class="activity-body">
-                        <p id="recent-activity">No recent activity</p>
-                        <details id="transfer-error-details" hidden>
-                            <summary>Technical details</summary>
-                            <pre id="transfer-error-text"></pre>
-                        </details>
-                    </div>
-                </details>
             </main>
             <main id="connections-panel" class="app-tab-panel" aria-labelledby="connections-tab" hidden>
                 <div class="connections-heading">
@@ -323,6 +387,29 @@ mountIcon('#whole-file-icon', Send, { size: 15 });
 mountIcon('#activity-icon', Activity, { size: 14 });
 mountIcon('#search-coord-icon', Search, { size: 15 });
 mountIcon('#refresh-devices-icon', RefreshCw, { size: 15 });
+mountIcon('#file-search-icon', Search, { size: 14 });
+mountIcon('#refresh-files-icon', RefreshCw, { size: 15 });
+mountIcon('#file-filter-icon', SlidersHorizontal, { size: 14 });
+
+const liveActivityCard = document.getElementById('live-activity-card');
+const workspaceActivityAnchor = document.getElementById('workspace-activity-anchor');
+const localNodeCard = document.querySelector('.local-node-card');
+const responsiveActivityMediaQuery = window.matchMedia('(max-width: 720px)');
+
+// placeLiveActivity keeps activity in the sidebar on desktop and in the workspace on compact layouts.
+function placeLiveActivity() {
+    if (!liveActivityCard || !workspaceActivityAnchor || !localNodeCard) return;
+    // Keep the sidebar navigation compact on small screens by moving activity above the transfer dock.
+    if (responsiveActivityMediaQuery.matches) {
+        workspaceActivityAnchor.appendChild(liveActivityCard);
+        return;
+    }
+    // Keep the activity feed in the requested sidebar space above the local-node summary.
+    localNodeCard.parentElement?.insertBefore(liveActivityCard, localNodeCard);
+}
+
+placeLiveActivity();
+responsiveActivityMediaQuery.addEventListener('change', placeLiveActivity);
 
 // Rabindra Neupane
 // Switches between the Sync Workspace and Connections panels and updates tab accessibility state.
@@ -1264,8 +1351,7 @@ async function syncAutoSyncSetting() {
     if (!autoSyncCheckbox) return;
     const syncTarget = selectedDeviceID === '__all__' ? 'all' : (selectedDeviceAddress ?? '');
     try {
-        await SetAutoSyncTarget(syncTarget);
-        await SetAutoSync(autoSyncCheckbox.checked);
+        await SetAutoSync(autoSyncCheckbox.checked, syncTarget);
     } catch (autoSyncError) {
         if (recentFileActivity) recentFileActivity.textContent = `Could not update auto-sync: ${autoSyncError}`;
     }
@@ -1436,8 +1522,26 @@ wholeFileButton?.addEventListener('click', () => { void transferSelectedFiles(tr
 // Rabindra Neupane
 // File picker implementation: Nisham Karki. Working-folder selection: Rabindra Neupane.
 const selectFileButton = document.querySelector<HTMLButtonElement>('#select-file-button');
+const fileSearchInput = document.querySelector<HTMLInputElement>('#file-search-input');
+const fileStatusFilterInput = document.querySelector<HTMLSelectElement>('#file-status-filter-input');
+const fileDateFilterInput = document.querySelector<HTMLSelectElement>('#file-date-filter-input');
+const fileTypeFilterInput = document.querySelector<HTMLSelectElement>('#file-type-filter-input');
+const fileSizeFilterInput = document.querySelector<HTMLSelectElement>('#file-size-filter-input');
+const customDateRange = document.querySelector<HTMLElement>('#custom-date-range');
+const fileDateStartInput = document.querySelector<HTMLInputElement>('#file-date-start');
+const fileDateEndInput = document.querySelector<HTMLInputElement>('#file-date-end');
+const fileFilterSummary = document.querySelector<HTMLElement>('#file-filter-summary span:last-child');
+const refreshFilesButton = document.querySelector<HTMLButtonElement>('#refresh-files-button');
+const refreshFilesLabel = document.querySelector<HTMLElement>('#refresh-files-label');
+const fileDetailsPanel = document.querySelector<HTMLElement>('.file-details');
+const fileRefreshOverlay = document.querySelector<HTMLElement>('#file-refresh-overlay');
 let fileListRefreshing = false;
 let fileListSignature = '';
+let fileSearchTerm = '';
+let fileStatusFilter = '';
+let fileDateFilter = 'all';
+let fileTypeFilter = '';
+let fileSizeFilter = '';
 
 // Rabindra Neupane
 // Caps the file table scroll height to six visible rows.
@@ -1446,7 +1550,10 @@ function sizeFileList() {
     const filesTableElement = document.querySelector<HTMLTableElement>('.file-table');
     if (!scrollViewport || !filesTableElement) return;
     const tableRows = filesTableElement.tBodies[0]?.rows;
-    if (!tableRows?.length) return;
+    if (!tableRows?.length) {
+        scrollViewport.style.maxHeight = '';
+        return;
+    }
     const lastVisibleRow = tableRows[Math.min(6, tableRows.length) - 1];
     const visibleHeight = lastVisibleRow.getBoundingClientRect().bottom - filesTableElement.getBoundingClientRect().top;
     scrollViewport.style.maxHeight = `${Math.ceil(visibleHeight)}px`;
@@ -1494,6 +1601,227 @@ function formatModifiedTime(timestampValue: string): string {
     return Number.isNaN(modifiedDate.getTime()) ? timestampValue : modifiedDate.toLocaleString();
 }
 
+// matchesModifiedDate applies the selected local-time date range to one file timestamp.
+function matchesModifiedDate(timestampValue: string): boolean {
+    // Keep every file visible when no date range is selected.
+    if (fileDateFilter === 'all') return true;
+    // Exclude an invalid timestamp only when a date filter requires a valid date.
+    const modifiedDate = new Date(timestampValue);
+    if (Number.isNaN(modifiedDate.getTime())) return false;
+    // Compare inclusive local start and end dates when the user selects a custom range.
+    if (fileDateFilter === 'custom') {
+        const startDate = fileDateStartInput?.value ? new Date(`${fileDateStartInput.value}T00:00:00`) : null;
+        const endDate = fileDateEndInput?.value ? new Date(`${fileDateEndInput.value}T23:59:59.999`) : null;
+        return (!startDate || modifiedDate >= startDate) && (!endDate || modifiedDate <= endDate);
+    }
+    // Compare against the start of today in the current device time zone.
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (fileDateFilter === 'today') return modifiedDate >= startOfToday;
+    // Use rolling local-time windows for the week and month options.
+    const daysToSubtract = fileDateFilter === 'week' ? 7 : 30;
+    const rangeStart = new Date(startOfToday);
+    rangeStart.setDate(rangeStart.getDate() - daysToSubtract);
+    return modifiedDate >= rangeStart;
+}
+
+// fileCategory groups common extensions without asking the backend to infer a file's contents.
+function fileCategory(fileName: string): string {
+    const extension = fileName.includes('.') ? fileName.slice(fileName.lastIndexOf('.')).toLowerCase() : '';
+    if (['.txt', '.doc', '.docx', '.rtf', '.odt', '.md'].includes(extension)) return 'document';
+    if (['.csv', '.xls', '.xlsx', '.ods'].includes(extension)) return 'spreadsheet';
+    if (extension === '.pdf') return 'pdf';
+    if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg'].includes(extension)) return 'image';
+    if (['.mp4', '.mov', '.avi', '.mkv', '.webm'].includes(extension)) return 'video';
+    if (['.zip', '.rar', '.7z', '.tar', '.gz'].includes(extension)) return 'archive';
+    return 'other';
+}
+
+// matchesFileSize applies the selected byte range using binary megabyte boundaries.
+function matchesFileSize(sizeBytes: number): boolean {
+    const tenMegabytes = 10 * 1024 * 1024;
+    const hundredMegabytes = 100 * 1024 * 1024;
+    if (fileSizeFilter === 'small') return sizeBytes < tenMegabytes;
+    if (fileSizeFilter === 'medium') return sizeBytes >= tenMegabytes && sizeBytes <= hundredMegabytes;
+    if (fileSizeFilter === 'large') return sizeBytes > hundredMegabytes;
+    return true;
+}
+
+// updateFileFilterSummary shows when one or more optional filters are narrowing the list.
+function updateFileFilterSummary() {
+    if (!fileFilterSummary) return;
+    const activeCount = [fileStatusFilter, fileTypeFilter, fileSizeFilter, fileDateFilter !== 'all' ? fileDateFilter : ''].filter(Boolean).length;
+    fileFilterSummary.textContent = activeCount ? `Filters (${activeCount})` : 'Filters';
+}
+
+// renderFileStatusFilter keeps the status choices synchronized with FileSync's actual file states.
+function renderFileStatusFilter(fileStatuses: Record<string, string>) {
+    if (!fileStatusFilterInput) return;
+    // Read and sort the current statuses so the dropdown does not assume fixed backend wording.
+    const availableStatuses = [...new Set(Object.values(fileStatuses).filter(Boolean))].sort((firstStatus, secondStatus) => firstStatus.localeCompare(secondStatus));
+    // Reset a filter that no longer appears in the current workspace.
+    if (fileStatusFilter && !availableStatuses.includes(fileStatusFilter)) fileStatusFilter = '';
+    // Rebuild the compact native control using the preserved or cleared selection.
+    fileStatusFilterInput.replaceChildren(new Option('All statuses', ''));
+    for (const status of availableStatuses) fileStatusFilterInput.appendChild(new Option(status, status));
+    fileStatusFilterInput.value = fileStatusFilter;
+}
+
+let activeFileActionsMenu: HTMLDivElement | null = null;
+let activeFileActionsButton: HTMLButtonElement | null = null;
+
+// closeFileActionsMenu removes the currently open per-file overflow menu.
+function closeFileActionsMenu() {
+    activeFileActionsMenu?.remove();
+    if (activeFileActionsButton) activeFileActionsButton.setAttribute('aria-expanded', 'false');
+    activeFileActionsMenu = null;
+    activeFileActionsButton = null;
+}
+
+// selectSingleFile makes an overflow action operate on exactly the chosen table row.
+function selectSingleFile(fileName: string) {
+    selectedFileNames.clear();
+    selectedFileNames.add(fileName);
+    selectionSource = 'File actions';
+    updateFileSelection();
+}
+
+// pullSingleFile fetches the selected file from the one currently selected peer.
+async function pullSingleFile(fileName: string) {
+    if (!selectedDeviceAddress || selectedDeviceID === '__all__') {
+        if (recentFileActivity) recentFileActivity.textContent = 'Choose one online device before fetching a file.';
+        return;
+    }
+    setTransferBusy(true);
+    try {
+        const pullResult = await PullFile(selectedDeviceAddress, fileName);
+        if (recentFileActivity) {
+            recentFileActivity.textContent = pullResult.keepLocal
+                ? `${fileName}: this device already has the newer version.`
+                : pullResult.conflictFile
+                    ? `${fileName}: conflict preserved at ${pullResult.conflictFile}.`
+                    : `${fileName}: fetched ${pullResult.chunksSent}/${pullResult.totalChunks} chunks from the selected peer.`;
+        }
+        await refreshSyncedFiles();
+    } catch (pullError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Could not fetch ${fileName}: ${friendlyTransferError(pullError)}`;
+    } finally {
+        setTransferBusy(false);
+    }
+}
+
+// reconstructSingleFile rebuilds the cached file and verifies its chunk hashes.
+async function reconstructSingleFile(fileName: string) {
+    setTransferBusy(true);
+    try {
+        await ReconstructFile(fileName);
+        if (recentFileActivity) recentFileActivity.textContent = `${fileName}: reconstructed and SHA-256 verified in Reconstructed Files.`;
+    } catch (reconstructionError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Could not verify ${fileName}: ${reconstructionError}`;
+    } finally {
+        setTransferBusy(false);
+    }
+}
+
+// archiveSingleFile keeps a protected archive copy before removing the workspace file.
+async function archiveSingleFile(fileName: string) {
+    if (!window.confirm(`Archive ${fileName}? The file will leave Synced Files but remain restorable from Archive.`)) return;
+    try {
+        await ArchiveSyncedFile(fileName);
+        selectedFileNames.delete(fileName);
+        updateFileSelection();
+        await refreshSyncedFiles();
+        if (recentFileActivity) recentFileActivity.textContent = `${fileName}: archived and removed from Synced Files.`;
+    } catch (archiveError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Could not archive ${fileName}: ${archiveError}`;
+    }
+}
+
+// saveSingleFileToComputer copies one file through the native Save dialog without removing it from FileSync.
+async function saveSingleFileToComputer(fileName: string) {
+    try {
+        const savedPath = await SaveSyncedFileToComputer(fileName);
+        if (recentFileActivity) recentFileActivity.textContent = savedPath
+            ? `${fileName}: saved to ${savedPath}.`
+            : `${fileName}: save canceled.`;
+    } catch (saveError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Could not save ${fileName}: ${saveError}`;
+    }
+}
+
+// createFileActionButton builds one compact menu item with an optional unavailable hint.
+function createFileActionButton(label: string, disabled: boolean, hint: string, action: () => void) {
+    const menuButton = document.createElement('button');
+    menuButton.type = 'button';
+    menuButton.className = 'file-actions-item';
+    menuButton.textContent = label;
+    menuButton.disabled = disabled;
+    menuButton.title = disabled ? hint : label;
+    menuButton.addEventListener('click', () => {
+        if (menuButton.disabled) return;
+        closeFileActionsMenu();
+        action();
+    });
+    return menuButton;
+}
+
+// openFileActionsMenu displays real single-file actions without clipping inside the table.
+function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string) {
+    if (activeFileActionsButton === actionButton) {
+        closeFileActionsMenu();
+        return;
+    }
+    closeFileActionsMenu();
+    const hasSpecificPeer = Boolean(selectedDeviceAddress) && selectedDeviceID !== '__all__';
+    const canSync = !transferInProgress && localRegistrationIsReady && Boolean(selectedDeviceAddress);
+    const canFetch = !transferInProgress && localRegistrationIsReady && hasSpecificPeer;
+    const menu = document.createElement('div');
+    menu.className = 'file-actions-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', `Actions for ${fileName}`);
+    menu.append(
+        createFileActionButton('Sync now', !canSync, 'Choose an online destination to sync this file.', () => {
+            selectSingleFile(fileName);
+            void transferSelectedFiles(false);
+        }),
+        createFileActionButton('Fetch latest from peer', !canFetch, 'Choose one specific online device to fetch this file.', () => {
+            selectSingleFile(fileName);
+            void pullSingleFile(fileName);
+        }),
+        createFileActionButton('Reconstruct and verify', transferInProgress, 'Wait for the current transfer to finish.', () => {
+            selectSingleFile(fileName);
+            void reconstructSingleFile(fileName);
+        }),
+        createFileActionButton('Open Synced Files folder', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+            void OpenSyncedFilesFolder().catch(folderError => {
+                if (recentFileActivity) recentFileActivity.textContent = `Could not open Synced Files: ${folderError}`;
+            });
+        }),
+        createFileActionButton('Save to computer', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+            void saveSingleFileToComputer(fileName);
+        }),
+        createFileActionButton('Delete from workspace (archive first)', transferInProgress, 'Wait for the current transfer to finish.', () => {
+            void archiveSingleFile(fileName);
+        }),
+    );
+    document.body.appendChild(menu);
+    const buttonBounds = actionButton.getBoundingClientRect();
+    const menuBounds = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(buttonBounds.right - menuBounds.width, window.innerWidth - menuBounds.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(buttonBounds.bottom + 6, window.innerHeight - menuBounds.height - 8))}px`;
+    actionButton.setAttribute('aria-expanded', 'true');
+    activeFileActionsMenu = menu;
+    activeFileActionsButton = actionButton;
+    menu.querySelector<HTMLButtonElement>('.file-actions-item:not(:disabled)')?.focus();
+}
+
+// Close the overflow menu when focus moves outside its button and surface.
+document.addEventListener('pointerdown', pointerEvent => {
+    const target = pointerEvent.target;
+    if (target instanceof Node && !activeFileActionsMenu?.contains(target) && !activeFileActionsButton?.contains(target)) closeFileActionsMenu();
+});
+document.addEventListener('keydown', keyEvent => { if (keyEvent.key === 'Escape') closeFileActionsMenu(); });
+
 // Rabindra Neupane
 // Loads files and sync statuses from Go and re-renders the workspace table only when changed.
 async function refreshSyncedFiles() {
@@ -1510,12 +1838,24 @@ async function refreshSyncedFiles() {
             if (!syncedFiles.some(syncedFile => syncedFile.name === fileName)) selectedFileNames.delete(fileName);
         }
         updateFileSelection();
-        const tableSignature = JSON.stringify({ syncedFiles, fileStatuses });
+        // Keep the status choices current before filtering the visible file rows.
+        renderFileStatusFilter(fileStatuses);
+        // Filter visible rows without changing the complete workspace file list.
+        const filteredSyncedFiles = syncedFiles.filter(syncedFile => {
+            const syncStatus = fileStatuses[syncedFile.name] || 'Local only';
+            return syncedFile.name.toLocaleLowerCase().includes(fileSearchTerm)
+                && (!fileStatusFilter || syncStatus === fileStatusFilter)
+                && matchesModifiedDate(syncedFile.modified)
+                && (!fileTypeFilter || fileCategory(syncedFile.name) === fileTypeFilter)
+                && matchesFileSize(syncedFile.size);
+        });
+        const tableSignature = JSON.stringify({ syncedFiles, fileStatuses, fileSearchTerm, fileStatusFilter, fileDateFilter, fileTypeFilter, fileSizeFilter, customDateStart: fileDateStartInput?.value, customDateEnd: fileDateEndInput?.value });
         if (tableSignature !== fileListSignature) {
             const fileTableBody = document.getElementById('synced-file-list');
             if (!fileTableBody) return;
+            closeFileActionsMenu();
             fileTableBody.replaceChildren();
-            for (const syncedFile of syncedFiles) {
+            for (const syncedFile of filteredSyncedFiles) {
                 const fileRow = document.createElement('tr');
                 const checkboxCell = document.createElement('td');
                 const nameCell = document.createElement('td');
@@ -1557,7 +1897,34 @@ async function refreshSyncedFiles() {
                     }
                     fileRow.appendChild(tableCell);
                 }
+                // Add a compact overflow trigger for safe actions on this single file.
+                const actionsCell = document.createElement('td');
+                actionsCell.className = 'file-actions-cell';
+                const actionsButton = document.createElement('button');
+                actionsButton.type = 'button';
+                actionsButton.className = 'file-actions-trigger';
+                actionsButton.setAttribute('aria-label', `Actions for ${syncedFile.name}`);
+                actionsButton.setAttribute('aria-haspopup', 'menu');
+                actionsButton.setAttribute('aria-expanded', 'false');
+                actionsButton.appendChild(createLucideIcon(MoreHorizontal, { size: 16 }));
+                actionsButton.addEventListener('click', clickEvent => {
+                    // Prevent the table selection handler from changing the selected files.
+                    clickEvent.stopPropagation();
+                    openFileActionsMenu(actionsButton, syncedFile.name);
+                });
+                actionsCell.appendChild(actionsButton);
+                fileRow.appendChild(actionsCell);
                 fileTableBody.appendChild(fileRow);
+            }
+            // Explain an empty filtered result without treating the workspace itself as empty.
+            if (filteredSyncedFiles.length === 0 && syncedFiles.length > 0) {
+                const noMatchesRow = document.createElement('tr');
+                const noMatchesCell = document.createElement('td');
+                noMatchesCell.colSpan = 6;
+                noMatchesCell.className = 'file-filter-empty';
+                noMatchesCell.textContent = 'No files match the current search and filter.';
+                noMatchesRow.appendChild(noMatchesCell);
+                fileTableBody.appendChild(noMatchesRow);
             }
             sizeFileList();
             fileListSignature = tableSignature;
@@ -1566,13 +1933,109 @@ async function refreshSyncedFiles() {
         const emptyState = document.getElementById('file-empty-state');
         if (tableScroll) tableScroll.hidden = syncedFiles.length === 0;
         if (emptyState) emptyState.hidden = syncedFiles.length > 0;
-        if (fileListStatus) fileListStatus.textContent = syncedFiles.length ? `${syncedFiles.length} file(s) available` : '0 files in Synced Files';
+        if (fileListStatus) {
+            fileListStatus.textContent = (fileSearchTerm || fileStatusFilter || fileDateFilter !== 'all' || fileTypeFilter || fileSizeFilter) && syncedFiles.length
+                ? `${filteredSyncedFiles.length} of ${syncedFiles.length} file(s) shown`
+                : syncedFiles.length ? `${syncedFiles.length} file(s) available` : '0 files in Synced Files';
+        }
     } catch (fileListError) {
         if (fileListStatus) fileListStatus.textContent = `Cannot load Synced Files: ${fileListError}`;
     } finally {
         fileListRefreshing = false;
     }
 }
+
+// Filter the visible file rows immediately while preserving the existing selected files.
+fileSearchInput?.addEventListener('input', () => {
+    fileSearchTerm = fileSearchInput.value.trim().toLocaleLowerCase();
+    fileListSignature = '';
+    void refreshSyncedFiles();
+});
+
+// Apply a selected status filter without changing the currently selected files.
+fileStatusFilterInput?.addEventListener('change', () => {
+    fileStatusFilter = fileStatusFilterInput.value;
+    updateFileFilterSummary();
+    fileListSignature = '';
+    void refreshSyncedFiles();
+});
+
+// Apply a local-time modified-date range without changing the selected files.
+fileDateFilterInput?.addEventListener('change', () => {
+    fileDateFilter = fileDateFilterInput.value;
+    if (customDateRange) customDateRange.hidden = fileDateFilter !== 'custom';
+    updateFileFilterSummary();
+    fileListSignature = '';
+    void refreshSyncedFiles();
+});
+
+// Apply extension-based categories without examining or modifying file contents.
+fileTypeFilterInput?.addEventListener('change', () => {
+    fileTypeFilter = fileTypeFilterInput.value;
+    updateFileFilterSummary();
+    fileListSignature = '';
+    void refreshSyncedFiles();
+});
+
+// Apply the selected byte range to the visible file list.
+fileSizeFilterInput?.addEventListener('change', () => {
+    fileSizeFilter = fileSizeFilterInput.value;
+    updateFileFilterSummary();
+    fileListSignature = '';
+    void refreshSyncedFiles();
+});
+
+// Refilter after either custom-range boundary changes.
+for (const dateInput of [fileDateStartInput, fileDateEndInput]) {
+    dateInput?.addEventListener('change', () => {
+        fileListSignature = '';
+        void refreshSyncedFiles();
+    });
+}
+
+// Reload the file list on demand and show a compact in-progress control state.
+refreshFilesButton?.addEventListener('click', async () => {
+    const refreshStartedAt = performance.now();
+    const fileListStatus = document.getElementById('file-list-status');
+    refreshFilesButton.disabled = true;
+    refreshFilesButton.classList.add('is-refreshing');
+    refreshFilesButton.setAttribute('aria-busy', 'true');
+    if (refreshFilesLabel) refreshFilesLabel.textContent = 'Refreshing…';
+    fileDetailsPanel?.classList.add('is-refreshing');
+    if (fileRefreshOverlay) fileRefreshOverlay.hidden = false;
+    if (fileListStatus) fileListStatus.textContent = 'Refreshing Synced Files folder…';
+    // Clear the active filter so refresh restores the complete workspace list.
+    if (fileSearchInput) fileSearchInput.value = '';
+    fileSearchTerm = '';
+    if (fileStatusFilterInput) fileStatusFilterInput.value = '';
+    fileStatusFilter = '';
+    if (fileDateFilterInput) fileDateFilterInput.value = 'all';
+    fileDateFilter = 'all';
+    if (fileTypeFilterInput) fileTypeFilterInput.value = '';
+    fileTypeFilter = '';
+    if (fileSizeFilterInput) fileSizeFilterInput.value = '';
+    fileSizeFilter = '';
+    if (fileDateStartInput) fileDateStartInput.value = '';
+    if (fileDateEndInput) fileDateEndInput.value = '';
+    if (customDateRange) customDateRange.hidden = true;
+    updateFileFilterSummary();
+    fileListSignature = '';
+    try {
+        // Yield twice so Windows WebView paints the folder-wide progress state before the Go call returns.
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        await refreshSyncedFiles();
+        // Keep fast local scans visible long enough for a person to recognize the completed refresh.
+        const remainingFeedbackTime = 400 - (performance.now() - refreshStartedAt);
+        if (remainingFeedbackTime > 0) await new Promise(resolve => window.setTimeout(resolve, remainingFeedbackTime));
+    } finally {
+        refreshFilesButton.disabled = false;
+        refreshFilesButton.classList.remove('is-refreshing');
+        refreshFilesButton.removeAttribute('aria-busy');
+        if (refreshFilesLabel) refreshFilesLabel.textContent = 'Refresh';
+        fileDetailsPanel?.classList.remove('is-refreshing');
+        if (fileRefreshOverlay) fileRefreshOverlay.hidden = true;
+    }
+});
 
 // Rabindra Neupane
 // Opens the native file picker through Go and adds chosen files to Synced Files.

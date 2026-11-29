@@ -6,6 +6,10 @@ export function AddFiles() {
   return window['go']['main']['App']['AddFiles']();
 }
 
+export function ArchiveSyncedFile(arg1) {
+  return window['go']['main']['App']['ArchiveSyncedFile'](arg1);
+}
+
 export function CheckArchive() {
   return window['go']['main']['App']['CheckArchive']();
 }
@@ -82,6 +86,10 @@ export function ListSyncedFiles() {
   return window['go']['main']['App']['ListSyncedFiles']();
 }
 
+export function OpenSyncedFilesFolder() {
+  return window['go']['main']['App']['OpenSyncedFilesFolder']();
+}
+
 export function PullFile(arg1, arg2) {
   return window['go']['main']['App']['PullFile'](arg1, arg2);
 }
@@ -104,6 +112,10 @@ export function RestoreArchivedFile(arg1) {
 
 export function SaveArchiveSettings(arg1) {
   return window['go']['main']['App']['SaveArchiveSettings'](arg1);
+}
+
+export function SaveSyncedFileToComputer(arg1) {
+  return window['go']['main']['App']['SaveSyncedFileToComputer'](arg1);
 }
 
 export function ScheduleFileProcessing(arg1) {

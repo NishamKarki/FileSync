@@ -318,6 +318,34 @@ func (app *App) archiveRemovedFile(filePath string, reason string) error {
 	return nil
 }
 
+// ArchiveSyncedFile preserves a verified copy before removing one file from Synced Files.
+func (app *App) ArchiveSyncedFile(fileName string) error {
+	// Reject paths so the action can archive only direct files in the workspace.
+	if fileName == "" || fileName == "." || fileName == ".." || filepath.Base(fileName) != fileName {
+		return fmt.Errorf("select a valid file name")
+	}
+	filePath := filepath.Join(app.syncFolderPath, fileName)
+	// Confirm that the selected working file still exists before changing metadata.
+	if _, fileInfoError := os.Stat(filePath); fileInfoError != nil {
+		if os.IsNotExist(fileInfoError) {
+			return fmt.Errorf("%s is no longer in Synced Files", fileName)
+		}
+		return fileInfoError
+	}
+	// Serialize with watcher and transfer work so the archive matches a stable local version.
+	app.fileProcessingMutex.Lock()
+	defer app.fileProcessingMutex.Unlock()
+	// Save the verified archive first so a failed archive never removes the working file.
+	if archiveError := app.archiveRemovedFile(filePath, "removed by user"); archiveError != nil {
+		return archiveError
+	}
+	// Remove the workspace copy only after the archive transaction succeeded.
+	if removeError := os.Remove(filePath); removeError != nil && !os.IsNotExist(removeError) {
+		return removeError
+	}
+	return nil
+}
+
 // clearArchivedMark is called when a file shows up again under the same name,
 // so its record counts as active again. Past archive copies are kept.
 func (app *App) clearArchivedMark(fileName string) {
