@@ -37,6 +37,9 @@ type App struct {
 	fileTimers             map[string]*time.Timer // Stores tier for files that are being modified
 	timerMutex             sync.Mutex             // Protects fileTimer from being accessed by multiple go routine at the same time
 	transferMutex          sync.Mutex             // Prevent overlapping outgoing transfers from this app.
+	transferControlMutex   sync.Mutex             // Protects the active outgoing transfer cancellation function.
+	activeTransferCancel   context.CancelFunc     // Cancels the current outgoing transfer when requested by the workspace.
+	transferPaused         atomic.Bool            // Pauses chunk workers between requests without discarding completed chunks.
 	fileProcessingMutex    sync.Mutex             // Serialize watcher processing with remote apply.
 	remoteFileHashes       map[string]string      // Verified remote contents, guarded by fileProcessingMutex.
 	deviceRegistry         *network.DeviceRegistry
@@ -53,6 +56,17 @@ type SyncResult struct {
 	ChunksSent     int    `json:"chunksSent"`
 	ChunkBytesSent int64  `json:"chunkBytesSent"`
 	ConflictFile   string `json:"conflictFile,omitempty"`
+}
+
+// TransferProgress describes one truthful point-in-time update for the active outgoing transfer.
+type TransferProgress struct {
+	FileName    string `json:"fileName"`
+	Address     string `json:"address"`
+	Phase       string `json:"phase"`
+	ChunksSent  int    `json:"chunksSent"`
+	TotalChunks int    `json:"totalChunks"`
+	BytesSent   int64  `json:"bytesSent"`
+	TotalBytes  int64  `json:"totalBytes"`
 }
 
 // Rabindra Neupane
@@ -97,36 +111,60 @@ func (app *App) sendPreparedFile(address, fileName string, whole bool) (syncResu
 		app.recordSyncPerformance(fileName, whole, metadata.FileSize, metadata.ChunkSize, len(chunks),
 			metadataSizeBytes(metadata), prepareTime, transferStart, cpuTimeAtStart, syncResult, syncError)
 	}()
-	requestContext := app.ctx
-	if requestContext == nil {
-		requestContext = context.Background()
+	parentContext := app.ctx
+	if parentContext == nil {
+		parentContext = context.Background()
 	}
+	// Create one cancellable request context for the complete outgoing transfer.
+	requestContext, cancelTransfer := context.WithCancel(parentContext)
+	app.transferControlMutex.Lock()
+	app.activeTransferCancel = cancelTransfer
+	app.transferControlMutex.Unlock()
+	app.transferPaused.Store(false)
+	defer func() {
+		// Release the current control handle after this transfer has completely stopped.
+		cancelTransfer()
+		app.transferControlMutex.Lock()
+		app.activeTransferCancel = nil
+		app.transferControlMutex.Unlock()
+	}()
 	result := &SyncResult{TotalChunks: len(chunks)}
+	// Report preparation completion before network requests begin.
+	app.emitTransferProgress(TransferProgress{FileName: fileName, Address: address, Phase: "Preparing", TotalChunks: len(chunks), TotalBytes: metadata.FileSize})
 	transferClient := app.deviceRegistry.TransferHTTPClient()
 	if whole {
+		// Build the benchmark payload only after the cancellable context is ready.
 		data := make([]byte, 0, metadata.FileSize)
 		for _, chunk := range chunks {
 			data = append(data, chunk.Data...)
 		}
+		app.emitTransferProgress(TransferProgress{FileName: fileName, Address: address, Phase: "Sending whole file", TotalChunks: len(chunks), TotalBytes: metadata.FileSize})
 		fileSendingError := network.SendFile(requestContext, address, metadata, data, transferClient)
 		result.ChunksSent, result.ChunkBytesSent = len(chunks), int64(len(data))
+		app.emitTransferProgress(TransferProgress{FileName: fileName, Address: address, Phase: "Verifying", ChunksSent: result.ChunksSent, TotalChunks: len(chunks), BytesSent: result.ChunkBytesSent, TotalBytes: metadata.FileSize})
 		return app.finishOutgoingSync(fileName, metadata, result, fileSendingError)
 	}
+	// Ask the receiver which content blocks are missing before uploads begin.
 	transferPlan, transferStartError := network.StartChunkTransfer(requestContext, address, metadata, transferClient)
 	if transferStartError != nil {
 		return nil, fmt.Errorf("start incremental sync: %w", transferStartError)
 	}
-	if chunkSendingError := sendNeededChunks(requestContext, transferClient, address, transferPlan.TransferID, transferPlan.NeededChunks, chunks, result); chunkSendingError != nil {
+	app.emitTransferProgress(TransferProgress{FileName: fileName, Address: address, Phase: "Sending chunks", TotalChunks: len(chunks), TotalBytes: metadata.FileSize})
+	if chunkSendingError := sendNeededChunks(requestContext, transferClient, address, transferPlan.TransferID, transferPlan.NeededChunks, chunks, result, app.waitForTransferResume, func(sentChunks int, sentBytes int64) {
+		// Emit bounded real progress from completed chunk uploads.
+		app.emitTransferProgress(TransferProgress{FileName: fileName, Address: address, Phase: "Sending chunks", ChunksSent: sentChunks, TotalChunks: len(chunks), BytesSent: sentBytes, TotalBytes: metadata.FileSize})
+	}); chunkSendingError != nil {
 		return nil, chunkSendingError
 	}
 	// Even an unchanged or empty file needs explicit receiver verification.
+	app.emitTransferProgress(TransferProgress{FileName: fileName, Address: address, Phase: "Verifying", ChunksSent: result.ChunksSent, TotalChunks: len(chunks), BytesSent: result.ChunkBytesSent, TotalBytes: metadata.FileSize})
 	transferCompletionError := network.CompleteChunkTransfer(requestContext, address, transferPlan.TransferID, metadata.FileHash, transferClient)
 	return app.finishOutgoingSync(fileName, metadata, result, transferCompletionError)
 }
 
 // Rabindra Neupane
 // sendNeededChunks uploads missing chunks using a small worker pool so large files reuse connections cleanly.
-func sendNeededChunks(requestContext context.Context, transferClient *http.Client, address, transferID string, needed []int, chunks []Chunk, result *SyncResult) error {
+func sendNeededChunks(requestContext context.Context, transferClient *http.Client, address, transferID string, needed []int, chunks []Chunk, result *SyncResult, waitForResume func(context.Context) error, reportProgress func(int, int64)) error {
 	// Skip uploading when the receiver already has every chunk.
 	if len(needed) == 0 {
 		return nil
@@ -159,6 +197,16 @@ func sendNeededChunks(requestContext context.Context, transferClient *http.Clien
 		go func() {
 			defer uploadWaitGroup.Done()
 			for chunkIndex := range chunkJobs {
+				// Pause safely between chunk requests while retaining prior completed uploads.
+				if pauseError := waitForResume(uploadContext); pauseError != nil {
+					errorMutex.Lock()
+					if firstUploadError == nil {
+						firstUploadError = pauseError
+						cancelUploads()
+					}
+					errorMutex.Unlock()
+					return
+				}
 				if uploadContext.Err() != nil {
 					return
 				}
@@ -172,8 +220,12 @@ func sendNeededChunks(requestContext context.Context, transferClient *http.Clien
 					errorMutex.Unlock()
 					return
 				}
-				sentChunkCount.Add(1)
-				sentChunkBytes.Add(int64(len(chunk.Data)))
+				completedChunks := int(sentChunkCount.Add(1))
+				completedBytes := sentChunkBytes.Add(int64(len(chunk.Data)))
+				// Limit UI events while always reporting the final completed chunk.
+				if reportProgress != nil && (completedChunks == len(needed) || completedChunks%8 == 0) {
+					reportProgress(completedChunks, completedBytes)
+				}
 			}
 		}()
 	}
@@ -182,6 +234,50 @@ func sendNeededChunks(requestContext context.Context, transferClient *http.Clien
 	result.ChunksSent = int(sentChunkCount.Load())
 	result.ChunkBytesSent = sentChunkBytes.Load()
 	return firstUploadError
+}
+
+// SetTransferPaused pauses or resumes chunk uploads for the active outgoing transfer.
+func (app *App) SetTransferPaused(paused bool) {
+	// Store the requested state atomically so every worker sees it before its next chunk.
+	app.transferPaused.Store(paused)
+}
+
+// CancelActiveTransfer stops the current outgoing transfer and keeps completed chunks reusable.
+func (app *App) CancelActiveTransfer() bool {
+	// Read the current cancellation function under the control mutex.
+	app.transferControlMutex.Lock()
+	cancelTransfer := app.activeTransferCancel
+	app.transferControlMutex.Unlock()
+	// Report whether there was an active transfer to stop.
+	if cancelTransfer == nil {
+		return false
+	}
+	// Cancel all request and chunk-worker contexts for this transfer.
+	cancelTransfer()
+	return true
+}
+
+// waitForTransferResume blocks one chunk worker only while the user has paused the transfer.
+func (app *App) waitForTransferResume(requestContext context.Context) error {
+	// Poll the atomic user choice with context cancellation so Pause never prevents Cancel.
+	for app.transferPaused.Load() {
+		select {
+		case <-requestContext.Done():
+			return requestContext.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return requestContext.Err()
+}
+
+// emitTransferProgress sends a best-effort progress event only when the desktop runtime is available.
+func (app *App) emitTransferProgress(progress TransferProgress) {
+	// Keep headless tests and offline backend calls independent from Wails runtime services.
+	if app.ctx == nil || app.ctx.Value("events") == nil {
+		return
+	}
+	// Notify the workspace without changing transfer success or failure behavior.
+	runtime.EventsEmit(app.ctx, "transfer-progress", progress)
 }
 
 // Rabindra Neupane

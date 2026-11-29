@@ -31,12 +31,30 @@ func (app *App) AddFiles() (*FileImportResult, error) {
 	if fileDialogError != nil {
 		return nil, fileDialogError
 	}
+	// Import every path chosen in the system dialog.
+	return app.importFiles(selectedFilePaths), nil
+}
+
+// AddDroppedFiles imports files dropped onto the Sync Workspace.
+func (app *App) AddDroppedFiles(selectedFilePaths []string) *FileImportResult {
+	// Reuse the same safe import workflow as the native file picker.
+	return app.importFiles(selectedFilePaths)
+}
+
+// importFiles copies a set of valid files into Synced Files and reports each result.
+func (app *App) importFiles(selectedFilePaths []string) *FileImportResult {
 	// Create separate result lists for imported files and failed imports.
 	result := &FileImportResult{Names: make([]string, 0), Errors: make([]string, 0)}
 	// Track imported names so the result does not contain duplicates.
 	seen := make(map[string]bool)
 	// Import every file selected in the system dialog.
 	for _, selectedFilePath := range selectedFilePaths {
+		// Reject folders because the current transfer protocol handles files only.
+		fileInformation, fileStatError := os.Stat(selectedFilePath)
+		if fileStatError != nil || !fileInformation.Mode().IsRegular() {
+			result.Errors = append(result.Errors, "Could not import "+filepath.Base(selectedFilePath))
+			continue
+		}
 		// Copy or select this file inside Synced Files.
 		name := app.addSelectedFile(selectedFilePath)
 		// Record a failure or add the successfully imported name once.
@@ -48,7 +66,7 @@ func (app *App) AddFiles() (*FileImportResult, error) {
 		}
 	}
 	// Return all successful imports and individual failures.
-	return result, nil
+	return result
 }
 
 // Rabindra Neupane

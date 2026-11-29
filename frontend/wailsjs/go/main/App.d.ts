@@ -5,9 +5,13 @@ import {network} from '../models';
 import {context} from '../models';
 import {fsnotify} from '../models';
 
+export function AddDroppedFiles(arg1:Array<string>):Promise<main.FileImportResult>;
+
 export function AddFiles():Promise<main.FileImportResult>;
 
 export function ArchiveSyncedFile(arg1:string):Promise<void>;
+
+export function CancelActiveTransfer():Promise<boolean>;
 
 export function CheckArchive():Promise<main.ArchiveCheckSummary>;
 
@@ -70,6 +74,8 @@ export function SendFile(arg1:string,arg2:string):Promise<main.SyncResult>;
 export function SetAutoSync(arg1:boolean,arg2:string):Promise<void>;
 
 export function SetChunkSize(arg1:number):Promise<void>;
+
+export function SetTransferPaused(arg1:boolean):Promise<void>;
 
 export function StartCoordinatorPairing():Promise<network.PairingStatus>;
 

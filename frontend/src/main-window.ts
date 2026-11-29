@@ -5,7 +5,9 @@
 // Go functions from app.go that Wails makes available to the frontend
 import {
     AddFiles,
+    AddDroppedFiles,
     ArchiveSyncedFile,
+    CancelActiveTransfer,
     ListSyncedFiles,
     OpenSyncedFilesFolder,
     SaveSyncedFileToComputer,
@@ -18,6 +20,7 @@ import {
     SetChunkSize,
     GetAutoSync,
     SetAutoSync,
+    SetTransferPaused,
     GetFileSyncStatuses,
     ConfigureCoordinator,
     GetRegistrationStatus,
@@ -28,7 +31,7 @@ import {
 } from '../wailsjs/go/main/App';
 
 // EventsOn listens for events sent from Go, like the file changes from fileWatcher.go
-import { EventsOn } from '../wailsjs/runtime/runtime';
+import { EventsOn, OnFileDrop } from '../wailsjs/runtime/runtime';
 
 import './main-window.css';
 
@@ -46,10 +49,12 @@ import {
     Network,
     Plus,
     RefreshCw,
+    ScrollText,
     Search,
     Send,
     Settings,
     SlidersHorizontal,
+    Terminal,
     Trash2,
     createLucideIcon,
     mountIcon,
@@ -91,6 +96,18 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                 <button id="settings-button" class="sidebar-action" type="button">
                     <span id="nav-settings-icon" class="nav-icon-slot"></span>
                     <span>Settings</span>
+                </button>
+            </nav>
+            <div class="sidebar-section-label">Monitoring</div>
+            <nav class="dashboard-tabs" aria-label="Monitoring sections">
+                <button id="activity-tab" class="dashboard-tab" type="button" aria-controls="activity-panel" aria-selected="false">
+                    <span id="nav-activity-icon" class="nav-icon-slot"></span>
+                    <span>Live Activity</span>
+                    <span class="activity-pulse sidebar-live-dot">Live</span>
+                </button>
+                <button id="system-logs-tab" class="dashboard-tab" type="button" aria-controls="system-logs-panel" aria-selected="false">
+                    <span id="nav-logs-icon" class="nav-icon-slot"></span>
+                    <span>System Logs</span>
                 </button>
             </nav>
             <details id="live-activity-card" class="activity-card sidebar-activity-card" open>
@@ -144,7 +161,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                         </button>
                     </div>
                 </section>
-                <section class="file-details">
+                <section class="file-details" aria-label="Synced Files drop area">
                     <div class="file-table-bar">
                         <p id="file-list-status" role="status"></p>
                         <div class="file-table-tools">
@@ -234,6 +251,19 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                 </section>
                 <div id="workspace-activity-anchor"></div>
                 <section id="sync-destination-section" class="sync-destination-section">
+                    <div id="transfer-progress-panel" class="transfer-progress-panel" hidden>
+                        <div class="transfer-progress-copy">
+                            <strong id="transfer-progress-title">Preparing transfer</strong>
+                            <span id="transfer-progress-detail">Waiting to start</span>
+                        </div>
+                        <div class="transfer-progress-track" role="progressbar" aria-label="Transfer progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                            <span id="transfer-progress-bar"></span>
+                        </div>
+                        <div class="transfer-progress-actions">
+                            <button id="pause-transfer-button" class="dock-secondary-action" type="button">Pause</button>
+                            <button id="cancel-transfer-button" class="dock-danger-action" type="button">Cancel</button>
+                        </div>
+                    </div>
                     <div class="destination-heading">
                         <span id="selected-file-count" class="selection-pill">0 files selected</span>
                         <p id="sync-destination-status" role="status">Choose an online destination.</p>
@@ -288,6 +318,10 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                             </div>
                         </details>
                     </div>
+                    <details id="transfer-queue" class="transfer-queue" hidden>
+                        <summary><span id="transfer-queue-count">Queue</span></summary>
+                        <ul id="transfer-queue-list"></ul>
+                    </details>
                 </section>
             </main>
             <main id="connections-panel" class="app-tab-panel" aria-labelledby="connections-tab" hidden>
@@ -363,6 +397,46 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                     </div>
                 </section>
             </main>
+            <main id="activity-panel" class="app-tab-panel" aria-labelledby="activity-tab" hidden>
+                <div class="activity-panel-header">
+                    <h2>Live Activity Feed</h2>
+                    <p>Real-time file changes, sync events, and transfer progress from this session.</p>
+                </div>
+                <section class="activity-log-section">
+                    <div class="activity-log-controls">
+                        <span id="activity-log-count" class="activity-log-count">0 events</span>
+                        <button id="clear-activity-log" class="btn-secondary btn-small" type="button">Clear</button>
+                    </div>
+                    <div id="activity-log-list" class="activity-log-list">
+                        <div class="activity-log-empty">
+                            <p>No activity yet. File changes, sync transfers, and conflict detections will appear here in real time.</p>
+                        </div>
+                    </div>
+                </section>
+            </main>
+            <main id="system-logs-panel" class="app-tab-panel" aria-labelledby="system-logs-tab" hidden>
+                <div class="activity-panel-header">
+                    <h2>System Logs</h2>
+                    <p>Diagnostic messages, errors, and internal system events.</p>
+                </div>
+                <section class="system-log-section">
+                    <div class="activity-log-controls">
+                        <span id="system-log-count" class="activity-log-count">0 entries</span>
+                        <div class="log-filter-group">
+                            <button class="log-filter-btn is-active" data-log-level="all" type="button">All</button>
+                            <button class="log-filter-btn" data-log-level="error" type="button">Errors</button>
+                            <button class="log-filter-btn" data-log-level="warn" type="button">Warnings</button>
+                            <button class="log-filter-btn" data-log-level="info" type="button">Info</button>
+                        </div>
+                        <button id="clear-system-log" class="btn-secondary btn-small" type="button">Clear</button>
+                    </div>
+                    <div id="system-log-list" class="system-log-list">
+                        <div class="activity-log-empty">
+                            <p>No system logs yet. Errors, warnings, and diagnostic messages will appear here.</p>
+                        </div>
+                    </div>
+                </section>
+            </main>
         </div>
     </div>
 `;
@@ -374,6 +448,8 @@ mountIcon('#nav-connections-icon', Network, { size: 16 });
 mountIcon('#nav-conflicts-icon', AlertTriangle, { size: 16 });
 mountIcon('#nav-archive-icon', Archive, { size: 16 });
 mountIcon('#nav-settings-icon', Settings, { size: 16 });
+mountIcon('#nav-activity-icon', ScrollText, { size: 16 });
+mountIcon('#nav-logs-icon', Terminal, { size: 16 });
 mountIcon('#banner-alert-icon', AlertTriangle, { size: 16 });
 mountIcon('#add-files-icon', Plus, { size: 16 });
 mountIcon('#empty-state-icon', FileIcon, { size: 22, strokeWidth: 1.5 });
@@ -411,33 +487,60 @@ function placeLiveActivity() {
 placeLiveActivity();
 responsiveActivityMediaQuery.addEventListener('change', placeLiveActivity);
 
-// Rabindra Neupane
-// Switches between the Sync Workspace and Connections panels and updates tab accessibility state.
-function showDashboardTab(selectedTab: 'sync' | 'connections') {
-    const syncTabButton = document.querySelector<HTMLButtonElement>('#sync-dashboard-tab');
-    const connectionsTabButton = document.querySelector<HTMLButtonElement>('#connections-tab');
-    const syncPanel = document.getElementById('sync-dashboard-panel');
-    const connectionsPanel = document.getElementById('connections-panel');
-    if (!syncTabButton || !connectionsTabButton || !syncPanel || !connectionsPanel) return;
+type DashboardTab = 'sync' | 'connections' | 'activity' | 'logs';
 
-    const showingSyncWorkspace = selectedTab === 'sync';
-    syncPanel.hidden = !showingSyncWorkspace;
-    connectionsPanel.hidden = showingSyncWorkspace;
-    syncTabButton.classList.toggle('active-tab', showingSyncWorkspace);
-    connectionsTabButton.classList.toggle('active-tab', !showingSyncWorkspace);
-    syncTabButton.setAttribute('aria-selected', String(showingSyncWorkspace));
-    connectionsTabButton.setAttribute('aria-selected', String(!showingSyncWorkspace));
+const dashboardTabConfig: Record<DashboardTab, { tabID: string; panelID: string; title: string; subtitle: string }> = {
+    sync: {
+        tabID: 'sync-dashboard-tab',
+        panelID: 'sync-dashboard-panel',
+        title: 'FileSync Workspace',
+        subtitle: 'Synced Files',
+    },
+    connections: {
+        tabID: 'connections-tab',
+        panelID: 'connections-panel',
+        title: 'Connections & Peers',
+        subtitle: 'Device registration and pairing',
+    },
+    activity: {
+        tabID: 'activity-tab',
+        panelID: 'activity-panel',
+        title: 'Live Activity',
+        subtitle: 'Real-time file changes and sync events',
+    },
+    logs: {
+        tabID: 'system-logs-tab',
+        panelID: 'system-logs-panel',
+        title: 'System Logs',
+        subtitle: 'Diagnostics, warnings, and errors',
+    },
+};
+
+// Rabindra Neupane
+// Switches between workspace, connections, live activity, and system logs panels.
+function showDashboardTab(selectedTab: DashboardTab) {
+    for (const [tabKey, config] of Object.entries(dashboardTabConfig) as [DashboardTab, typeof dashboardTabConfig[DashboardTab]][]) {
+        const isActive = tabKey === selectedTab;
+        const tabButton = document.getElementById(config.tabID);
+        const panel = document.getElementById(config.panelID);
+        if (panel) panel.hidden = !isActive;
+        if (tabButton) {
+            tabButton.classList.toggle('active-tab', isActive);
+            tabButton.setAttribute('aria-selected', String(isActive));
+        }
+    }
+    const activeConfig = dashboardTabConfig[selectedTab];
     const workspaceTitleElement = document.getElementById('workspace-title');
-    if (workspaceTitleElement) workspaceTitleElement.textContent = showingSyncWorkspace ? 'FileSync Workspace' : 'Connections & Peers';
+    if (workspaceTitleElement) workspaceTitleElement.textContent = activeConfig.title;
     const workspaceSubtitleElement = document.getElementById('workspace-subtitle');
-    if (workspaceSubtitleElement) workspaceSubtitleElement.textContent = showingSyncWorkspace
-        ? 'Synced Files'
-        : 'Device registration and pairing';
+    if (workspaceSubtitleElement) workspaceSubtitleElement.textContent = activeConfig.subtitle;
 }
 
 document.getElementById('sync-dashboard-tab')?.addEventListener('click', () => showDashboardTab('sync'));
 document.getElementById('connections-tab')?.addEventListener('click', () => showDashboardTab('connections'));
 document.getElementById('open-connections-button')?.addEventListener('click', () => showDashboardTab('connections'));
+document.getElementById('activity-tab')?.addEventListener('click', () => showDashboardTab('activity'));
+document.getElementById('system-logs-tab')?.addEventListener('click', () => showDashboardTab('logs'));
 
 // Rabindra Neupane
 // Scans the local network for a coordinator when the user clicks Find Coordinator.
@@ -1281,11 +1384,92 @@ const transferErrorDetails = document.querySelector<HTMLDetailsElement>('#transf
 const transferErrorText = document.querySelector<HTMLElement>('#transfer-error-text');
 
 let transferInProgress = false;
+let transferPaused = false;
+let transferCancellationRequested = false;
+
+type TransferProgressEvent = {
+    fileName: string;
+    address: string;
+    phase: string;
+    chunksSent: number;
+    totalChunks: number;
+    bytesSent: number;
+    totalBytes: number;
+};
+
+type TransferQueueEntry = {
+    label: string;
+    state: string;
+};
+
+const transferProgressPanel = document.querySelector<HTMLElement>('#transfer-progress-panel');
+const transferProgressTitle = document.querySelector<HTMLElement>('#transfer-progress-title');
+const transferProgressDetail = document.querySelector<HTMLElement>('#transfer-progress-detail');
+const transferProgressTrack = document.querySelector<HTMLElement>('.transfer-progress-track');
+const transferProgressBar = document.querySelector<HTMLElement>('#transfer-progress-bar');
+const pauseTransferButton = document.querySelector<HTMLButtonElement>('#pause-transfer-button');
+const cancelTransferButton = document.querySelector<HTMLButtonElement>('#cancel-transfer-button');
+const transferQueue = document.querySelector<HTMLDetailsElement>('#transfer-queue');
+const transferQueueCount = document.querySelector<HTMLElement>('#transfer-queue-count');
+const transferQueueList = document.querySelector<HTMLUListElement>('#transfer-queue-list');
+let transferQueueEntries: TransferQueueEntry[] = [];
+
+// Formats byte totals so live transfer details stay readable for large files.
+function formatTransferBytes(byteCount: number): string {
+    if (byteCount < 1024) return `${byteCount} B`;
+    if (byteCount < 1024 * 1024) return `${Math.round(byteCount / 1024)} KiB`;
+    return `${(byteCount / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+// Displays one backend progress update in the compact transfer panel.
+function renderTransferProgress(progress: TransferProgressEvent) {
+    const percent = progress.totalBytes > 0
+        ? Math.min(100, Math.round((progress.bytesSent / progress.totalBytes) * 100))
+        : progress.totalChunks > 0 ? Math.min(100, Math.round((progress.chunksSent / progress.totalChunks) * 100)) : 0;
+    if (transferProgressPanel) transferProgressPanel.hidden = false;
+    if (transferProgressTitle) transferProgressTitle.textContent = `${progress.phase}: ${progress.fileName}`;
+    if (transferProgressDetail) {
+        transferProgressDetail.textContent = progress.totalChunks > 0
+            ? `${progress.chunksSent} of ${progress.totalChunks} chunks · ${formatTransferBytes(progress.bytesSent)} of ${formatTransferBytes(progress.totalBytes)}`
+            : `${formatTransferBytes(progress.bytesSent)} transferred`;
+    }
+    if (transferProgressBar) transferProgressBar.style.width = `${percent}%`;
+    if (transferProgressTrack) transferProgressTrack.setAttribute('aria-valuenow', String(percent));
+}
+
+// Renders each queued file so users can follow multi-file transfers.
+function renderTransferQueue() {
+    if (!transferQueue || !transferQueueList || !transferQueueCount) return;
+    transferQueue.hidden = transferQueueEntries.length === 0;
+    transferQueueCount.textContent = transferQueueEntries.length === 1 ? '1 transfer' : `${transferQueueEntries.length} transfers`;
+    transferQueueList.replaceChildren(...transferQueueEntries.map(queueEntry => {
+        const item = document.createElement('li');
+        const name = document.createElement('span');
+        const state = document.createElement('span');
+        name.textContent = queueEntry.label;
+        state.textContent = queueEntry.state;
+        item.append(name, state);
+        return item;
+    }));
+}
+
+// Updates one queue item after its transfer state changes.
+function setTransferQueueState(label: string, state: string) {
+    const queueEntry = transferQueueEntries.find(entry => entry.label === label);
+    if (queueEntry) queueEntry.state = state;
+    renderTransferQueue();
+}
 
 // Rabindra Neupane
 // Disables transfer action buttons while a sync, pull, or recovery is running.
 function setTransferBusy(isBusy: boolean) {
     transferInProgress = isBusy;
+    if (!isBusy) {
+        transferPaused = false;
+        if (pauseTransferButton) pauseTransferButton.textContent = 'Pause';
+        if (pauseTransferButton) pauseTransferButton.disabled = true;
+        if (cancelTransferButton) cancelTransferButton.disabled = true;
+    }
     updateTransferActionAvailability();
 }
 
@@ -1429,14 +1613,34 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
     const originalButtonLabel = buttonLabelElement?.textContent ?? activeActionButton?.textContent ?? '';
     const transferOutcomes: string[] = [];
     const technicalErrors: string[] = [];
+    transferCancellationRequested = false;
+    transferPaused = false;
+    transferQueueEntries = destinationTargets.flatMap(targetPeer => fileNamesToTransfer.map(fileName => ({
+        label: destinationTargets.length > 1 ? `${fileName} → ${targetPeer.name}` : fileName,
+        state: 'Queued'
+    })));
+    renderTransferQueue();
+    if (transferProgressPanel) transferProgressPanel.hidden = false;
+    if (transferProgressTitle) transferProgressTitle.textContent = wholeFileMode ? 'Preparing whole-file transfer' : 'Preparing incremental sync';
+    if (transferProgressDetail) transferProgressDetail.textContent = 'Waiting to start';
+    if (transferProgressBar) transferProgressBar.style.width = '0%';
+    if (transferProgressTrack) transferProgressTrack.setAttribute('aria-valuenow', '0');
     if (transferErrorDetails) transferErrorDetails.hidden = true;
     if (transferErrorText) transferErrorText.textContent = '';
     setTransferBusy(true);
+    if (pauseTransferButton) pauseTransferButton.disabled = false;
+    if (cancelTransferButton) cancelTransferButton.disabled = false;
     if (buttonLabelElement) buttonLabelElement.textContent = wholeFileMode ? 'Sending whole file...' : 'Syncing...';
     try {
         for (const targetPeer of destinationTargets) {
             const peerPrefix = destinationTargets.length > 1 ? `[${targetPeer.name}] ` : '';
             for (const [fileIndex, fileName] of fileNamesToTransfer.entries()) {
+                const queueLabel = destinationTargets.length > 1 ? `${fileName} → ${targetPeer.name}` : fileName;
+                if (transferCancellationRequested) {
+                    setTransferQueueState(queueLabel, 'Cancelled');
+                    continue;
+                }
+                setTransferQueueState(queueLabel, 'Sending');
                 if (recentFileActivity) recentFileActivity.textContent = [...transferOutcomes, `${peerPrefix}${fileIndex + 1}/${fileNamesToTransfer.length}: ${wholeFileMode ? 'Sending' : 'Syncing'} ${fileName}...`].join('\n');
                 try {
                     const syncResult = wholeFileMode ? await SendFile(targetPeer.address, fileName) : await SyncFile(targetPeer.address, fileName);
@@ -1449,9 +1653,16 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
                             : `Verified on receiver. Sent ${syncResult.chunksSent} of ${syncResult.totalChunks} chunks (${syncResult.chunkBytesSent} bytes of chunk data; excludes metadata and HTTP overhead).`;
                         transferOutcomes.push(`${peerPrefix}${fileName}: ${resultSummary}${syncResult.baseUpdated ? '' : ' Local file changed during transfer; latest edits are not confirmed synced.'}`);
                     }
+                    setTransferQueueState(queueLabel, 'Complete');
                 } catch (transferError) {
-                    transferOutcomes.push(`${peerPrefix}Failed to ${wholeFileMode ? 'send' : 'sync'} ${fileName}: ${friendlyTransferError(transferError)}`);
-                    technicalErrors.push(`${peerPrefix}${fileName}: ${String(transferError ?? 'Unknown transfer error')}`);
+                    if (transferCancellationRequested) {
+                        transferOutcomes.push(`${peerPrefix}${fileName}: transfer cancelled.`);
+                        setTransferQueueState(queueLabel, 'Cancelled');
+                    } else {
+                        transferOutcomes.push(`${peerPrefix}Failed to ${wholeFileMode ? 'send' : 'sync'} ${fileName}: ${friendlyTransferError(transferError)}`);
+                        technicalErrors.push(`${peerPrefix}${fileName}: ${String(transferError ?? 'Unknown transfer error')}`);
+                        setTransferQueueState(queueLabel, 'Failed');
+                    }
                 }
             }
         }
@@ -1466,6 +1677,37 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
         }
     }
 }
+
+// Pauses or resumes the active incremental transfer on the backend.
+pauseTransferButton?.addEventListener('click', async () => {
+    if (!transferInProgress) return;
+    const nextPausedState = !transferPaused;
+    pauseTransferButton.disabled = true;
+    try {
+        await SetTransferPaused(nextPausedState);
+        transferPaused = nextPausedState;
+        pauseTransferButton.textContent = transferPaused ? 'Resume' : 'Pause';
+        if (transferProgressDetail) transferProgressDetail.textContent = transferPaused ? 'Transfer paused. Resume when ready.' : 'Transfer resumed.';
+    } catch (pauseError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Cannot change transfer state: ${friendlyTransferError(pauseError)}`;
+    } finally {
+        pauseTransferButton.disabled = !transferInProgress;
+    }
+});
+
+// Cancels the active backend request and prevents remaining queue items from starting.
+cancelTransferButton?.addEventListener('click', async () => {
+    if (!transferInProgress) return;
+    transferCancellationRequested = true;
+    cancelTransferButton.disabled = true;
+    try {
+        await CancelActiveTransfer();
+        if (transferProgressTitle) transferProgressTitle.textContent = 'Cancelling transfer';
+        if (transferProgressDetail) transferProgressDetail.textContent = 'Stopping the active request and remaining queued files.';
+    } catch (cancelError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Cannot cancel transfer: ${friendlyTransferError(cancelError)}`;
+    }
+});
 
 pullFileButton?.addEventListener('click', async () => {
     if (transferInProgress) return;
@@ -2062,6 +2304,25 @@ async function addFilesToWorkspace(clickedButton = selectFileButton) {
         if (buttonLabelSpan) buttonLabelSpan.textContent = originalButtonLabel;
     }
 }
+
+// Imports files dropped on the Synced Files table through the same backend copy flow.
+async function addDroppedFilesToWorkspace(filePaths: string[]) {
+    if (filePaths.length === 0) return;
+    try {
+        const addResult = await AddDroppedFiles(filePaths);
+        await refreshSyncedFiles();
+        if (addResult.names.length) {
+            selectedFileNames.clear();
+            addResult.names.forEach(fileName => selectedFileNames.add(fileName));
+            selectionSource = 'Dropped files — Synced Files';
+            updateFileSelection();
+            if (recentFileActivity) recentFileActivity.textContent = `${addResult.names.length} file${addResult.names.length === 1 ? '' : 's'} added to Synced Files.`;
+        }
+        if (addResult.errors.length && recentFileActivity) recentFileActivity.textContent = addResult.errors.join('\n');
+    } catch (dropError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Cannot add dropped file: ${friendlyTransferError(dropError)}`;
+    }
+}
 selectFileButton?.addEventListener('click', () => { void addFilesToWorkspace(); });
 document.getElementById('empty-add-files')?.addEventListener('click', clickEvent => {
     void addFilesToWorkspace(clickEvent.currentTarget as HTMLButtonElement);
@@ -2085,7 +2346,218 @@ window.addEventListener('beforeunload', () => window.clearInterval(fileListTimer
 ///// Nisham Karki
 let recentActivites: string[] = [];
 
+type SystemLogLevel = 'info' | 'warn' | 'error';
+
+interface ActivityFeedEntry {
+    timestamp: string;
+    source: string;
+    message: string;
+}
+
+interface SystemLogEntry {
+    timestamp: string;
+    level: SystemLogLevel;
+    message: string;
+}
+
+const MAX_MONITORING_ENTRIES = 200;
+const activityFeedEntries: ActivityFeedEntry[] = [];
+const systemLogEntries: SystemLogEntry[] = [];
+let activeSystemLogFilter: 'all' | SystemLogLevel = 'all';
+
+function formatLogTimestamp(): string {
+    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function renderActivityFeed() {
+    const list = document.getElementById('activity-log-list');
+    const countLabel = document.getElementById('activity-log-count');
+    if (countLabel) {
+        countLabel.textContent = `${activityFeedEntries.length} ${activityFeedEntries.length === 1 ? 'event' : 'events'}`;
+    }
+    if (!list) return;
+    list.replaceChildren();
+    if (activityFeedEntries.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'activity-log-empty';
+        const emptyText = document.createElement('p');
+        emptyText.textContent = 'No activity yet. File changes, sync transfers, and conflict detections will appear here in real time.';
+        empty.appendChild(emptyText);
+        list.appendChild(empty);
+        return;
+    }
+    for (const entry of activityFeedEntries) {
+        const row = document.createElement('div');
+        row.className = 'activity-log-row';
+
+        const timeElement = document.createElement('span');
+        timeElement.className = 'log-timestamp';
+        timeElement.textContent = entry.timestamp;
+
+        const sourceBadge = document.createElement('span');
+        sourceBadge.className = 'activity-source-badge';
+        sourceBadge.textContent = entry.source;
+
+        const messageElement = document.createElement('span');
+        messageElement.className = 'log-message';
+        messageElement.textContent = entry.message;
+
+        row.append(timeElement, sourceBadge, messageElement);
+        list.appendChild(row);
+    }
+}
+
+function appendActivityFeedEntry(source: string, message: string) {
+    const trimmed = message.trim();
+    if (!trimmed || trimmed === 'No recent activity') return;
+    const latest = activityFeedEntries[0];
+    if (latest && latest.source === source && latest.message === trimmed) return;
+    activityFeedEntries.unshift({
+        timestamp: formatLogTimestamp(),
+        source,
+        message: trimmed,
+    });
+    if (activityFeedEntries.length > MAX_MONITORING_ENTRIES) {
+        activityFeedEntries.length = MAX_MONITORING_ENTRIES;
+    }
+    renderActivityFeed();
+}
+
+function renderSystemLogs() {
+    const list = document.getElementById('system-log-list');
+    const countLabel = document.getElementById('system-log-count');
+    const visibleEntries = activeSystemLogFilter === 'all'
+        ? systemLogEntries
+        : systemLogEntries.filter(entry => entry.level === activeSystemLogFilter);
+    if (countLabel) {
+        countLabel.textContent = `${visibleEntries.length} ${visibleEntries.length === 1 ? 'entry' : 'entries'}`;
+    }
+    if (!list) return;
+    list.replaceChildren();
+    if (visibleEntries.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'activity-log-empty';
+        const emptyText = document.createElement('p');
+        emptyText.textContent = activeSystemLogFilter === 'all'
+            ? 'No system logs yet. Errors, warnings, and diagnostic messages will appear here.'
+            : `No ${activeSystemLogFilter} logs recorded.`;
+        empty.appendChild(emptyText);
+        list.appendChild(empty);
+        return;
+    }
+    for (const entry of visibleEntries) {
+        const row = document.createElement('div');
+        row.className = `system-log-row log-level-${entry.level}`;
+
+        const timeElement = document.createElement('span');
+        timeElement.className = 'log-timestamp';
+        timeElement.textContent = entry.timestamp;
+
+        const levelBadge = document.createElement('span');
+        levelBadge.className = `log-level-badge level-${entry.level}`;
+        levelBadge.textContent = entry.level.toUpperCase();
+
+        const messageElement = document.createElement('span');
+        messageElement.className = 'log-message';
+        messageElement.textContent = entry.message;
+
+        row.append(timeElement, levelBadge, messageElement);
+        list.appendChild(row);
+    }
+}
+
+function appendSystemLog(level: SystemLogLevel, message: string) {
+    const trimmed = message.trim();
+    if (!trimmed) return;
+    const latest = systemLogEntries[0];
+    if (latest && latest.level === level && latest.message === trimmed) return;
+    systemLogEntries.unshift({
+        timestamp: formatLogTimestamp(),
+        level,
+        message: trimmed,
+    });
+    if (systemLogEntries.length > MAX_MONITORING_ENTRIES) {
+        systemLogEntries.length = MAX_MONITORING_ENTRIES;
+    }
+    renderSystemLogs();
+}
+
+document.getElementById('clear-activity-log')?.addEventListener('click', () => {
+    activityFeedEntries.length = 0;
+    renderActivityFeed();
+});
+
+document.getElementById('clear-system-log')?.addEventListener('click', () => {
+    systemLogEntries.length = 0;
+    renderSystemLogs();
+});
+
+document.querySelectorAll<HTMLButtonElement>('.log-filter-btn').forEach(filterButton => {
+    filterButton.addEventListener('click', () => {
+        const level = (filterButton.dataset.logLevel ?? 'all') as 'all' | SystemLogLevel;
+        activeSystemLogFilter = level;
+        document.querySelectorAll<HTMLButtonElement>('.log-filter-btn').forEach(button => {
+            button.classList.toggle('is-active', button === filterButton);
+        });
+        renderSystemLogs();
+    });
+});
+
+// Mirror status updates and technical errors from the sidebar feed into the full monitoring panels.
+if (recentFileActivity) {
+    const activityObserver = new MutationObserver(() => {
+        const text = recentFileActivity.textContent?.trim() ?? '';
+        if (!text || text === 'No recent activity') return;
+        const firstLine = text.split('\n')[0] ?? text;
+        appendActivityFeedEntry('Workspace', firstLine);
+        if (/^(failed|cannot|could not|error)/i.test(firstLine)) {
+            appendSystemLog('error', firstLine);
+        } else if (/offline|conflict|unavailable|not confirmed/i.test(firstLine)) {
+            appendSystemLog('warn', firstLine);
+        }
+    });
+    activityObserver.observe(recentFileActivity, { childList: true, characterData: true, subtree: true });
+}
+
+if (transferErrorText) {
+    const errorObserver = new MutationObserver(() => {
+        const text = transferErrorText.textContent?.trim() ?? '';
+        if (!text) return;
+        for (const line of text.split('\n')) {
+            appendSystemLog('error', line);
+        }
+    });
+    errorObserver.observe(transferErrorText, { childList: true, characterData: true, subtree: true });
+}
+
+window.addEventListener('error', (errorEvent) => {
+    appendSystemLog('error', errorEvent.message || 'Unhandled window error');
+});
+window.addEventListener('unhandledrejection', (rejectionEvent) => {
+    appendSystemLog('error', String(rejectionEvent.reason ?? 'Unhandled promise rejection'));
+});
+
+appendSystemLog('info', 'FileSync UI initialized');
+
 if (hasWailsRuntime()) {
+    // Import files only when they are dropped on the Synced Files workspace.
+    OnFileDrop((dropX, dropY, filePaths) => {
+        const dropElement = document.elementFromPoint(dropX, dropY);
+        if (dropElement?.closest('.file-details')) void addDroppedFilesToWorkspace(filePaths);
+    }, true);
+
+    // Show backend chunk telemetry while a file transfer is running.
+    EventsOn('transfer-progress', (progress: TransferProgressEvent) => {
+        renderTransferProgress(progress);
+        if (progress.phase === 'complete' || progress.phase === 'failed') {
+            const label = `${progress.fileName} (${progress.chunksDone}/${progress.totalChunks} chunks)`;
+            appendActivityFeedEntry(progress.phase === 'complete' ? 'Transfer' : 'Transfer Error', label);
+            if (progress.phase === 'failed') {
+                appendSystemLog('error', `Transfer failed: ${label}`);
+            }
+        }
+    });
+
     EventsOn('file-change', (modifiedFile: string) => {
         void refreshSyncedFiles();
         recentActivites.unshift(modifiedFile);
@@ -2093,6 +2565,8 @@ if (hasWailsRuntime()) {
         if (recentFileActivity && !transferInProgress) {
             recentFileActivity.textContent = recentActivites.join('\n');
         }
+        appendActivityFeedEntry('Watcher', modifiedFile);
+        appendSystemLog('info', `File watcher event: ${modifiedFile}`);
     });
 
     EventsOn('auto-sync-result', (autoSyncMessage: string) => {
@@ -2102,11 +2576,19 @@ if (hasWailsRuntime()) {
         if (recentFileActivity && !transferInProgress) {
             recentFileActivity.textContent = recentActivites.join('\n');
         }
+        appendActivityFeedEntry('Auto-Sync', autoSyncMessage);
+        appendSystemLog('info', autoSyncMessage);
+    });
+
+    EventsOn('conflict-detected', (fileName: string) => {
+        appendActivityFeedEntry('Conflict', `Conflict detected for ${fileName}`);
+        appendSystemLog('warn', `Synchronization conflict detected for ${fileName}`);
     });
 
     EventsOn('settings-updated', () => {
         void refreshWorkspaceControlsFromSettings();
         void refreshSyncedFiles();
+        appendSystemLog('info', 'Workspace settings updated');
     });
 }
 
