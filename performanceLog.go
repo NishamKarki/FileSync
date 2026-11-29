@@ -5,7 +5,9 @@
 package main
 
 import (
+	"FileSyncWails/network"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +25,7 @@ type SyncMetrics struct {
 	TotalChunks       int
 	ChunksSent        int
 	ChunkBytesSent    int64
+	MetadataBytes     int64         // file details and chunk fingerprints sent with the file
 	PrepareTime       time.Duration // reading, chunking and hashing the file
 	TransferTime      time.Duration // sending, until the receiver confirms
 	CPUTime           time.Duration // CPU used by FileSync during this sync
@@ -35,7 +38,7 @@ var performanceLogMutex sync.Mutex
 
 var syncMetricsHeader = []string{
 	"time", "file", "mode", "file_size_bytes", "chunk_size_bytes",
-	"total_chunks", "chunks_sent", "chunk_bytes_sent", "bytes_saved_percent",
+	"total_chunks", "chunks_sent", "chunk_bytes_sent", "metadata_bytes", "total_bytes_sent", "bytes_saved_percent",
 	"prepare_ms", "transfer_ms", "total_ms", "cpu_ms", "chunk_storage_bytes", "outcome",
 }
 
@@ -77,10 +80,13 @@ func formatMilliseconds(duration time.Duration) string {
 
 // Saves one sync to sync_metrics.csv. A logging problem never stops the sync itself.
 func (app *App) logSyncMetrics(metrics SyncMetrics) {
+	// Everything that went over the network: the file data plus its metadata.
+	// Savings are measured against the file size, so the metadata counts too.
+	totalBytesSent := metrics.ChunkBytesSent + metrics.MetadataBytes
 	// Leave savings empty for failed syncs, since nothing real was transferred.
 	bytesSavedPercent := ""
 	if metrics.Outcome != "failed" && metrics.FileSizeBytes > 0 {
-		savedRatio := 1 - float64(metrics.ChunkBytesSent)/float64(metrics.FileSizeBytes)
+		savedRatio := 1 - float64(totalBytesSent)/float64(metrics.FileSizeBytes)
 		bytesSavedPercent = strconv.FormatFloat(100*savedRatio, 'f', 2, 64)
 	}
 	row := []string{
@@ -92,6 +98,8 @@ func (app *App) logSyncMetrics(metrics SyncMetrics) {
 		strconv.Itoa(metrics.TotalChunks),
 		strconv.Itoa(metrics.ChunksSent),
 		strconv.FormatInt(metrics.ChunkBytesSent, 10),
+		strconv.FormatInt(metrics.MetadataBytes, 10),
+		strconv.FormatInt(totalBytesSent, 10),
 		bytesSavedPercent,
 		formatMilliseconds(metrics.PrepareTime),
 		formatMilliseconds(metrics.TransferTime),
@@ -104,6 +112,16 @@ func (app *App) logSyncMetrics(metrics SyncMetrics) {
 	if logWritingError := appendCSVRow(logFilePath, syncMetricsHeader, row); logWritingError != nil {
 		fmt.Println("Could not write performance log:", logWritingError)
 	}
+}
+
+// Size of the file details sent with every sync (name, hashes and the list of
+// chunk fingerprints). Both Sync Now and Send Whole File send these.
+func metadataSizeBytes(metadata network.FileMetadata) int64 {
+	encodedMetadata, encodingError := json.Marshal(metadata)
+	if encodingError != nil {
+		return 0
+	}
+	return int64(len(encodedMetadata))
 }
 
 // Adds up the size of every file in a folder (used for the chunk storage folder)
@@ -123,7 +141,7 @@ func folderSizeBytes(folderPath string) int64 {
 
 // Turns the result of one outgoing sync into a row in sync_metrics.csv
 func (app *App) recordSyncPerformance(fileName string, wholeFile bool, fileSizeBytes int64, chunkSizeBytes int64,
-	totalChunks int, prepareTime time.Duration, transferStart time.Time, cpuTimeAtStart time.Duration,
+	totalChunks int, metadataBytes int64, prepareTime time.Duration, transferStart time.Time, cpuTimeAtStart time.Duration,
 	syncResult *SyncResult, syncError error) {
 
 	syncMode := "incremental"
@@ -152,6 +170,7 @@ func (app *App) recordSyncPerformance(fileName string, wholeFile bool, fileSizeB
 		TotalChunks:       totalChunks,
 		ChunksSent:        chunksSent,
 		ChunkBytesSent:    chunkBytesSent,
+		MetadataBytes:     metadataBytes,
 		PrepareTime:       prepareTime,
 		TransferTime:      time.Since(transferStart),
 		CPUTime:           processCPUTime() - cpuTimeAtStart,

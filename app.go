@@ -89,7 +89,7 @@ func (app *App) sendPreparedFile(address, fileName string, whole bool) (syncResu
 	transferStart := time.Now()
 	defer func() {
 		app.recordSyncPerformance(fileName, whole, metadata.FileSize, metadata.ChunkSize, len(chunks),
-			prepareTime, transferStart, cpuTimeAtStart, syncResult, syncError)
+			metadataSizeBytes(metadata), prepareTime, transferStart, cpuTimeAtStart, syncResult, syncError)
 	}()
 
 	requestContext := app.ctx
