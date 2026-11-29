@@ -2345,6 +2345,19 @@ window.addEventListener('beforeunload', () => window.clearInterval(fileListTimer
 
 ///// Nisham Karki
 let recentActivites: string[] = [];
+const MAX_RECENT_ACTIVITY_UPDATES = 5;
+
+// Adds one message to the compact sidebar feed and keeps only the five newest updates.
+function addRecentActivity(message: string) {
+    // Ignore empty messages so the compact feed always contains meaningful status updates.
+    const trimmedMessage = message.trim();
+    if (!trimmedMessage) return;
+    // Put the newest update first and discard the oldest update after the fixed limit.
+    recentActivites.unshift(trimmedMessage);
+    recentActivites = recentActivites.slice(0, MAX_RECENT_ACTIVITY_UPDATES);
+    // Refresh the visible sidebar list unless a transfer is actively writing its own progress.
+    if (recentFileActivity && !transferInProgress) recentFileActivity.textContent = recentActivites.join('\n');
+}
 
 type SystemLogLevel = 'info' | 'warn' | 'error';
 
@@ -2550,7 +2563,7 @@ if (hasWailsRuntime()) {
     EventsOn('transfer-progress', (progress: TransferProgressEvent) => {
         renderTransferProgress(progress);
         if (progress.phase === 'complete' || progress.phase === 'failed') {
-            const label = `${progress.fileName} (${progress.chunksDone}/${progress.totalChunks} chunks)`;
+            const label = `${progress.fileName} (${progress.chunksSent}/${progress.totalChunks} chunks)`;
             appendActivityFeedEntry(progress.phase === 'complete' ? 'Transfer' : 'Transfer Error', label);
             if (progress.phase === 'failed') {
                 appendSystemLog('error', `Transfer failed: ${label}`);
@@ -2560,22 +2573,14 @@ if (hasWailsRuntime()) {
 
     EventsOn('file-change', (modifiedFile: string) => {
         void refreshSyncedFiles();
-        recentActivites.unshift(modifiedFile);
-        recentActivites = recentActivites.slice(0, 5);
-        if (recentFileActivity && !transferInProgress) {
-            recentFileActivity.textContent = recentActivites.join('\n');
-        }
+        addRecentActivity(modifiedFile);
         appendActivityFeedEntry('Watcher', modifiedFile);
         appendSystemLog('info', `File watcher event: ${modifiedFile}`);
     });
 
     EventsOn('auto-sync-result', (autoSyncMessage: string) => {
         void refreshSyncedFiles();
-        recentActivites.unshift(autoSyncMessage);
-        recentActivites = recentActivites.slice(0, 5);
-        if (recentFileActivity && !transferInProgress) {
-            recentFileActivity.textContent = recentActivites.join('\n');
-        }
+        addRecentActivity(autoSyncMessage);
         appendActivityFeedEntry('Auto-Sync', autoSyncMessage);
         appendSystemLog('info', autoSyncMessage);
     });
