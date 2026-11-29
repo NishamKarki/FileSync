@@ -14,9 +14,9 @@ import (
 
 // groupSummary collects benchmark measurements for one file size, edit place, chunk size, and mode.
 type groupSummary struct {
-	fileSize, editLocation, chunkSize, mode           string
-	chunkBytes, savings, chunkRatio                   []float64
-	prepare, transfer, total, cpu, storage, detection []float64
+	fileSize, editLocation, chunkSize, mode                       string
+	chunkBytes, metadataBytes, totalBytesSent, savings            []float64
+	chunkRatio, prepare, transfer, total, cpu, storage, detection []float64
 }
 
 func main() {
@@ -51,6 +51,25 @@ func loadSummaries(logDirectory string) (map[string]*groupSummary, error) {
 	return summaries, nil
 }
 
+// mapHeaderIndexes maps CSV column names so old and new log formats both parse cleanly.
+func mapHeaderIndexes(headerRow []string) map[string]int {
+	columnIndexes := make(map[string]int, len(headerRow))
+	for columnIndex, columnName := range headerRow {
+		columnIndexes[strings.TrimSpace(columnName)] = columnIndex
+	}
+	return columnIndexes
+}
+
+func columnValue(row []string, columnIndexes map[string]int, columnName string, fallbackIndex int) string {
+	if columnIndex, found := columnIndexes[columnName]; found && columnIndex < len(row) {
+		return row[columnIndex]
+	}
+	if fallbackIndex >= 0 && fallbackIndex < len(row) {
+		return row[fallbackIndex]
+	}
+	return ""
+}
+
 // readSyncMetrics parses completed transfer rows from sync_metrics.csv.
 func readSyncMetrics(csvPath string, summaries map[string]*groupSummary) error {
 	csvFile, fileOpenError := os.Open(csvPath)
@@ -63,20 +82,46 @@ func readSyncMetrics(csvPath string, summaries map[string]*groupSummary) error {
 	if csvReadError != nil {
 		return csvReadError
 	}
+	if len(rows) < 2 {
+		return nil
+	}
+	columnIndexes := mapHeaderIndexes(rows[0])
+
 	for _, row := range rows[1:] {
-		if len(row) < 15 || row[14] == "failed" {
+		if len(row) < 15 {
 			continue
 		}
-		fileSizeLabel, editLocation := parseScenarioName(row[1], row[3])
-		summaryGroup := getSummaryGroup(summaries, fileSizeLabel, editLocation, row[4], row[2])
-		summaryGroup.chunkBytes = append(summaryGroup.chunkBytes, parseFloatOrZero(row[7]))
-		summaryGroup.savings = append(summaryGroup.savings, parseFloatOrZero(row[8]))
-		summaryGroup.chunkRatio = append(summaryGroup.chunkRatio, safeDivide(parseFloatOrZero(row[6]), parseFloatOrZero(row[5])))
-		summaryGroup.prepare = append(summaryGroup.prepare, parseFloatOrZero(row[9]))
-		summaryGroup.transfer = append(summaryGroup.transfer, parseFloatOrZero(row[10]))
-		summaryGroup.total = append(summaryGroup.total, parseFloatOrZero(row[11]))
-		summaryGroup.cpu = append(summaryGroup.cpu, parseFloatOrZero(row[12]))
-		summaryGroup.storage = append(summaryGroup.storage, parseFloatOrZero(row[13]))
+		outcomeValue := columnValue(row, columnIndexes, "outcome", len(row)-1)
+		if outcomeValue == "failed" {
+			continue
+		}
+		fileName := columnValue(row, columnIndexes, "file", 1)
+		transferMode := columnValue(row, columnIndexes, "mode", 2)
+		declaredSize := columnValue(row, columnIndexes, "file_size_bytes", 3)
+		chunkSize := columnValue(row, columnIndexes, "chunk_size_bytes", 4)
+		fileSizeLabel, editLocation := parseScenarioName(fileName, declaredSize)
+
+		summaryGroup := getSummaryGroup(summaries, fileSizeLabel, editLocation, chunkSize, transferMode)
+		chunkBytesSent := parseFloatOrZero(columnValue(row, columnIndexes, "chunk_bytes_sent", 7))
+		metadataBytes := parseFloatOrZero(columnValue(row, columnIndexes, "metadata_bytes", -1))
+		totalBytesSent := chunkBytesSent + metadataBytes
+		if rawTotalBytes := columnValue(row, columnIndexes, "total_bytes_sent", -1); rawTotalBytes != "" {
+			totalBytesSent = parseFloatOrZero(rawTotalBytes)
+		}
+
+		summaryGroup.chunkBytes = append(summaryGroup.chunkBytes, chunkBytesSent)
+		summaryGroup.metadataBytes = append(summaryGroup.metadataBytes, metadataBytes)
+		summaryGroup.totalBytesSent = append(summaryGroup.totalBytesSent, totalBytesSent)
+		summaryGroup.savings = append(summaryGroup.savings, parseFloatOrZero(columnValue(row, columnIndexes, "bytes_saved_percent", 8)))
+		summaryGroup.chunkRatio = append(summaryGroup.chunkRatio, safeDivide(
+			parseFloatOrZero(columnValue(row, columnIndexes, "chunks_sent", 6)),
+			parseFloatOrZero(columnValue(row, columnIndexes, "total_chunks", 5)),
+		))
+		summaryGroup.prepare = append(summaryGroup.prepare, parseFloatOrZero(columnValue(row, columnIndexes, "prepare_ms", 9)))
+		summaryGroup.transfer = append(summaryGroup.transfer, parseFloatOrZero(columnValue(row, columnIndexes, "transfer_ms", 10)))
+		summaryGroup.total = append(summaryGroup.total, parseFloatOrZero(columnValue(row, columnIndexes, "total_ms", 11)))
+		summaryGroup.cpu = append(summaryGroup.cpu, parseFloatOrZero(columnValue(row, columnIndexes, "cpu_ms", 12)))
+		summaryGroup.storage = append(summaryGroup.storage, parseFloatOrZero(columnValue(row, columnIndexes, "chunk_storage_bytes", 13)))
 	}
 	return nil
 }
@@ -154,16 +199,17 @@ func writeSummaries(logDirectory string, summaries map[string]*groupSummary) err
 	defer summaryFile.Close()
 
 	csvWriter := csv.NewWriter(summaryFile)
-	header := []string{"file_size", "edit_location", "chunk_size_bytes", "mode", "mean_chunk_bytes_sent", "median_chunk_bytes_sent", "mean_bytes_saved_percent", "mean_chunks_sent_ratio", "mean_prepare_ms", "mean_transfer_ms", "mean_total_ms", "mean_cpu_ms", "mean_chunk_storage_bytes", "mean_conflict_detection_ms"}
+	header := []string{"file_size", "edit_location", "chunk_size_bytes", "mode", "mean_chunk_bytes_sent", "median_chunk_bytes_sent", "mean_metadata_bytes", "mean_total_bytes_sent", "mean_bytes_saved_percent", "mean_chunks_sent_ratio", "mean_prepare_ms", "mean_transfer_ms", "mean_total_ms", "mean_cpu_ms", "mean_chunk_storage_bytes", "mean_conflict_detection_ms"}
 	if headerWriteError := csvWriter.Write(header); headerWriteError != nil {
 		return headerWriteError
 	}
 
-	markdownLines := []string{"# FileSync Benchmark Summary", "", "| File size | Edit location | Chunk size | Mode | Mean chunk bytes | Median chunk bytes | Mean saved | Mean chunk ratio | Mean total ms | Mean conflict detection ms |", "|---|---|---:|---|---:|---:|---:|---:|---:|---:|"}
+	markdownLines := []string{"# FileSync Benchmark Summary", "", "| File size | Edit location | Chunk size | Mode | Mean chunk bytes | Median chunk bytes | Mean metadata bytes | Mean total bytes | Mean saved | Mean chunk ratio | Mean total ms | Mean conflict detection ms |", "|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|"}
 	for _, summaryGroup := range sortedGroups {
 		row := []string{
 			summaryGroup.fileSize, summaryGroup.editLocation, summaryGroup.chunkSize, summaryGroup.mode,
 			formatMetric(mean(summaryGroup.chunkBytes)), formatMetric(median(summaryGroup.chunkBytes)),
+			formatMetric(mean(summaryGroup.metadataBytes)), formatMetric(mean(summaryGroup.totalBytesSent)),
 			formatMetric(mean(summaryGroup.savings)), formatMetric(mean(summaryGroup.chunkRatio)),
 			formatMetric(mean(summaryGroup.prepare)), formatMetric(mean(summaryGroup.transfer)),
 			formatMetric(mean(summaryGroup.total)), formatMetric(mean(summaryGroup.cpu)),
@@ -172,7 +218,7 @@ func writeSummaries(logDirectory string, summaries map[string]*groupSummary) err
 		if rowWriteError := csvWriter.Write(row); rowWriteError != nil {
 			return rowWriteError
 		}
-		markdownLines = append(markdownLines, fmt.Sprintf("| %s | %s | %s | %s | %s | %s | %s%% | %s | %s | %s |", summaryGroup.fileSize, summaryGroup.editLocation, summaryGroup.chunkSize, summaryGroup.mode, row[4], row[5], row[6], row[7], row[10], row[13]))
+		markdownLines = append(markdownLines, fmt.Sprintf("| %s | %s | %s | %s | %s | %s | %s | %s | %s%% | %s | %s | %s |", summaryGroup.fileSize, summaryGroup.editLocation, summaryGroup.chunkSize, summaryGroup.mode, row[4], row[5], row[6], row[7], row[8], row[9], row[12], row[15]))
 	}
 	csvWriter.Flush()
 	if flushError := csvWriter.Error(); flushError != nil {
