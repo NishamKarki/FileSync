@@ -74,32 +74,34 @@ func reportTransferFailure(
 }
 
 // Rabindra Neupane
-// cacheVerifiedTransfer saves verified chunks only after a transfer is accepted.
-func cacheVerifiedTransfer(root, staging string, metadata FileMetadata) error {
-	// Create the accepted chunk folder for this file.
+// cacheVerifiedTransfer saves verified chunks after a transfer succeeds and updates the chunk index.
+func cacheVerifiedTransfer(root, staging string, metadata FileMetadata, chunkIndexes ...*ChunkFileIndex) error {
+	var selectedChunkIndex *ChunkFileIndex
+	if len(chunkIndexes) > 0 {
+		selectedChunkIndex = chunkIndexes[0]
+	}
 	chunkFolder := filepath.Join(root, "File Chunks", metadata.FileName)
 	if chunkFolderCreationError := os.MkdirAll(chunkFolder, 0755); chunkFolderCreationError != nil {
 		return chunkFolderCreationError
 	}
 
-	// Verify and copy every staged chunk into reusable storage.
+	// Verify and copy each staged chunk into reusable local storage.
 	for chunkIndex := range metadata.ChunkHashes {
-		// Create the expected staged and stored paths for this index.
 		chunkName := fmt.Sprintf("chunk_%d.chunk", chunkIndex)
 		stagedChunk := filepath.Join(staging, metadata.FileName, chunkName)
 		chunkData, chunkVerificationError := readVerifiedChunk(stagedChunk, metadata, chunkIndex)
-		// Stop before caching when the staged chunk fails verification.
 		if chunkVerificationError != nil {
 			return chunkVerificationError
 		}
 
 		storedChunk := filepath.Join(chunkFolder, chunkName)
-		// Save the verified chunk in the reusable file cache.
 		if chunkWritingError := os.WriteFile(storedChunk, chunkData, 0644); chunkWritingError != nil {
 			return chunkWritingError
 		}
+		if selectedChunkIndex != nil {
+			selectedChunkIndex.Add(metadata.ChunkHashes[chunkIndex], storedChunk)
+		}
 	}
 
-	// Return success after every verified chunk is cached.
 	return nil
 }

@@ -16,18 +16,18 @@ import (
 // It also checks that the database record points only inside those two
 // folders, so a damaged record can never make FileSync touch other files.
 func (app *App) conflictFilePaths(conflict ConflictRecord) (string, string, error) {
-
-	// File IDs are plain file names in Synced Files, with no folders in them
-	if conflict.FileID == "" || filepath.Base(conflict.FileID) != conflict.FileID {
+	cleanRelPath, pathError := validateSyncedRelativePath(conflict.FileID)
+	if pathError != nil {
 		return "", "", fmt.Errorf("conflict %d has an invalid file name", conflict.ID)
 	}
-	localPath := filepath.Join(app.syncFolderPath, conflict.FileID)
+	localPath := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRelPath))
 
-	// Conflict copies are kept in Synced Files Conflict, next to Synced Files
+	// Conflict copies are kept inside Synced Files Conflict, next to Synced Files.
 	projectFolder := filepath.Dir(app.syncFolderPath)
 	conflictFolder := filepath.Join(projectFolder, "Synced Files Conflict")
-	copyPath := filepath.Join(projectFolder, conflict.ConflictCopy)
-	if filepath.Dir(copyPath) != conflictFolder {
+	copyPath := filepath.Join(projectFolder, filepath.FromSlash(conflict.ConflictCopy))
+	relCopy, relErr := filepath.Rel(conflictFolder, copyPath)
+	if relErr != nil || relCopy == "." || strings.HasPrefix(relCopy, "..") || filepath.IsAbs(relCopy) {
 		return "", "", fmt.Errorf("conflict %d has an invalid copy location", conflict.ID)
 	}
 
@@ -122,10 +122,15 @@ func (app *App) useIncomingVersion(conflict ConflictRecord) (string, error) {
 	}
 
 	// 1. Back up the user's version in Synced Files Conflict.
-	// The hash in the name means the same version is only backed up once.
+	// The first 8 characters of the hash keep the name short but unique, and
+	// mean the same version is only backed up once.
 	conflictFolder := filepath.Dir(copyPath)
 	extension := filepath.Ext(conflict.FileID)
-	backupName := strings.TrimSuffix(conflict.FileID, extension) + ".replaced-" + conflict.LocalHash + extension
+	shortHash := conflict.LocalHash
+	if len(shortHash) > 8 {
+		shortHash = shortHash[:8]
+	}
+	backupName := strings.TrimSuffix(conflict.FileID, extension) + ".replaced-" + shortHash + extension
 	backupPath := filepath.Join(conflictFolder, backupName)
 
 	// Save the current local version before replacing it.

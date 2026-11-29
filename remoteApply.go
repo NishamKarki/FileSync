@@ -79,8 +79,9 @@ func (app *App) applyIncomingTransfer(metadata network.FileMetadata, chunkRoot s
 	if app.db == nil || app.syncFolderPath == "" {
 		return fmt.Errorf("receiver storage or metadata database is unavailable")
 	}
-	// Validate the incoming flat file identity and positive version.
-	if metadata.FileID != metadata.FileName || metadata.FileName == "" || filepath.Base(metadata.FileName) != metadata.FileName || metadata.Version < 1 {
+	// Validate the incoming relative file identity and positive version.
+	cleanRelPath, pathError := validateSyncedRelativePath(metadata.FileName)
+	if pathError != nil || metadata.FileID != cleanRelPath || metadata.FileName != cleanRelPath || metadata.Version < 1 {
 		return fmt.Errorf("invalid received file identity or version")
 	}
 	// Reconstruct incoming transfers in isolation before applying them to Synced Files.
@@ -101,20 +102,23 @@ func (app *App) applyIncomingTransfer(metadata network.FileMetadata, chunkRoot s
 		return reconstructionError
 	}
 	// Build the verified output and final Synced Files paths.
-	verified := filepath.Join(outputRoot, metadata.FileName)
-	// Ensure the destination folder exists before conflict handling.
-	if syncFolderCreationError := os.MkdirAll(app.syncFolderPath, 0755); syncFolderCreationError != nil {
+	verified := filepath.Join(outputRoot, filepath.FromSlash(metadata.FileName))
+	destination := filepath.Join(app.syncFolderPath, filepath.FromSlash(metadata.FileName))
+	// Ensure the destination folder (including any subfolders) exists before conflict handling.
+	if syncFolderCreationError := os.MkdirAll(filepath.Dir(destination), 0755); syncFolderCreationError != nil {
 		return syncFolderCreationError
 	}
-	destination := filepath.Join(app.syncFolderPath, metadata.FileName)
 	// Conflict decision: Santosh Tripathee. Hash actual bytes, not lagging metadata.
+	finishConflictCheckTimer := app.startConflictCheckTimer(metadata.FileName, metadata.FileSize)
 	previousHash, destinationHashingError := HashFileOnDisk(destination)
 	if destinationHashingError != nil {
 		return destinationHashingError
 	}
 	hadPrevious := previousHash != ""
 	// Choose whether to keep local data, preserve a conflict, or accept remote data.
-	switch DetectConflict(metadata.BaseHash, previousHash, metadata.FileHash) {
+	conflictDecision := DetectConflict(metadata.BaseHash, previousHash, metadata.FileHash)
+	finishConflictCheckTimer(conflictDecision)
+	switch conflictDecision {
 	case KeepLocal:
 		return &network.KeepLocalError{}
 	case Conflict:
@@ -188,6 +192,9 @@ func (app *App) applyIncomingTransfer(metadata network.FileMetadata, chunkRoot s
 	}
 	// Mark the accepted hash so the watcher ignores the resulting disk event.
 	app.remoteFileHashes[filepath.Clean(destination)] = metadata.FileHash
+	// Report the accepted cache so another peer can retrieve this verified copy.
+	// The report runs asynchronously and never turns a completed local apply into a failure.
+	app.scheduleLocalChunkInventoryReport()
 	// Log the verified receiver result for manual testing.
 	fmt.Printf("Received and verified %s in Synced Files (sender version %d; recorded with receiver's local sequence)\n", metadata.FileName, metadata.Version)
 	// Return success after file and metadata updates both complete.
@@ -302,7 +309,10 @@ func (app *App) preserveIncomingConflict(metadata network.FileMetadata, verified
 	}
 	extension := filepath.Ext(metadata.FileName)
 	fileName := strings.TrimSuffix(metadata.FileName, extension) + ".conflict-" + metadata.FileHash + extension
-	destination := filepath.Join(folder, fileName)
+	destination := filepath.Join(folder, filepath.FromSlash(fileName))
+	if conflictSubdirError := os.MkdirAll(filepath.Dir(destination), 0755); conflictSubdirError != nil {
+		return conflictSubdirError
+	}
 	existingHash, conflictFileHashingError := hashStoredFile(destination)
 	if conflictFileHashingError == nil {
 		if existingHash != metadata.FileHash {

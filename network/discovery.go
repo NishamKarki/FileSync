@@ -11,16 +11,24 @@ import (
 func GetLocalIP() (string, error) {
 	// Create a UDP route only to learn which local interface is active.
 	connection, networkDialError := net.Dial("udp", "8.8.8.8:80")
-	// Check whether an active network route is available.
-	if networkDialError != nil {
+	if networkDialError == nil {
+		defer connection.Close()
+		localAddress := connection.LocalAddr().(*net.UDPAddr)
+		return localAddress.IP.String(), nil
+	}
+	// Check local network interfaces directly when there is no internet route.
+	interfaceAddresses, interfaceLookupError := net.InterfaceAddrs()
+	if interfaceLookupError != nil {
 		return "", networkDialError
 	}
-	// Close the temporary route after reading its local address.
-	defer connection.Close()
-	// Read the local IP selected by the operating system.
-	localAddress := connection.LocalAddr().(*net.UDPAddr)
-	// Return the address without printing on every heartbeat.
-	return localAddress.IP.String(), nil
+	for _, interfaceAddress := range interfaceAddresses {
+		if ipNetwork, isIPNetwork := interfaceAddress.(*net.IPNet); isIPNetwork && !ipNetwork.IP.IsLoopback() {
+			if ipv4Address := ipNetwork.IP.To4(); ipv4Address != nil {
+				return ipv4Address.String(), nil
+			}
+		}
+	}
+	return "127.0.0.1", nil
 }
 
 // Rabindra Neupane
@@ -62,12 +70,12 @@ func DiscoverDevices() []Device {
 			// Save a complete device record only for a valid FileSync response.
 			if devicePingError == nil && response.Success {
 				device := Device{
-					DeviceID:     response.DeviceID,
-					Coordinator:  response.Coordinator,
-					DeviceName:   response.DeviceName,
-					DeviceIP:     deviceIP,
-					DevicePort:   8080,
-					DeviceOnline: true,
+					Coordinator:   response.Coordinator,
+					CAFingerprint: response.CAFingerprint,
+					DeviceName:    response.DeviceName,
+					DeviceIP:      deviceIP,
+					DevicePort:    8080,
+					DeviceOnline:  true,
 				}
 
 				fmt.Println("FileSync device found:", device.DeviceName, device.DeviceIP)

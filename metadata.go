@@ -9,32 +9,54 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Sets up the metadata database. Creates the file if it doesn't already exist.
+// InitDatabase opens the metadata database and creates required tables when absent.
 func InitDatabase(syncFolderPath string) (*sql.DB, error) {
 
-	// Store the database file next to the synced file folder
+	// Store the database file next to the Synced Files folder.
 	dbPath := filepath.Join(filepath.Dir(syncFolderPath), "filesync.db")
 
 	// Open a connection to the database (creates the file if missing)
-	database, databaseOpenError := sql.Open("sqlite", dbPath)
+	// Wait up to 5 seconds if another part of the app is writing, instead of
+	// failing right away with "database is locked".
+	database, databaseOpenError := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)")
 	if databaseOpenError != nil {
 		return nil, databaseOpenError
 	}
+	// Serialize this application's SQLite work so inventory writes and sync-base
+	// updates wait for each other instead of competing for separate writer locks.
+	database.SetMaxOpenConns(1)
+	database.SetMaxIdleConns(1)
 
-	// Check that the connection actually works
+	// Let SQLite wait briefly for a writer and allow readers during a writer.
+	if _, busyTimeoutSettingError := database.Exec("PRAGMA busy_timeout = 10000"); busyTimeoutSettingError != nil {
+		database.Close()
+		return nil, busyTimeoutSettingError
+	}
+	if _, journalModeSettingError := database.Exec("PRAGMA journal_mode = WAL"); journalModeSettingError != nil {
+		database.Close()
+		return nil, journalModeSettingError
+	}
+
+	// Verify the configured connection before creating metadata tables.
 	pingError := database.Ping()
 	if pingError != nil {
 		return nil, pingError
 	}
 
-	// Create the tables id that do not exists yet
+	// Create every required table without replacing existing records.
 	tableError := createTables(database)
 	if tableError != nil {
 		return nil, tableError
 	}
 
+	// Santosh Tripathee: tables for archived files and their history
+	if archiveTableError := createArchiveTables(database); archiveTableError != nil {
+		database.Close()
+		return nil, archiveTableError
+	}
+
 	// Santosh Tripathee's conflict metadata migrations, integrated with the registry.
-	for _, column := range [][2]string{{"file_versions", "content_hash"}, {"files", "last_synced_hash"}} {
+	for _, column := range [][2]string{{"file_versions", "content_hash"}, {"files", "last_synced_hash"}, {"files", "archived_at"}} {
 		if metadataColumnMigrationError := addColumnIfMissing(database, column[0], column[1], "TEXT"); metadataColumnMigrationError != nil {
 			database.Close()
 			return nil, metadataColumnMigrationError
@@ -43,7 +65,7 @@ func InitDatabase(syncFolderPath string) (*sql.DB, error) {
 	return database, nil
 }
 
-// Creates the three tables fileSync needs : files, file_versions, and chunks
+// createTables creates the metadata tables used for files, versions, chunks, and conflicts.
 func createTables(database *sql.DB) error {
 
 	// files: one row per synced file, tracking its current version
@@ -59,7 +81,7 @@ func createTables(database *sql.DB) error {
 		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);`
 
-	// file_versions: every version of every file, inclusing which version
+	// file_versions: every version of every file, including which version
 	// it came from (based_on_version is what powers conflict detection)
 	versionsTable := `
 	CREATE TABLE IF NOT EXISTS file_versions (

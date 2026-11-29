@@ -2,11 +2,16 @@
 package network
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -23,6 +28,8 @@ import (
 type DeviceSettings struct {
 	RegistrationKey    string `json:"registrationKey"`
 	DeviceID           string `json:"deviceId"`
+	CoordinatorID      string `json:"coordinatorId,omitempty"`
+	CAFingerprint      string `json:"caFingerprint,omitempty"`
 	Coordinator        bool   `json:"coordinator"`
 	CoordinatorAddress string `json:"coordinatorAddress"`
 }
@@ -30,46 +37,141 @@ type DeviceSettings struct {
 // Rabindra Neupane
 // RegistrationStatus exposes public registry state without the private key.
 type RegistrationStatus struct {
-	DeviceID           string `json:"deviceId"`
-	DeviceName         string `json:"deviceName"`
-	LocalAddress       string `json:"localAddress"`
-	Coordinator        bool   `json:"coordinator"`
-	CoordinatorAddress string `json:"coordinatorAddress"`
-	Configured         bool   `json:"configured"`
-	Registered         bool   `json:"registered"`
-	LastError          string `json:"lastError"`
+	DeviceID                 string `json:"deviceId"`
+	DeviceName               string `json:"deviceName"`
+	LocalAddress             string `json:"localAddress"`
+	Coordinator              bool   `json:"coordinator"`
+	CoordinatorAddress       string `json:"coordinatorAddress"`
+	Configured               bool   `json:"configured"`
+	Registered               bool   `json:"registered"`
+	State                    string `json:"state"`
+	RetryInSeconds           int    `json:"retryInSeconds"`
+	PairingAttemptsRemaining int    `json:"pairingAttemptsRemaining"`
+	PairingBlockedUntil      string `json:"pairingBlockedUntil,omitempty"`
+	LastError                string `json:"lastError"`
+}
+
+// Rabindra Neupane
+// RegistrationState describes one clear step in the coordinator connection lifecycle.
+type RegistrationState string
+
+const (
+	RegistrationNotConfigured RegistrationState = "not-configured"
+	RegistrationPairingNeeded RegistrationState = "pairing-required"
+	RegistrationRegistering   RegistrationState = "registering"
+	RegistrationRegistered    RegistrationState = "registered"
+	RegistrationReconnecting  RegistrationState = "reconnecting"
+	RegistrationRevoked       RegistrationState = "revoked"
+)
+
+const (
+	coordinatorErrorPairingRequired = "PAIRING_REQUIRED"
+	coordinatorErrorPairingInvalid  = "PAIRING_INVALID"
+	coordinatorErrorPairingBlocked  = "PAIRING_BLOCKED"
+	coordinatorErrorDeviceRevoked   = "DEVICE_REVOKED"
+	coordinatorErrorAuthentication  = "AUTHENTICATION_FAILED"
+	coordinatorErrorUnavailable     = "COORDINATOR_UNAVAILABLE"
+	coordinatorErrorIdentityChanged = "COORDINATOR_IDENTITY_CHANGED"
+)
+
+// Rabindra Neupane
+// coordinatorError gives clients a stable recovery code instead of fragile error text.
+type coordinatorError struct {
+	Code              string `json:"code"`
+	Message           string `json:"message"`
+	AttemptsRemaining int    `json:"attemptsRemaining,omitempty"`
+	RetryAt           string `json:"retryAt,omitempty"`
+	StatusCode        int    `json:"-"`
+}
+
+// Rabindra Neupane
+// Error returns the readable coordinator failure message.
+func (failure *coordinatorError) Error() string {
+	return failure.Message
+}
+
+// Rabindra Neupane
+// writeCoordinatorError sends a bounded JSON error that clients can classify safely.
+func writeCoordinatorError(responseWriter http.ResponseWriter, failure *coordinatorError) {
+	responseWriter.Header().Set("Content-Type", "application/json")
+	responseWriter.WriteHeader(failure.StatusCode)
+	_ = json.NewEncoder(responseWriter).Encode(failure)
 }
 
 // Rabindra Neupane
 // registrationRequest is the private registration message exchanged with the
 // coordinator. The registration key identifies one FileSync installation.
 type registrationRequest struct {
-	RegistrationKey string `json:"registrationKey"`
+	RegistrationKey string `json:"registrationKey,omitempty"`
 	DeviceID        string `json:"deviceId"`
 	Name            string `json:"name"`
 	Port            int    `json:"port"`
+	PairingCode     string `json:"pairingCode,omitempty"`
+	CSRPEM          string `json:"csrPem,omitempty"`
+}
+
+type registrationResponse struct {
+	Device
+	CACertPEM           string   `json:"caCertPem,omitempty"`
+	CAFingerprint       string   `json:"caFingerprint,omitempty"`
+	PeerCertPEM         string   `json:"peerCertPem,omitempty"`
+	AuthorizedDeviceIDs []string `json:"authorizedDeviceIds,omitempty"`
+	RevokedDeviceIDs    []string `json:"revokedDeviceIds,omitempty"`
+}
+
+type revocationNotice struct {
+	AuthorizedDeviceIDs []string `json:"authorizedDeviceIds"`
+	RevokedDeviceIDs    []string `json:"revokedDeviceIds"`
 }
 
 // Rabindra Neupane
 // DeviceRegistry owns persistent identity, coordinator settings, heartbeat
-// state, registered-device queries, and the optional chunk-location service.
+// state, registered-device queries, mTLS credentials, and chunk-location tracking.
 type DeviceRegistry struct {
-	chunkLocations ChunkLocationStore
-	mutex          sync.Mutex
-	database       *sql.DB
-	settings       DeviceSettings
-	settingsPath   string
-	name           string
-	port           int
-	localAddress   string
-	registered     bool
-	lastError      string
-	generation     uint64
-	started        int64
-	serviceContext context.Context
-	cancelService  context.CancelFunc
-	wakeSignal     chan struct{}
-	doneSignal     chan struct{}
+	chunkLocations           ChunkLocationStore
+	chunkIndex               *ChunkFileIndex
+	mutex                    sync.Mutex
+	tlsMutex                 sync.RWMutex
+	database                 *sql.DB
+	settings                 DeviceSettings
+	configDir                string
+	settingsPath             string
+	name                     string
+	port                     int
+	localAddress             string
+	registered               bool
+	registrationState        RegistrationState
+	lastError                string
+	retryDelay               time.Duration
+	nextAttempt              time.Time
+	generation               uint64
+	started                  int64
+	serviceContext           context.Context
+	cancelService            context.CancelFunc
+	wakeSignal               chan struct{}
+	doneSignal               chan struct{}
+	pendingPairingCode       string
+	pairingRetryPaused       bool
+	pairingAttemptsRemaining int
+	pairingBlockedUntil      time.Time
+	activePairingCode        string
+	activePairingUntil       time.Time
+	usedNonces               map[string]time.Time
+	pairingAttempts          map[string]pairingAttempt
+	authorizedDevices        map[string]bool
+	revokedDevices           map[string]bool
+	caCert                   *x509.Certificate
+	caKey                    *ecdsa.PrivateKey
+	caCertPEM                string
+	caFingerprint            string
+	caPool                   *x509.CertPool
+	peerKey                  *ecdsa.PrivateKey
+	peerCert                 *x509.Certificate
+	peerTLSCert              tls.Certificate
+	bootstrapCert            tls.Certificate
+	transferClient           *http.Client
+	coordClient              *http.Client
+	chunkClient              *http.Client
 }
 
 // Rabindra Neupane
@@ -85,19 +187,37 @@ func newDeviceToken() (string, error) {
 }
 
 // Rabindra Neupane
-// OpenDeviceRegistry loads or creates this installation's identity, validates
-// saved coordinator settings, and starts the heartbeat service.
-func OpenDeviceRegistry(applicationContext context.Context, database *sql.DB, projectRoot string, serverPort int) (*DeviceRegistry, error) {
-	// Build the path used to preserve this installation's private identity.
-	settingsPath := filepath.Join(projectRoot, ".filesync-device.json")
+// OpenDeviceRegistry keeps keys and certificates in the user's private OS config directory and starts registration.
+func OpenDeviceRegistry(applicationContext context.Context, database *sql.DB, _ string, serverPort int) (*DeviceRegistry, error) {
+	configDirectory, configDirectoryError := defaultSecurityConfigDir()
+	if configDirectoryError != nil {
+		return nil, configDirectoryError
+	}
+	return OpenDeviceRegistryWithConfigDir(applicationContext, database, configDirectory, serverPort)
+}
+
+// Rabindra Neupane
+// OpenDeviceRegistryWithConfigDir initializes DeviceRegistry with credentials stored inside configDirectory.
+func OpenDeviceRegistryWithConfigDir(applicationContext context.Context, database *sql.DB, configDirectory string, serverPort int) (*DeviceRegistry, error) {
+	if directoryCreationError := os.MkdirAll(configDirectory, 0700); directoryCreationError != nil {
+		return nil, fmt.Errorf("create config directory: %w", directoryCreationError)
+	}
+	_ = os.Chmod(configDirectory, 0700)
+
+	// Load any saved identity and decrypt the local registration key.
+	settingsPath := filepath.Join(configDirectory, deviceSettingsFileName)
 	deviceSettings := DeviceSettings{}
-	// Read any identity and coordinator settings saved by an earlier run.
 	settingsData, settingsReadingError := os.ReadFile(settingsPath)
-	// Decode the saved settings when the file exists.
 	if settingsReadingError == nil {
-		// Stop when the settings file does not contain valid JSON.
 		if settingsDecodingError := json.Unmarshal(settingsData, &deviceSettings); settingsDecodingError != nil {
 			return nil, fmt.Errorf("read device settings: %w", settingsDecodingError)
+		}
+		if deviceSettings.RegistrationKey != "" {
+			plainKey, decryptError := unprotectLocalSecret([]byte(deviceSettings.RegistrationKey))
+			if decryptError != nil {
+				return nil, fmt.Errorf("unprotect registration key in %s: %w", settingsPath, decryptError)
+			}
+			deviceSettings.RegistrationKey = string(plainKey)
 		}
 	} else if !os.IsNotExist(settingsReadingError) {
 		return nil, settingsReadingError
@@ -129,7 +249,53 @@ func OpenDeviceRegistry(applicationContext context.Context, database *sql.DB, pr
 	// Create a cancellable context for the background registration service.
 	serviceContext, cancelService := context.WithCancel(applicationContext)
 	// Create the registry with its saved identity and runtime channels.
-	registry := &DeviceRegistry{database: database, settings: deviceSettings, settingsPath: settingsPath, name: deviceName, port: serverPort, started: time.Now().UnixNano(), serviceContext: serviceContext, cancelService: cancelService, wakeSignal: make(chan struct{}, 1), doneSignal: make(chan struct{})}
+	initialState := RegistrationNotConfigured
+	if deviceSettings.Coordinator || deviceSettings.CoordinatorAddress != "" {
+		initialState = RegistrationRegistering
+	}
+	if !deviceSettings.Coordinator && deviceSettings.CoordinatorAddress != "" && deviceSettings.DeviceID == "" {
+		initialState = RegistrationPairingNeeded
+	}
+	// Open persistent chunk-location storage and revocation table before accepting registry requests.
+	chunkLocationStore, chunkLocationStoreOpeningError := newSQLiteChunkLocationStore(database)
+	if chunkLocationStoreOpeningError != nil {
+		cancelService()
+		return nil, chunkLocationStoreOpeningError
+	}
+	if _, revokedTableError := database.Exec(`CREATE TABLE IF NOT EXISTS revoked_devices (
+		device_id TEXT PRIMARY KEY,
+		revoked_at INTEGER NOT NULL
+	)`); revokedTableError != nil {
+		cancelService()
+		return nil, fmt.Errorf("create revoked devices table: %w", revokedTableError)
+	}
+
+	registry := &DeviceRegistry{
+		chunkLocations:           chunkLocationStore,
+		database:                 database,
+		settings:                 deviceSettings,
+		configDir:                configDirectory,
+		settingsPath:             settingsPath,
+		name:                     deviceName,
+		port:                     serverPort,
+		started:                  time.Now().UnixNano(),
+		serviceContext:           serviceContext,
+		cancelService:            cancelService,
+		wakeSignal:               make(chan struct{}, 1),
+		doneSignal:               make(chan struct{}),
+		usedNonces:               make(map[string]time.Time),
+		pairingAttempts:          make(map[string]pairingAttempt),
+		authorizedDevices:        make(map[string]bool),
+		revokedDevices:           make(map[string]bool),
+		registrationState:        initialState,
+		retryDelay:               5 * time.Second,
+		pairingRetryPaused:       initialState == RegistrationPairingNeeded,
+		pairingAttemptsRemaining: 5,
+	}
+	if tlsInitError := registry.initTLSState(); tlsInitError != nil {
+		cancelService()
+		return nil, fmt.Errorf("initialize mTLS credentials: %w", tlsInitError)
+	}
 	// Save the complete settings so a new key survives future restarts.
 	if settingsSavingError := registry.saveSettingsLocked(deviceSettings); settingsSavingError != nil {
 		cancelService()
@@ -141,35 +307,66 @@ func OpenDeviceRegistry(applicationContext context.Context, database *sql.DB, pr
 	return registry, nil
 }
 
+// SetChunkFileIndex associates the registry with the application's accepted chunk index.
+func (registry *DeviceRegistry) SetChunkFileIndex(index *ChunkFileIndex) {
+	if registry == nil {
+		return
+	}
+	registry.mutex.Lock()
+	registry.chunkIndex = index
+	registry.mutex.Unlock()
+}
+
+// ChunkFileIndex returns the configured chunk file index, if any.
+func (registry *DeviceRegistry) ChunkFileIndex() *ChunkFileIndex {
+	if registry == nil {
+		return nil
+	}
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	return registry.chunkIndex
+}
+
 // Rabindra Neupane
-// saveSettingsLocked writes settings through a temporary file before renaming
-// it, preventing a partial write from corrupting the saved device identity.
+// saveSettingsLocked writes settings through a temporary file so partial writes never damage device identity.
 func (registry *DeviceRegistry) saveSettingsLocked(settings DeviceSettings) error {
-	// Create readable JSON for the local settings file.
-	settingsData, settingsEncodingError := json.MarshalIndent(settings, "", "  ")
+	diskSettings := settings
+	if diskSettings.RegistrationKey != "" {
+		protectedKey, protectError := protectLocalSecret([]byte(diskSettings.RegistrationKey))
+		if protectError != nil {
+			return fmt.Errorf("protect registration key: %w", protectError)
+		}
+		diskSettings.RegistrationKey = string(protectedKey)
+	}
+	settingsData, settingsEncodingError := json.MarshalIndent(diskSettings, "", "  ")
 	if settingsEncodingError != nil {
 		return settingsEncodingError
 	}
-	// Create a temporary file beside the final settings file.
+	if folderCreationError := os.MkdirAll(filepath.Dir(registry.settingsPath), 0700); folderCreationError != nil {
+		return folderCreationError
+	}
 	temporaryFile, settingsTemporaryFileCreationError := os.CreateTemp(filepath.Dir(registry.settingsPath), ".filesync-device-*.tmp")
 	if settingsTemporaryFileCreationError != nil {
 		return settingsTemporaryFileCreationError
 	}
-	// Remove the temporary file if any later step fails.
 	defer os.Remove(temporaryFile.Name())
-	// Write the settings and close the temporary file.
+	if settingsPermissionError := temporaryFile.Chmod(0600); settingsPermissionError != nil {
+		temporaryFile.Close()
+		return settingsPermissionError
+	}
 	_, settingsWritingError := temporaryFile.Write(settingsData)
 	temporaryFileClosingError := temporaryFile.Close()
-	// Return a writing error before replacing the saved settings.
 	if settingsWritingError != nil {
 		return settingsWritingError
 	}
-	// Return a closing error because buffered data may not be complete.
 	if temporaryFileClosingError != nil {
 		return temporaryFileClosingError
 	}
-	// Atomically replace the old settings file with the completed file.
-	return os.Rename(temporaryFile.Name(), registry.settingsPath)
+	if renameError := os.Rename(temporaryFile.Name(), registry.settingsPath); renameError != nil {
+		return renameError
+	}
+	_ = os.Chmod(registry.settingsPath, 0600)
+	return nil
 }
 
 // Rabindra Neupane
@@ -193,35 +390,88 @@ func validateCoordinatorAddress(coordinatorAddress string) error {
 // Rabindra Neupane
 // Configure switches coordinator mode or selects a remote coordinator. Changing
 // coordinators clears the old assigned ID so the new coordinator can register it.
-func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress string) error {
+func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress string, pairingCode string) error {
 	// Normalize the value entered by the user.
 	coordinatorAddress = strings.TrimSpace(coordinatorAddress)
-	// Clear the address in coordinator mode or validate a remote address.
+	pairingCode = strings.TrimSpace(pairingCode)
+	// Clear the address in coordinator mode or validate an optional remote address.
 	if isCoordinator {
 		coordinatorAddress = ""
-	} else if coordinatorAddressValidationError := validateCoordinatorAddress(coordinatorAddress); coordinatorAddressValidationError != nil {
-		return coordinatorAddressValidationError
+	} else if coordinatorAddress != "" {
+		if coordinatorAddressValidationError := validateCoordinatorAddress(coordinatorAddress); coordinatorAddressValidationError != nil {
+			return coordinatorAddressValidationError
+		}
+	}
+	// Require a coordinator address whenever a client submits a pairing code.
+	if !isCoordinator && pairingCode != "" && coordinatorAddress == "" {
+		return fmt.Errorf("enter a coordinator address before using a pairing code")
+	}
+	// Validate the optional code before saving client configuration.
+	if !isCoordinator && pairingCode != "" {
+		if len(pairingCode) != 6 {
+			return fmt.Errorf("pairing code must contain six digits")
+		}
+		for _, digit := range pairingCode {
+			if digit < '0' || digit > '9' {
+				return fmt.Errorf("pairing code must contain six digits")
+			}
+		}
 	}
 	// Lock the registry while changing and saving its configuration.
 	registry.mutex.Lock()
 	defer registry.mutex.Unlock()
 	// Copy the current settings before applying the requested changes.
 	updatedSettings := registry.settings
+	roleOrCoordinatorChanged := isCoordinator != updatedSettings.Coordinator || coordinatorAddress != updatedSettings.CoordinatorAddress
 	// Clear the assigned ID when switching to a different coordinator.
-	if isCoordinator != updatedSettings.Coordinator || coordinatorAddress != updatedSettings.CoordinatorAddress {
+	if roleOrCoordinatorChanged {
 		updatedSettings.DeviceID = ""
+		updatedSettings.CoordinatorID = ""
+		updatedSettings.CAFingerprint = ""
+		registry.clearPeerTLSMaterial()
+		registry.authorizedDevices = make(map[string]bool)
+		registry.revokedDevices = make(map[string]bool)
 	}
 	// Store the selected role and coordinator address in the copied settings.
 	updatedSettings.Coordinator, updatedSettings.CoordinatorAddress = isCoordinator, coordinatorAddress
+	// Close every coordinator-only pairing window immediately when changing to Client.
+	if !isCoordinator {
+		registry.activePairingCode = ""
+		registry.activePairingUntil = time.Time{}
+		registry.pairingAttempts = make(map[string]pairingAttempt)
+	}
 	// Save the updated settings before exposing them to the running service.
 	if settingsSavingError := registry.saveSettingsLocked(updatedSettings); settingsSavingError != nil {
 		return settingsSavingError
 	}
 	// Reset registration state so the background service registers again.
+	previousRegistrationState := registry.registrationState
 	registry.settings = updatedSettings
+	if isCoordinator {
+		if coordinatorPKIError := registry.ensureCoordinatorPKILocked(); coordinatorPKIError != nil {
+			return coordinatorPKIError
+		}
+	}
+	registry.pendingPairingCode = pairingCode
+	registry.pairingRetryPaused = false
+	registry.pairingAttemptsRemaining = 5
+	registry.pairingBlockedUntil = time.Time{}
 	registry.generation++
 	registry.registered = false
+	registry.registrationState = RegistrationRegistering
 	registry.lastError = "Registering..."
+	// Leave an address-less client inactive until the user selects a coordinator.
+	if !isCoordinator && coordinatorAddress == "" {
+		registry.registrationState = RegistrationNotConfigured
+		registry.pairingRetryPaused = false
+		registry.lastError = "Choose a coordinator to connect"
+	} else if !isCoordinator && pairingCode == "" && (updatedSettings.DeviceID == "" || previousRegistrationState == RegistrationRevoked) {
+		registry.registrationState = RegistrationPairingNeeded
+		registry.pairingRetryPaused = true
+		registry.lastError = "A pairing code is required"
+	}
+	registry.retryDelay = 5 * time.Second
+	registry.nextAttempt = time.Time{}
 	// Wake the background service without blocking if it is already awake.
 	select {
 	case registry.wakeSignal <- struct{}{}:
@@ -244,7 +494,18 @@ func (registry *DeviceRegistry) Status() RegistrationStatus {
 		coordinatorAddress = registry.localAddress
 	}
 	// Return a public copy without the private registration key.
-	return RegistrationStatus{DeviceID: registry.settings.DeviceID, DeviceName: registry.name, LocalAddress: registry.localAddress, Coordinator: registry.settings.Coordinator, CoordinatorAddress: coordinatorAddress, Configured: registry.settings.Coordinator || coordinatorAddress != "", Registered: registry.registered, LastError: registry.lastError}
+	retryInSeconds := 0
+	if registry.nextAttempt.After(time.Now()) {
+		retryInSeconds = int(time.Until(registry.nextAttempt).Round(time.Second) / time.Second)
+		if retryInSeconds < 1 {
+			retryInSeconds = 1
+		}
+	}
+	pairingBlockedUntil := ""
+	if registry.pairingBlockedUntil.After(time.Now()) {
+		pairingBlockedUntil = registry.pairingBlockedUntil.UTC().Format(time.RFC3339)
+	}
+	return RegistrationStatus{DeviceID: registry.settings.DeviceID, DeviceName: registry.name, LocalAddress: registry.localAddress, Coordinator: registry.settings.Coordinator, CoordinatorAddress: coordinatorAddress, Configured: registry.settings.Coordinator || coordinatorAddress != "", Registered: registry.registered, State: string(registry.registrationState), RetryInSeconds: retryInSeconds, PairingAttemptsRemaining: registry.pairingAttemptsRemaining, PairingBlockedUntil: pairingBlockedUntil, LastError: registry.lastError}
 }
 
 // Rabindra Neupane
@@ -270,6 +531,8 @@ func (registry *DeviceRegistry) Handler() http.Handler {
 	})
 	// Route device-list reads to the coordinator device handler.
 	deviceRoutes.HandleFunc("/devices", registry.devicesHandler)
+	// Route immediate coordinator revocation pushes to registered peers.
+	deviceRoutes.HandleFunc("/devices/revocations", registry.revocationsHandler)
 	// Return the completed device registry router.
 	return deviceRoutes
 }
@@ -284,17 +547,68 @@ func (registry *DeviceRegistry) registrationHandler(responseWriter http.Response
 		http.Error(responseWriter, "Only POST requests are allowed", 405)
 		return
 	}
+	if heartbeat {
+		if _, hasPeerCert := VerifiedPeerDeviceID(httpRequest); !hasPeerCert {
+			writeCoordinatorError(responseWriter, &coordinatorError{
+				Code:       coordinatorErrorAuthentication,
+				Message:    "valid mutual TLS client certificate is required",
+				StatusCode: http.StatusUnauthorized,
+			})
+			return
+		}
+	}
+	// Read and preserve the exact body covered by the request signature.
+	requestBody, requestBodyReadingError := readAuthenticationBody(responseWriter, httpRequest)
+	if requestBodyReadingError != nil {
+		http.Error(responseWriter, "Invalid registration request", http.StatusBadRequest)
+		return
+	}
 	// Decode one strict registration request from the device.
 	var registration registrationRequest
 	if registrationRequestReadingError := readTransferJSON(responseWriter, httpRequest, &registration); registrationRequestReadingError != nil {
 		http.Error(responseWriter, "Invalid registration request", 400)
 		return
 	}
-	// Decode and validate identity, name, and port fields.
-	registrationKey, registrationKeyDecodingError := hex.DecodeString(registration.RegistrationKey)
-	if registrationKeyDecodingError != nil || len(registrationKey) != 16 || registration.Name == "" || len(registration.Name) > 255 || registration.Port < 1 || registration.Port > 65535 {
+	// Validate the common device identity, name, and port fields.
+	if registration.Name == "" || len(registration.Name) > 255 || registration.Port < 1 || registration.Port > 65535 {
 		http.Error(responseWriter, "Invalid device registration fields", 400)
 		return
+	}
+	// Authenticate heartbeats with the secret already assigned to this device.
+	if heartbeat {
+		if _, heartbeatAuthenticationError := registry.authenticateRegisteredRequest(httpRequest, requestBody, registration.DeviceID); heartbeatAuthenticationError != nil {
+			var classifiedError *coordinatorError
+			if errors.As(heartbeatAuthenticationError, &classifiedError) {
+				writeCoordinatorError(responseWriter, classifiedError)
+			} else {
+				writeCoordinatorError(responseWriter, &coordinatorError{Code: coordinatorErrorAuthentication, Message: heartbeatAuthenticationError.Error(), StatusCode: http.StatusUnauthorized})
+			}
+			return
+		}
+	} else {
+		// Validate the installation secret included only during registration.
+		registrationKey, registrationKeyDecodingError := hex.DecodeString(registration.RegistrationKey)
+		if registrationKeyDecodingError != nil || len(registrationKey) != 16 {
+			http.Error(responseWriter, "Invalid device registration fields", http.StatusBadRequest)
+			return
+		}
+		// Require the header identity and body identity to describe the same device.
+		if httpRequest.Header.Get(deviceIDHeader) != registration.DeviceID {
+			http.Error(responseWriter, "Registration identity does not match the signed request", http.StatusUnauthorized)
+			return
+		}
+		if registrationSignatureError := verifyRequestSignature(httpRequest, requestBody, registration.RegistrationKey); registrationSignatureError != nil {
+			http.Error(responseWriter, registrationSignatureError.Error(), http.StatusUnauthorized)
+			return
+		}
+		registrationPrincipal := registration.DeviceID
+		if registrationPrincipal == "" {
+			registrationPrincipal = registration.RegistrationKey
+		}
+		if nonceRecordingError := registry.rememberRequestNonce(registrationPrincipal, httpRequest.Header.Get(nonceHeader)); nonceRecordingError != nil {
+			http.Error(responseWriter, nonceRecordingError.Error(), http.StatusUnauthorized)
+			return
+		}
 	}
 	// Read the peer IP from the network connection instead of trusting JSON.
 	deviceIP, _, remoteAddressParsingError := net.SplitHostPort(httpRequest.RemoteAddr)
@@ -305,54 +619,303 @@ func (registry *DeviceRegistry) registrationHandler(responseWriter http.Response
 	// Create or refresh the registered device in coordinator storage.
 	registeredDevice, deviceRegistrationError := registry.acceptRegistration(httpRequest.Context(), registration, deviceIP, heartbeat)
 	if deviceRegistrationError != nil {
-		http.Error(responseWriter, deviceRegistrationError.Error(), http.StatusServiceUnavailable)
+		var classifiedError *coordinatorError
+		if errors.As(deviceRegistrationError, &classifiedError) {
+			writeCoordinatorError(responseWriter, classifiedError)
+		} else {
+			writeCoordinatorError(responseWriter, &coordinatorError{Code: coordinatorErrorUnavailable, Message: deviceRegistrationError.Error(), StatusCode: http.StatusServiceUnavailable})
+		}
 		return
 	}
-	// Respond with the stable identity assigned to the device.
+	// Respond with the stable identity and signed peer certificate.
 	writeTransferJSON(responseWriter, registeredDevice)
 }
 
 // Rabindra Neupane
-// acceptRegistration creates a stable device ID for a new installation or
-// refreshes the stored name, address, port, and last-seen time for a known one.
-func (registry *DeviceRegistry) acceptRegistration(requestContext context.Context, registration registrationRequest, deviceIP string, heartbeat bool) (Device, error) {
-	// Lock coordinator state and database registration updates together.
+// loadAuthorizationSnapshotLocked reads all active and revoked device IDs so peers stay synced.
+func (registry *DeviceRegistry) loadAuthorizationSnapshotLocked() ([]string, []string) {
+	authorizedList := make([]string, 0)
+	revokedList := make([]string, 0)
+	if registry.database == nil {
+		return authorizedList, revokedList
+	}
+	if deviceRows, queryError := registry.database.Query("SELECT device_id FROM device_registry ORDER BY device_id"); queryError == nil {
+		for deviceRows.Next() {
+			var deviceID string
+			if deviceRows.Scan(&deviceID) == nil {
+				authorizedList = append(authorizedList, deviceID)
+			}
+		}
+		if deviceRows.Err() != nil {
+			authorizedList = authorizedList[:0]
+		}
+		deviceRows.Close()
+	}
+	if revokedRows, queryError := registry.database.Query("SELECT device_id FROM revoked_devices ORDER BY device_id"); queryError == nil {
+		for revokedRows.Next() {
+			var deviceID string
+			if revokedRows.Scan(&deviceID) == nil {
+				revokedList = append(revokedList, deviceID)
+			}
+		}
+		if revokedRows.Err() != nil {
+			revokedList = revokedList[:0]
+		}
+		revokedRows.Close()
+	}
+	return authorizedList, revokedList
+}
+
+// Rabindra Neupane
+// applyAuthorizationSnapshot updates this peer's local allowed and revoked device lists.
+func (registry *DeviceRegistry) applyAuthorizationSnapshot(authorizedIDs, revokedIDs []string) {
 	registry.mutex.Lock()
 	defer registry.mutex.Unlock()
-	// Reject registration work when this installation is not coordinator.
+	if authorizedIDs != nil {
+		nextAuthorized := make(map[string]bool, len(authorizedIDs))
+		for _, deviceID := range authorizedIDs {
+			nextAuthorized[deviceID] = true
+		}
+		registry.authorizedDevices = nextAuthorized
+	}
+	if revokedIDs != nil {
+		nextRevoked := make(map[string]bool, len(revokedIDs))
+		for _, deviceID := range revokedIDs {
+			nextRevoked[deviceID] = true
+			delete(registry.authorizedDevices, deviceID)
+		}
+		registry.revokedDevices = nextRevoked
+	}
+}
+
+func (registry *DeviceRegistry) onlinePeerTargetsLocked() []Device {
+	onlinePeers := make([]Device, 0)
+	if registry.database == nil || !registry.settings.Coordinator {
+		return onlinePeers
+	}
+	offlineCutoff := time.Now().Add(-30 * time.Second).UnixNano()
+	deviceRows, queryError := registry.database.Query("SELECT device_id,name,ip,port,last_seen FROM device_registry ORDER BY device_id")
+	if queryError != nil {
+		return onlinePeers
+	}
+	defer deviceRows.Close()
+	for deviceRows.Next() {
+		var peerDevice Device
+		var lastSeen int64
+		if deviceRows.Scan(&peerDevice.DeviceID, &peerDevice.DeviceName, &peerDevice.DeviceIP, &peerDevice.DevicePort, &lastSeen) != nil {
+			continue
+		}
+		if peerDevice.DeviceID != registry.settings.DeviceID && lastSeen >= offlineCutoff && lastSeen >= registry.started {
+			onlinePeers = append(onlinePeers, peerDevice)
+		}
+	}
+	if deviceRows.Err() != nil {
+		return nil
+	}
+	return onlinePeers
+}
+
+// Rabindra Neupane
+// pushRevocationToPeers notifies online peers right away when a device is revoked.
+func (registry *DeviceRegistry) pushRevocationToPeers(peers []Device, authorizedIDs, revokedIDs []string) {
+	if len(peers) == 0 {
+		return
+	}
+	noticePayload, encodingError := json.Marshal(revocationNotice{
+		AuthorizedDeviceIDs: authorizedIDs,
+		RevokedDeviceIDs:    revokedIDs,
+	})
+	if encodingError != nil {
+		return
+	}
+	parentContext := registry.serviceContext
+	if parentContext == nil {
+		parentContext = context.Background()
+	}
+	requestContext, cancelBroadcast := context.WithTimeout(parentContext, 500*time.Millisecond)
+	defer cancelBroadcast()
+	coordinatorClient := registry.CoordinatorHTTPClient()
+
+	var broadcastWaitGroup sync.WaitGroup
+	for _, peer := range peers {
+		if peer.DeviceIP == "" || peer.DevicePort < 1 {
+			continue
+		}
+		broadcastWaitGroup.Add(1)
+		go func(targetDevice Device) {
+			defer broadcastWaitGroup.Done()
+			revocationURL := "https://" + net.JoinHostPort(targetDevice.DeviceIP, strconv.Itoa(targetDevice.DevicePort)) + "/devices/revocations"
+			revocationRequest, requestBuildError := http.NewRequestWithContext(requestContext, http.MethodPost, revocationURL, bytes.NewReader(noticePayload))
+			if requestBuildError != nil {
+				return
+			}
+			revocationRequest.Header.Set("Content-Type", "application/json")
+			revocationResponse, requestSendError := coordinatorClient.Do(revocationRequest)
+			if requestSendError == nil {
+				revocationResponse.Body.Close()
+			}
+		}(peer)
+	}
+	broadcastWaitGroup.Wait()
+}
+
+// Rabindra Neupane
+// revocationsHandler saves revocation updates pushed directly by our pinned coordinator.
+func (registry *DeviceRegistry) revocationsHandler(responseWriter http.ResponseWriter, httpRequest *http.Request) {
+	if httpRequest.Method != http.MethodPost {
+		responseWriter.Header().Set("Allow", http.MethodPost)
+		http.Error(responseWriter, "Only POST requests are allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	certificateDeviceID, hasPeerCert := VerifiedPeerDeviceID(httpRequest)
+	if !hasPeerCert {
+		http.Error(responseWriter, "Valid mutual TLS client certificate required", http.StatusUnauthorized)
+		return
+	}
+	registry.mutex.Lock()
+	expectedCoordinatorID := registry.settings.CoordinatorID
+	registry.mutex.Unlock()
+	if expectedCoordinatorID == "" || certificateDeviceID != expectedCoordinatorID {
+		http.Error(responseWriter, "Only the pinned coordinator may push revocations", http.StatusUnauthorized)
+		return
+	}
+	var notice revocationNotice
+	if decodeError := readTransferJSON(responseWriter, httpRequest, &notice); decodeError != nil {
+		http.Error(responseWriter, "Invalid revocation notice", http.StatusBadRequest)
+		return
+	}
+	registry.applyAuthorizationSnapshot(notice.AuthorizedDeviceIDs, notice.RevokedDeviceIDs)
+	writeTransferJSON(responseWriter, struct {
+		Updated bool `json:"updated"`
+	}{true})
+}
+
+// Rabindra Neupane
+// acceptRegistration creates a stable device ID for a new device or refreshes its info and certificate.
+func (registry *DeviceRegistry) acceptRegistration(requestContext context.Context, registration registrationRequest, deviceIP string, heartbeat bool) (registrationResponse, error) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
 	if !registry.settings.Coordinator {
-		return Device{}, fmt.Errorf("this device is not the coordinator")
+		return registrationResponse{}, &coordinatorError{Code: coordinatorErrorUnavailable, Message: "this device is not the coordinator", StatusCode: http.StatusServiceUnavailable}
 	}
-	// Look up an existing device by its private registration key.
+	if coordinatorPKIError := registry.ensureCoordinatorPKILocked(); coordinatorPKIError != nil {
+		return registrationResponse{}, coordinatorPKIError
+	}
+	registry.tlsMutex.RLock()
+	caCertificate := registry.caCert
+	caPrivateKey := registry.caKey
+	caCertPEM := registry.caCertPEM
+	caFingerprint := registry.caFingerprint
+	registry.tlsMutex.RUnlock()
+
+	// Look up an existing device by its private registration key or assigned ID.
 	var deviceID string
-	registrationLookupError := registry.database.QueryRowContext(requestContext, "SELECT device_id FROM device_registry WHERE registration_key=?", registration.RegistrationKey).Scan(&deviceID)
-	// Reject a heartbeat when its device is unknown or uses the wrong ID.
+	var registrationLookupError error
+	if heartbeat {
+		var revokedCount int
+		if revokedQueryError := registry.database.QueryRowContext(requestContext, "SELECT COUNT(*) FROM revoked_devices WHERE device_id=?", registration.DeviceID).Scan(&revokedCount); revokedQueryError == nil && revokedCount > 0 {
+			return registrationResponse{}, &coordinatorError{Code: coordinatorErrorDeviceRevoked, Message: "device registration was removed; pair again", StatusCode: http.StatusUnauthorized}
+		}
+		registrationLookupError = registry.database.QueryRowContext(requestContext, "SELECT device_id FROM device_registry WHERE device_id=?", registration.DeviceID).Scan(&deviceID)
+	} else {
+		registrationLookupError = registry.database.QueryRowContext(requestContext, "SELECT device_id FROM device_registry WHERE registration_key=?", registration.RegistrationKey).Scan(&deviceID)
+	}
 	if heartbeat && (registrationLookupError == sql.ErrNoRows || (registrationLookupError == nil && deviceID != registration.DeviceID)) {
-		return Device{}, fmt.Errorf("device must register before sending heartbeats")
+		return registrationResponse{}, &coordinatorError{Code: coordinatorErrorDeviceRevoked, Message: "device registration was removed; pair again", StatusCode: http.StatusUnauthorized}
 	}
-	// Return unexpected database lookup errors.
 	if registrationLookupError != nil && registrationLookupError != sql.ErrNoRows {
-		return Device{}, registrationLookupError
+		return registrationResponse{}, registrationLookupError
 	}
-	// Create a stable device ID for a new registration key.
+
+	localCoordinator := registration.RegistrationKey == registry.settings.RegistrationKey
+	newRemoteRegistration := false
 	if registrationLookupError == sql.ErrNoRows {
+		pairingActive := registry.activePairingUntil.After(time.Now())
+		if !localCoordinator {
+			if pairingBlockUntil := registry.pairingBlockUntilLocked(deviceIP); pairingBlockUntil.After(time.Now()) {
+				return registrationResponse{}, &coordinatorError{Code: coordinatorErrorPairingBlocked, Message: "too many incorrect pairing attempts", AttemptsRemaining: 0, RetryAt: pairingBlockUntil.UTC().Format(time.RFC3339), StatusCode: http.StatusTooManyRequests}
+			}
+			if !pairingActive {
+				return registrationResponse{}, &coordinatorError{Code: coordinatorErrorPairingRequired, Message: "coordinator pairing is closed or expired", StatusCode: http.StatusForbidden}
+			}
+			if !pairingCodeMatches(registration.PairingCode, registry.activePairingCode) {
+				attemptsRemaining, pairingBlockUntil := registry.recordPairingFailureLocked(deviceIP)
+				if pairingBlockUntil.After(time.Now()) {
+					return registrationResponse{}, &coordinatorError{Code: coordinatorErrorPairingBlocked, Message: "too many incorrect pairing attempts", AttemptsRemaining: 0, RetryAt: pairingBlockUntil.UTC().Format(time.RFC3339), StatusCode: http.StatusTooManyRequests}
+				}
+				return registrationResponse{}, &coordinatorError{Code: coordinatorErrorPairingInvalid, Message: "pairing code is incorrect", AttemptsRemaining: attemptsRemaining, StatusCode: http.StatusForbidden}
+			}
+		}
 		var tokenGenerationError error
 		deviceID, tokenGenerationError = newDeviceToken()
 		if tokenGenerationError != nil {
-			return Device{}, tokenGenerationError
+			return registrationResponse{}, tokenGenerationError
+		}
+		newRemoteRegistration = !localCoordinator
+	} else if !heartbeat && registration.DeviceID != "" {
+		var revokedCount int
+		if revokedQueryError := registry.database.QueryRowContext(requestContext, "SELECT COUNT(*) FROM revoked_devices WHERE device_id=?", deviceID).Scan(&revokedCount); revokedQueryError == nil && revokedCount > 0 {
+			return registrationResponse{}, &coordinatorError{Code: coordinatorErrorDeviceRevoked, Message: "device registration was removed; pair again", StatusCode: http.StatusUnauthorized}
 		}
 	}
-	// Record the current time for online and offline tracking.
-	lastSeenTime := time.Now().UnixNano()
-	// Insert a new registration or refresh the existing device details.
-	_, registrationSavingError := registry.database.ExecContext(requestContext, `INSERT INTO device_registry (registration_key,device_id,name,ip,port,last_seen)
-		VALUES (?,?,?,?,?,?) ON CONFLICT(registration_key) DO UPDATE SET name=excluded.name,
-		ip=excluded.ip,port=excluded.port,last_seen=excluded.last_seen`, registration.RegistrationKey, deviceID, registration.Name, deviceIP, registration.Port, lastSeenTime)
-	if registrationSavingError != nil {
-		return Device{}, registrationSavingError
+
+	var peerCertPEM string
+	if !localCoordinator && !heartbeat && strings.TrimSpace(registration.CSRPEM) == "" {
+		return registrationResponse{}, &coordinatorError{Code: coordinatorErrorAuthentication, Message: "device certificate signing request is required", StatusCode: http.StatusBadRequest}
 	}
-	// Return the registered device with its current online state.
-	return Device{DeviceID: deviceID, DeviceName: registration.Name, DeviceIP: deviceIP, DevicePort: registration.Port, DeviceOnline: true, LastSeen: time.Unix(0, lastSeenTime).UTC().Format(time.RFC3339)}, nil
+	if strings.TrimSpace(registration.CSRPEM) != "" {
+		signedCertPEM, _, csrSignError := signPeerCSR(caCertificate, caPrivateKey, []byte(registration.CSRPEM), deviceID, deviceIP, registration.Name)
+		if csrSignError != nil {
+			return registrationResponse{}, &coordinatorError{Code: coordinatorErrorAuthentication, Message: csrSignError.Error(), StatusCode: http.StatusBadRequest}
+		}
+		peerCertPEM = signedCertPEM
+	}
+
+	lastSeenTime := time.Now().UnixNano()
+	var registrationSavingError error
+	if heartbeat {
+		_, registrationSavingError = registry.database.ExecContext(requestContext, "UPDATE device_registry SET name=?,ip=?,port=?,last_seen=? WHERE device_id=?", registration.Name, deviceIP, registration.Port, lastSeenTime, deviceID)
+	} else {
+		_, registrationSavingError = registry.database.ExecContext(requestContext, `INSERT INTO device_registry (registration_key,device_id,name,ip,port,last_seen)
+			VALUES (?,?,?,?,?,?) ON CONFLICT(registration_key) DO UPDATE SET name=excluded.name,
+			ip=excluded.ip,port=excluded.port,last_seen=excluded.last_seen`, registration.RegistrationKey, deviceID, registration.Name, deviceIP, registration.Port, lastSeenTime)
+	}
+	if registrationSavingError != nil {
+		return registrationResponse{}, registrationSavingError
+	}
+	if newRemoteRegistration {
+		delete(registry.pairingAttempts, deviceIP)
+		_, _ = registry.database.ExecContext(requestContext, "DELETE FROM revoked_devices WHERE device_id=?", deviceID)
+		delete(registry.revokedDevices, deviceID)
+	}
+	if registry.authorizedDevices == nil {
+		registry.authorizedDevices = make(map[string]bool)
+	}
+	registry.authorizedDevices[deviceID] = true
+	authorizedIDs, revokedIDs := registry.loadAuthorizationSnapshotLocked()
+
+	coordinatorID := registry.settings.DeviceID
+	if coordinatorID == "" && localCoordinator {
+		coordinatorID = deviceID
+	}
+	registeredDevice := Device{
+		DeviceID:      deviceID,
+		CoordinatorID: coordinatorID,
+		CAFingerprint: caFingerprint,
+		DeviceName:    registration.Name,
+		DeviceIP:      deviceIP,
+		DevicePort:    registration.Port,
+		DeviceOnline:  true,
+		LastSeen:      time.Unix(0, lastSeenTime).UTC().Format(time.RFC3339),
+	}
+	return registrationResponse{
+		Device:              registeredDevice,
+		CACertPEM:           caCertPEM,
+		CAFingerprint:       caFingerprint,
+		PeerCertPEM:         peerCertPEM,
+		AuthorizedDeviceIDs: authorizedIDs,
+		RevokedDeviceIDs:    revokedIDs,
+	}, nil
 }
 
 // Rabindra Neupane
@@ -362,6 +925,11 @@ func (registry *DeviceRegistry) devicesHandler(responseWriter http.ResponseWrite
 	if httpRequest.Method != http.MethodGet {
 		responseWriter.Header().Set("Allow", "GET")
 		http.Error(responseWriter, "Only GET requests are allowed", 405)
+		return
+	}
+	// Require a signed request before exposing the registered-device list.
+	if _, deviceListAuthenticationError := registry.authenticateRegisteredRequest(httpRequest, nil, ""); deviceListAuthenticationError != nil {
+		http.Error(responseWriter, deviceListAuthenticationError.Error(), http.StatusUnauthorized)
 		return
 	}
 	// Read the latest registered-device list from coordinator storage.
@@ -395,7 +963,7 @@ func (registry *DeviceRegistry) readRegistry(requestContext context.Context) ([]
 	// Create the result list and calculate the online cutoff.
 	registeredDevices := make([]Device, 0)
 	// Calculate the cutoff used to mark devices offline after missed heartbeats.
-	offlineCutoff := time.Now().Add(-15 * time.Second).UnixNano()
+	offlineCutoff := time.Now().Add(-30 * time.Second).UnixNano()
 	// Read and classify every saved device record.
 	for deviceRows.Next() {
 		// Scan one database row into a public device record.
