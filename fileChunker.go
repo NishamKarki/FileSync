@@ -12,6 +12,7 @@ import (
 // Use 4 KiB chunks by default so small edits transfer less data while large files remain practical.
 const defaultChunkSize = 4 * 1024
 
+// Rabindra Neupane
 // effectiveChunkSize returns the active fixed chunk size for this App instance.
 func (app *App) effectiveChunkSize() int {
 	// Use a valid per-app setting when one has been configured.
@@ -22,12 +23,14 @@ func (app *App) effectiveChunkSize() int {
 	return defaultChunkSize
 }
 
+// Rabindra Neupane
 // GetChunkSize returns the active fixed chunk size in bytes.
 func (app *App) GetChunkSize() int {
 	// Return the validated size used by the next chunking operation.
 	return app.effectiveChunkSize()
 }
 
+// Rabindra Neupane
 // SetChunkSize updates the fixed chunk size in bytes for subsequent sync and benchmark runs.
 func (app *App) SetChunkSize(size int) error {
 	// Reject values outside the transfer protocol limits.
@@ -39,6 +42,7 @@ func (app *App) SetChunkSize(size int) error {
 	return nil
 }
 
+// Rabindra Neupane
 // Chunk represents one fixed-size file block and its SHA-256 hash.
 type Chunk struct {
 	Index int

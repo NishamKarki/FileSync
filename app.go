@@ -58,6 +58,7 @@ type SyncResult struct {
 	ConflictFile   string `json:"conflictFile,omitempty"`
 }
 
+// Rabindra Neupane
 // TransferProgress describes one truthful point-in-time update for the active outgoing transfer.
 type TransferProgress struct {
 	FileName    string `json:"fileName"`
@@ -260,12 +261,14 @@ func sendNeededChunks(requestContext context.Context, transferClient *http.Clien
 	return firstUploadError
 }
 
+// Rabindra Neupane
 // SetTransferPaused pauses or resumes chunk uploads for the active outgoing transfer.
 func (app *App) SetTransferPaused(paused bool) {
 	// Store the requested state atomically so every worker sees it before its next chunk.
 	app.transferPaused.Store(paused)
 }
 
+// Rabindra Neupane
 // CancelActiveTransfer stops the current outgoing transfer and keeps completed chunks reusable.
 func (app *App) CancelActiveTransfer() bool {
 	// Read the current cancellation function under the control mutex.
@@ -281,6 +284,7 @@ func (app *App) CancelActiveTransfer() bool {
 	return true
 }
 
+// Rabindra Neupane
 // waitForTransferResume blocks one chunk worker only while the user has paused the transfer.
 func (app *App) waitForTransferResume(requestContext context.Context) error {
 	// Poll the atomic user choice with context cancellation so Pause never prevents Cancel.
@@ -294,6 +298,7 @@ func (app *App) waitForTransferResume(requestContext context.Context) error {
 	return requestContext.Err()
 }
 
+// Rabindra Neupane
 // emitTransferProgress sends a best-effort progress event only when the desktop runtime is available.
 func (app *App) emitTransferProgress(progress TransferProgress) {
 	// Keep headless tests and offline backend calls independent from Wails runtime services.
@@ -461,9 +466,9 @@ func NewApp() *App {
 	return &App{}
 }
 
+// Rabindra Neupane
 // startup is called when the wails application starts.
 // Initializes main folders, database, file watcher, timer storage, and local network server
-
 func (app *App) startup(ctx context.Context) {
 	// Save the Wails context used by dialogs and frontend events.
 	app.ctx = ctx

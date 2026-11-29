@@ -20,6 +20,7 @@ func HashFileOnDisk(path string) (string, error) {
 	return fileHash, fileHashingError
 }
 
+// Rabindra Neupane
 // Returns the hash both devices last agreed on for this file.
 // Returns "" if the file has never been synced, or isn't in the database.
 func GetBaseHash(db *sql.DB, fileID string) (string, error) {
@@ -41,6 +42,7 @@ func GetBaseHash(db *sql.DB, fileID string) (string, error) {
 	return baseHash.String, nil
 }
 
+// Rabindra Neupane
 // Saves the hash both devices now agree on, after a successful sync.
 // The sender calls this after sending a file, and the receiver after accepting it.
 func SetBaseHash(db *sql.DB, fileID string, agreedHash string) error {

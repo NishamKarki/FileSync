@@ -318,6 +318,7 @@ func (app *App) archiveRemovedFile(filePath string, reason string) error {
 	return nil
 }
 
+// Rabindra Neupane
 // ArchiveSyncedFile preserves a verified copy before removing one file from Synced Files.
 func (app *App) ArchiveSyncedFile(fileName string) error {
 	// Reject paths so the action can archive only direct files in the workspace.

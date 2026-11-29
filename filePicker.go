@@ -35,12 +35,14 @@ func (app *App) AddFiles() (*FileImportResult, error) {
 	return app.importFiles(selectedFilePaths), nil
 }
 
+// Rabindra Neupane
 // AddDroppedFiles imports files dropped onto the Sync Workspace.
 func (app *App) AddDroppedFiles(selectedFilePaths []string) *FileImportResult {
 	// Reuse the same safe import workflow as the native file picker.
 	return app.importFiles(selectedFilePaths)
 }
 
+// Rabindra Neupane
 // importFiles copies a set of valid files into Synced Files and reports each result.
 func (app *App) importFiles(selectedFilePaths []string) *FileImportResult {
 	// Create separate result lists for imported files and failed imports.
@@ -186,6 +188,7 @@ func (app *App) ListSyncedFiles() ([]SyncedFile, error) {
 	return files, nil
 }
 
+// Rabindra Neupane
 // folderLaunchCommand selects the native file-manager command for one supported desktop system.
 func folderLaunchCommand(operatingSystem string, folderPath string) (string, []string, error) {
 	// Use File Explorer on Windows so folders never open in a web browser.
@@ -201,6 +204,7 @@ func folderLaunchCommand(operatingSystem string, folderPath string) (string, []s
 	}
 }
 
+// Rabindra Neupane
 // OpenSyncedFilesFolder opens the local FileSync working folder in the native file manager.
 func (app *App) OpenSyncedFilesFolder() error {
 	// Check that startup created the local working folder.
@@ -227,6 +231,7 @@ func (app *App) OpenSyncedFilesFolder() error {
 	return nil
 }
 
+// Rabindra Neupane
 // SaveSyncedFileToComputer copies one workspace file to a location chosen by the user.
 func (app *App) SaveSyncedFileToComputer(fileName string) (string, error) {
 	// Reject paths so the frontend can save only a direct file from Synced Files.
@@ -284,6 +289,7 @@ func (app *App) SaveSyncedFileToComputer(fileName string) (string, error) {
 	return destinationPath, nil
 }
 
+// Rabindra Neupane
 // copyFileToComputer writes a complete temporary copy before atomically replacing the chosen destination.
 func copyFileToComputer(sourcePath string, destinationPath string, sourceMode os.FileMode) error {
 	// Open the source only after the caller holds the workspace processing lock.
