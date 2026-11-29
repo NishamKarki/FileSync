@@ -324,23 +324,23 @@ mountIcon('#search-coord-icon', Search, { size: 15 });
 mountIcon('#refresh-devices-icon', RefreshCw, { size: 15 });
 
 // Rabindra Neupane
-// showDashboardTab displays one workspace and updates accessible tab state.
-function showDashboardTab(tab: 'sync' | 'connections') {
-    const syncButton = document.querySelector<HTMLButtonElement>('#sync-dashboard-tab');
-    const connectionsButton = document.querySelector<HTMLButtonElement>('#connections-tab');
+// Switches between the Sync Workspace and Connections panels and updates tab accessibility state.
+function showDashboardTab(selectedTab: 'sync' | 'connections') {
+    const syncTabButton = document.querySelector<HTMLButtonElement>('#sync-dashboard-tab');
+    const connectionsTabButton = document.querySelector<HTMLButtonElement>('#connections-tab');
     const syncPanel = document.getElementById('sync-dashboard-panel');
     const connectionsPanel = document.getElementById('connections-panel');
-    if (!syncButton || !connectionsButton || !syncPanel || !connectionsPanel) return;
+    if (!syncTabButton || !connectionsTabButton || !syncPanel || !connectionsPanel) return;
 
-    const showingSync = tab === 'sync';
-    syncPanel.hidden = !showingSync;
-    connectionsPanel.hidden = showingSync;
-    syncButton.classList.toggle('active-tab', showingSync);
-    connectionsButton.classList.toggle('active-tab', !showingSync);
-    syncButton.setAttribute('aria-selected', String(showingSync));
-    connectionsButton.setAttribute('aria-selected', String(!showingSync));
-    const workspaceTitle = document.getElementById('workspace-title');
-    if (workspaceTitle) workspaceTitle.textContent = showingSync ? 'Sync Workspace' : 'Connections & Peers';
+    const showingSyncWorkspace = selectedTab === 'sync';
+    syncPanel.hidden = !showingSyncWorkspace;
+    connectionsPanel.hidden = showingSyncWorkspace;
+    syncTabButton.classList.toggle('active-tab', showingSyncWorkspace);
+    connectionsTabButton.classList.toggle('active-tab', !showingSyncWorkspace);
+    syncTabButton.setAttribute('aria-selected', String(showingSyncWorkspace));
+    connectionsTabButton.setAttribute('aria-selected', String(!showingSyncWorkspace));
+    const workspaceTitleElement = document.getElementById('workspace-title');
+    if (workspaceTitleElement) workspaceTitleElement.textContent = showingSyncWorkspace ? 'Sync Workspace' : 'Connections & Peers';
 }
 
 document.getElementById('sync-dashboard-tab')?.addEventListener('click', () => showDashboardTab('sync'));
@@ -348,24 +348,24 @@ document.getElementById('connections-tab')?.addEventListener('click', () => show
 document.getElementById('open-connections-button')?.addEventListener('click', () => showDashboardTab('connections'));
 
 // Rabindra Neupane
-// Scans the network for a coordinator. Only runs when the user clicks Find Coordinator.
+// Scans the local network for a coordinator when the user clicks Find Coordinator.
 async function findCoordinator() {
     if (coordinatorSearchRunning) return;
     coordinatorSearchRunning = true;
     showingDiscovery = true;
     selectedDeviceAddress = null;
-    const container = document.getElementById('coordinator-search-results');
-    if (container) container.textContent = 'Searching for coordinators...';
-    const button = document.querySelector<HTMLButtonElement>('#find-coordinator-button');
-    if (button) button.disabled = true;
+    const searchResultsContainer = document.getElementById('coordinator-search-results');
+    if (searchResultsContainer) searchResultsContainer.textContent = 'Searching for coordinators...';
+    const searchButton = document.querySelector<HTMLButtonElement>('#find-coordinator-button');
+    if (searchButton) searchButton.disabled = true;
     try {
-        const devices = await DiscoverDevices();
-        if (showingDiscovery) renderDevices((devices || []).filter(device => device.coordinator));
-    } catch (error) {
-        if (showingDiscovery && container) container.textContent = `Coordinator search failed: ${error}`;
+        const discoveredDevices = await DiscoverDevices();
+        if (showingDiscovery) renderDevices((discoveredDevices || []).filter(device => device.coordinator));
+    } catch (discoveryError) {
+        if (showingDiscovery && searchResultsContainer) searchResultsContainer.textContent = `Coordinator search failed: ${discoveryError}`;
     } finally {
         coordinatorSearchRunning = false;
-        if (button) button.disabled = false;
+        if (searchButton) searchButton.disabled = false;
     }
 }
 document.getElementById('find-coordinator-button')?.addEventListener('click', () => { void findCoordinator(); });
@@ -391,18 +391,22 @@ let registrationRetryUntil = 0;
 
 type ListedDevice = { id: string; name: string; ip: string; port: number; online: boolean; lastSeen?: string; coordinator?: boolean };
 
+// Rabindra Neupane
+// Formats a device IP and port into a dialable host:port address, bracketing IPv6 addresses.
 function listedDeviceAddress(device: ListedDevice): string {
     return device.ip.includes(':') ? `[${device.ip}]:${device.port}` : `${device.ip}:${device.port}`;
 }
 
-function selectSyncDestination(nextValue: string) {
-    const destinationStatus = document.getElementById('sync-destination-status');
-    if (nextValue === '__all__') {
-        const onlineCount = latestRegisteredDevices.filter(d => d.online && d.id !== ownDeviceID).length;
+// Rabindra Neupane
+// Updates the selected target peer (or all online peers) and syncs the choice to Go.
+function selectSyncDestination(selectedValue: string) {
+    const destinationStatusElement = document.getElementById('sync-destination-status');
+    if (selectedValue === '__all__') {
+        const onlinePeerCount = latestRegisteredDevices.filter(device => device.online && device.id !== ownDeviceID).length;
         selectedDeviceID = '__all__';
         selectedDeviceAddress = '__all__';
-        if (destinationStatus) {
-            destinationStatus.textContent = `Selected: All online peers (${onlineCount})`;
+        if (destinationStatusElement) {
+            destinationStatusElement.textContent = `Selected: All online peers (${onlinePeerCount})`;
         }
         document.querySelectorAll<HTMLElement>('#connected-devices .device').forEach(deviceCard => {
             deviceCard.classList.remove('selected-device');
@@ -411,12 +415,12 @@ function selectSyncDestination(nextValue: string) {
         void syncAutoSyncSetting();
         return;
     }
-    const selectedDevice = latestRegisteredDevices.find(device => device.id === nextValue && device.online);
+    const selectedDevice = latestRegisteredDevices.find(device => device.id === selectedValue && device.online);
     selectedDeviceID = selectedDevice?.id ?? null;
     selectedDeviceAddress = selectedDevice ? listedDeviceAddress(selectedDevice) : null;
 
-    if (destinationStatus) {
-        destinationStatus.textContent = selectedDevice
+    if (destinationStatusElement) {
+        destinationStatusElement.textContent = selectedDevice
             ? `Selected: ${selectedDevice.name || 'Unknown device'} (${selectedDeviceAddress})`
             : 'Choose an online destination.';
     }
@@ -427,15 +431,17 @@ function selectSyncDestination(nextValue: string) {
     void syncAutoSyncSetting();
 }
 
+// Rabindra Neupane
+// Refreshes the active sync destination readout when registered device availability changes.
 function renderSyncDestinations(devices: ListedDevice[]) {
     latestRegisteredDevices = devices;
-    const destinationStatus = document.getElementById('sync-destination-status');
-    if (!destinationStatus) return;
+    const destinationStatusElement = document.getElementById('sync-destination-status');
+    if (!destinationStatusElement) return;
 
     const onlinePeers = devices.filter(device => device.online && device.id !== ownDeviceID);
     if (selectedDeviceID === '__all__' && onlinePeers.length > 0) {
         selectedDeviceAddress = '__all__';
-        destinationStatus.textContent = `Selected: All online peers (${onlinePeers.length})`;
+        destinationStatusElement.textContent = `Selected: All online peers (${onlinePeers.length})`;
         renderPeerPicker(devices);
         return;
     }
@@ -443,112 +449,118 @@ function renderSyncDestinations(devices: ListedDevice[]) {
     const selectedDevice = devices.find(device => device.id === selectedDeviceID && device.online);
     if (selectedDevice) {
         selectedDeviceAddress = listedDeviceAddress(selectedDevice);
-        destinationStatus.textContent = `Selected: ${selectedDevice.name || 'Unknown device'} (${selectedDeviceAddress})`;
+        destinationStatusElement.textContent = `Selected: ${selectedDevice.name || 'Unknown device'} (${selectedDeviceAddress})`;
         renderPeerPicker(devices);
         return;
     }
 
     selectedDeviceID = null;
     selectedDeviceAddress = null;
-    destinationStatus.textContent = onlinePeers.length > 0
+    destinationStatusElement.textContent = onlinePeers.length > 0
         ? 'No destination selected.'
         : 'No other online devices are available.';
     renderPeerPicker(devices);
 }
 
+// Rabindra Neupane
+// Dismisses the peer selection popover when a destination is chosen.
 function closePeerPopover() {
-    const popover = document.getElementById('peer-picker-popover') as (HTMLElement & { hidePopover?: () => void }) | null;
-    if (!popover) return;
+    const peerPopover = document.getElementById('peer-picker-popover') as (HTMLElement & { hidePopover?: () => void }) | null;
+    if (!peerPopover) return;
     try {
-        popover.hidePopover?.();
+        peerPopover.hidePopover?.();
     } catch {
         // Ignore when already closed or unsupported.
     }
 }
 
+// Rabindra Neupane
+// Builds the peer destination picker button and popover option list.
 function renderPeerPicker(devices: ListedDevice[]) {
-    const trigger = document.querySelector<HTMLButtonElement>('#peer-picker-trigger');
-    const popover = document.getElementById('peer-picker-popover');
-    if (!trigger || !popover) return;
+    const pickerTrigger = document.querySelector<HTMLButtonElement>('#peer-picker-trigger');
+    const peerPopover = document.getElementById('peer-picker-popover');
+    if (!pickerTrigger || !peerPopover) return;
 
-    const peers = devices.filter(device => device.online && device.id !== ownDeviceID);
-    const chosen = peers.find(device => device.id === selectedDeviceID);
-    const triggerLabel = selectedDeviceID === '__all__' && peers.length > 0
-        ? `All online peers (${peers.length})`
-        : chosen
-            ? `${chosen.name || 'Unknown device'} — ${listedDeviceAddress(chosen)}`
+    const onlinePeers = devices.filter(device => device.online && device.id !== ownDeviceID);
+    const chosenDevice = onlinePeers.find(device => device.id === selectedDeviceID);
+    const triggerLabelText = selectedDeviceID === '__all__' && onlinePeers.length > 0
+        ? `All online peers (${onlinePeers.length})`
+        : chosenDevice
+            ? `${chosenDevice.name || 'Unknown device'} — ${listedDeviceAddress(chosenDevice)}`
             : 'Select an online device';
 
     const labelSpan = document.createElement('span');
     labelSpan.className = 'peer-picker-label';
-    labelSpan.textContent = triggerLabel;
+    labelSpan.textContent = triggerLabelText;
     const chevronSlot = document.createElement('span');
     chevronSlot.className = 'icon-slot-16 peer-picker-chevron';
     chevronSlot.appendChild(createLucideIcon(ChevronDown, { size: 15 }));
-    trigger.replaceChildren(labelSpan, chevronSlot);
-    popover.replaceChildren();
+    pickerTrigger.replaceChildren(labelSpan, chevronSlot);
+    peerPopover.replaceChildren();
 
-    if (peers.length === 0) {
-        const empty = document.createElement('p');
-        empty.className = 'muted-text';
-        empty.textContent = 'No online peers are available.';
-        popover.appendChild(empty);
+    if (onlinePeers.length === 0) {
+        const emptyNotice = document.createElement('p');
+        emptyNotice.className = 'muted-text';
+        emptyNotice.textContent = 'No online peers are available.';
+        peerPopover.appendChild(emptyNotice);
         return;
     }
 
-    if (peers.length > 1) {
-        const allOption = document.createElement('button');
-        allOption.type = 'button';
-        allOption.className = 'peer-option';
-        allOption.classList.toggle('is-selected', selectedDeviceID === '__all__');
-        allOption.setAttribute('role', 'option');
-        allOption.setAttribute('aria-selected', String(selectedDeviceID === '__all__'));
-        const dot = document.createElement('span');
-        dot.className = 'peer-dot';
-        const text = document.createElement('span');
-        const name = document.createElement('strong');
-        name.textContent = `All online peers (${peers.length})`;
-        const detail = document.createElement('small');
-        detail.textContent = 'Sync selected files to every connected device';
-        text.append(name, detail);
-        allOption.append(dot, text);
-        allOption.addEventListener('click', () => {
+    if (onlinePeers.length > 1) {
+        const allPeersOption = document.createElement('button');
+        allPeersOption.type = 'button';
+        allPeersOption.className = 'peer-option';
+        allPeersOption.classList.toggle('is-selected', selectedDeviceID === '__all__');
+        allPeersOption.setAttribute('role', 'option');
+        allPeersOption.setAttribute('aria-selected', String(selectedDeviceID === '__all__'));
+        const statusDot = document.createElement('span');
+        statusDot.className = 'peer-dot';
+        const optionCopy = document.createElement('span');
+        const optionTitle = document.createElement('strong');
+        optionTitle.textContent = `All online peers (${onlinePeers.length})`;
+        const optionDescription = document.createElement('small');
+        optionDescription.textContent = 'Sync selected files to every connected device';
+        optionCopy.append(optionTitle, optionDescription);
+        allPeersOption.append(statusDot, optionCopy);
+        allPeersOption.addEventListener('click', () => {
             selectSyncDestination(selectedDeviceID === '__all__' ? '' : '__all__');
             closePeerPopover();
         });
-        popover.appendChild(allOption);
+        peerPopover.appendChild(allPeersOption);
     }
 
-    for (const device of peers) {
-        const option = document.createElement('button');
-        option.type = 'button';
-        option.className = 'peer-option';
-        option.classList.toggle('is-selected', device.id === selectedDeviceID);
-        option.setAttribute('role', 'option');
-        option.setAttribute('aria-selected', String(device.id === selectedDeviceID));
-        const dot = document.createElement('span');
-        dot.className = 'peer-dot';
-        const text = document.createElement('span');
-        const name = document.createElement('strong');
-        name.textContent = device.name || 'Unknown device';
-        const address = document.createElement('small');
-        address.textContent = `${listedDeviceAddress(device)}${device.coordinator ? ' · Coordinator' : ''}`;
-        text.append(name, address);
-        option.append(dot, text);
-        option.addEventListener('click', () => {
-            selectSyncDestination(device.id === selectedDeviceID ? '' : device.id);
+    for (const peerDevice of onlinePeers) {
+        const peerOption = document.createElement('button');
+        peerOption.type = 'button';
+        peerOption.className = 'peer-option';
+        peerOption.classList.toggle('is-selected', peerDevice.id === selectedDeviceID);
+        peerOption.setAttribute('role', 'option');
+        peerOption.setAttribute('aria-selected', String(peerDevice.id === selectedDeviceID));
+        const statusDot = document.createElement('span');
+        statusDot.className = 'peer-dot';
+        const optionCopy = document.createElement('span');
+        const deviceTitle = document.createElement('strong');
+        deviceTitle.textContent = peerDevice.name || 'Unknown device';
+        const addressDetail = document.createElement('small');
+        addressDetail.textContent = `${listedDeviceAddress(peerDevice)}${peerDevice.coordinator ? ' · Coordinator' : ''}`;
+        optionCopy.append(deviceTitle, addressDetail);
+        peerOption.append(statusDot, optionCopy);
+        peerOption.addEventListener('click', () => {
+            selectSyncDestination(peerDevice.id === selectedDeviceID ? '' : peerDevice.id);
             closePeerPopover();
         });
-        popover.appendChild(option);
+        peerPopover.appendChild(peerOption);
     }
 }
 
-document.getElementById('peer-picker-popover')?.addEventListener('toggle', event => {
-    const trigger = document.querySelector<HTMLButtonElement>('#peer-picker-trigger');
-    const toggleEvent = event as ToggleEvent;
-    trigger?.setAttribute('aria-expanded', String(toggleEvent.newState === 'open'));
+document.getElementById('peer-picker-popover')?.addEventListener('toggle', toggleEventSource => {
+    const pickerTrigger = document.querySelector<HTMLButtonElement>('#peer-picker-trigger');
+    const popoverToggleEvent = toggleEventSource as ToggleEvent;
+    pickerTrigger?.setAttribute('aria-expanded', String(popoverToggleEvent.newState === 'open'));
 });
 
+// Rabindra Neupane
+// Formats an ISO timestamp into a short readable date and time for device tooltips.
 function formatLastSeen(lastSeen: string): string {
     const lastSeenDate = new Date(lastSeen);
     if (Number.isNaN(lastSeenDate.getTime())) return lastSeen;
@@ -564,108 +576,110 @@ function formatLastSeen(lastSeen: string): string {
 }
 
 // Rabindra Neupane
+// Renders discovered coordinators or registered peer cards in the Connections tab.
 function renderDevices(devices: ListedDevice[]) {
     const containerID = showingDiscovery ? 'coordinator-search-results' : 'connected-devices';
-    const container = document.getElementById(containerID);
-    if (!container) return;
-    const previousAddress = selectedDeviceAddress;
+    const devicesContainer = document.getElementById(containerID);
+    if (!devicesContainer) return;
+    const previousSelectedAddress = selectedDeviceAddress;
     if (!showingDiscovery) selectedDeviceAddress = null;
-    container.replaceChildren();
-    const peers = devices
+    devicesContainer.replaceChildren();
+    const peerDevices = devices
         .filter(device => !ownDeviceID || device.id !== ownDeviceID)
-        .sort((a, b) => Number(b.online) - Number(a.online));
-    if (peers.length === 0) {
+        .sort((firstDevice, secondDevice) => Number(secondDevice.online) - Number(firstDevice.online));
+    if (peerDevices.length === 0) {
         if (!showingDiscovery) renderSyncDestinations([]);
-        container.textContent = showingDiscovery ? 'No coordinator found. Start one on another computer or enter its address manually.' : 'No other registered devices yet.';
+        devicesContainer.textContent = showingDiscovery ? 'No coordinator found. Start one on another computer or enter its address manually.' : 'No other registered devices yet.';
         return;
     }
-    for (const device of peers) {
-        const address = listedDeviceAddress(device);
-        const row = document.createElement('button');
-        row.type = 'button';
-        row.className = 'device';
-        row.dataset.deviceId = device.id;
-        row.disabled = !device.online;
-        if (device.lastSeen) row.title = `Last seen: ${formatLastSeen(device.lastSeen)}\nDevice ID: ${device.id}`;
+    for (const peerDevice of peerDevices) {
+        const deviceAddress = listedDeviceAddress(peerDevice);
+        const deviceButton = document.createElement('button');
+        deviceButton.type = 'button';
+        deviceButton.className = 'device';
+        deviceButton.dataset.deviceId = peerDevice.id;
+        deviceButton.disabled = !peerDevice.online;
+        if (peerDevice.lastSeen) deviceButton.title = `Last seen: ${formatLastSeen(peerDevice.lastSeen)}\nDevice ID: ${peerDevice.id}`;
         if (showingDiscovery) {
-            appendDetailRows(row, [
-                ['Coordinator', device.name || 'Unknown device'],
-                ['Address', address],
+            appendDetailRows(deviceButton, [
+                ['Coordinator', peerDevice.name || 'Unknown device'],
+                ['Address', deviceAddress],
                 ['Status', 'Available — click to select']
             ]);
-            row.addEventListener('click', () => {
-                const mode = document.querySelector<HTMLInputElement>('#coordinator-mode');
-                const clientModeInput = document.querySelector<HTMLInputElement>('#client-mode');
-                const input = document.querySelector<HTMLInputElement>('#coordinator-address');
-                if (!mode || !input) return;
-                mode.checked = false;
-                if (clientModeInput) clientModeInput.checked = true;
-                input.disabled = false;
-                input.value = address;
+            deviceButton.addEventListener('click', () => {
+                const coordinatorModeCheckbox = document.querySelector<HTMLInputElement>('#coordinator-mode');
+                const clientModeCheckbox = document.querySelector<HTMLInputElement>('#client-mode');
+                const coordinatorAddressInput = document.querySelector<HTMLInputElement>('#coordinator-address');
+                if (!coordinatorModeCheckbox || !coordinatorAddressInput) return;
+                coordinatorModeCheckbox.checked = false;
+                if (clientModeCheckbox) clientModeCheckbox.checked = true;
+                coordinatorAddressInput.disabled = false;
+                coordinatorAddressInput.value = deviceAddress;
                 registrationSettingsEdited = true;
                 updateCoordinatorSecurityControls(false);
-                const label = document.getElementById('registration-status');
-                if (label) label.textContent = 'Coordinator selected. Enter its pairing code and click Connect.';
+                const registrationStatusElement = document.getElementById('registration-status');
+                if (registrationStatusElement) registrationStatusElement.textContent = 'Coordinator selected. Enter its pairing code and click Connect.';
             });
-            container.appendChild(row);
+            devicesContainer.appendChild(deviceButton);
             continue;
         }
-        appendDetailRows(row, [
-            ['Device name', device.name || 'Unknown device'],
-            ['Device ID', device.id || 'Not assigned'],
-            ['Address', address],
-            ['Status', device.online ? 'Online' : 'Offline'],
-            ['Role', device.coordinator ? 'Coordinator' : 'Client']
+        appendDetailRows(deviceButton, [
+            ['Device name', peerDevice.name || 'Unknown device'],
+            ['Device ID', peerDevice.id || 'Not assigned'],
+            ['Address', deviceAddress],
+            ['Status', peerDevice.online ? 'Online' : 'Offline'],
+            ['Role', peerDevice.coordinator ? 'Coordinator' : 'Client']
         ]);
-        const selected = selectedDeviceID ? device.id === selectedDeviceID : address === previousAddress;
-        if (selected && device.online) {
-            selectedDeviceAddress = address;
-            row.classList.add('selected-device');
+        const isDeviceSelected = selectedDeviceID ? peerDevice.id === selectedDeviceID : deviceAddress === previousSelectedAddress;
+        if (isDeviceSelected && peerDevice.online) {
+            selectedDeviceAddress = deviceAddress;
+            deviceButton.classList.add('selected-device');
         }
-        row.addEventListener('click', () => {
-            if (!device.online) return;
-            const deselecting = selectedDeviceID === device.id;
-            selectedDeviceID = deselecting ? null : (device.id || null);
-            selectedDeviceAddress = deselecting ? null : address;
-            container.querySelectorAll('.device').forEach(element => element.classList.remove('selected-device'));
-            if (!deselecting) row.classList.add('selected-device');
-            renderSyncDestinations(peers);
+        deviceButton.addEventListener('click', () => {
+            if (!peerDevice.online) return;
+            const deselectingDevice = selectedDeviceID === peerDevice.id;
+            selectedDeviceID = deselectingDevice ? null : (peerDevice.id || null);
+            selectedDeviceAddress = deselectingDevice ? null : deviceAddress;
+            devicesContainer.querySelectorAll('.device').forEach(deviceElement => deviceElement.classList.remove('selected-device'));
+            if (!deselectingDevice) deviceButton.classList.add('selected-device');
+            renderSyncDestinations(peerDevices);
             void syncAutoSyncSetting();
         });
         const deviceEntry = document.createElement('div');
         deviceEntry.className = 'device-entry';
-        deviceEntry.appendChild(row);
-        if (ownDeviceIsCoordinator && !device.coordinator) {
+        deviceEntry.appendChild(deviceButton);
+        if (ownDeviceIsCoordinator && !peerDevice.coordinator) {
             const removeButton = document.createElement('button');
             removeButton.type = 'button';
             removeButton.className = 'remove-device-button';
             removeButton.append(createLucideIcon(Trash2, { size: 13 }), document.createTextNode('Remove device'));
             removeButton.addEventListener('click', async () => {
-                if (!window.confirm(`Remove ${device.name || 'this device'} from the coordinator?`)) return;
+                if (!window.confirm(`Remove ${peerDevice.name || 'this device'} from the coordinator?`)) return;
                 removeButton.disabled = true;
                 try {
-                    await RemoveRegisteredDevice(device.id);
-                    if (selectedDeviceID === device.id) {
+                    await RemoveRegisteredDevice(peerDevice.id);
+                    if (selectedDeviceID === peerDevice.id) {
                         selectedDeviceID = null;
                         selectedDeviceAddress = null;
                     }
                     await refreshRegistration();
-                } catch (error) {
-                    window.alert(`Cannot remove device: ${error}`);
+                } catch (removalError) {
+                    window.alert(`Cannot remove device: ${removalError}`);
                     removeButton.disabled = false;
                 }
             });
             deviceEntry.appendChild(removeButton);
         }
-        container.appendChild(deviceEntry);
+        devicesContainer.appendChild(deviceEntry);
     }
-    if (!showingDiscovery) renderSyncDestinations(peers);
+    if (!showingDiscovery) renderSyncDestinations(peerDevices);
 }
 
 // Rabindra Neupane
-function appendDetailRows(container: HTMLElement, details: string[][]) {
-    container.replaceChildren();
-    for (const [detailLabel, detailValue] of details) {
+// Appends label/value metadata rows inside a registration or device card container.
+function appendDetailRows(targetContainer: HTMLElement, detailRows: string[][]) {
+    targetContainer.replaceChildren();
+    for (const [detailLabel, detailValue] of detailRows) {
         const detailRow = document.createElement('div');
         detailRow.className = 'registration-detail-row';
 
@@ -678,90 +692,94 @@ function appendDetailRows(container: HTMLElement, details: string[][]) {
         valueElement.textContent = detailValue;
 
         detailRow.append(labelElement, valueElement);
-        container.appendChild(detailRow);
+        targetContainer.appendChild(detailRow);
     }
 }
 
 // Rabindra Neupane
-function friendlyConnectionError(error: unknown): string {
-    const message = String(error ?? '').toLowerCase();
-    if (message.includes('deadline exceeded') || message.includes('timed out')) {
+// Turns raw coordinator/TLS error strings into plain guidance for the user.
+function friendlyConnectionError(connectionError: unknown): string {
+    const errorMessage = String(connectionError ?? '').toLowerCase();
+    if (errorMessage.includes('deadline exceeded') || errorMessage.includes('timed out')) {
         return 'Coordinator did not respond. Confirm FileSync is open and both computers are on the same network.';
     }
-    if (message.includes('connection refused')) {
+    if (errorMessage.includes('connection refused')) {
         return 'The computer was found, but FileSync is not accepting connections on port 8080.';
     }
-    if (message.includes('pairing is closed')) {
+    if (errorMessage.includes('pairing is closed')) {
         return 'Pairing is closed. Ask the coordinator to click Allow New Devices.';
     }
-    if (message.includes('pairing code is invalid') || message.includes('pairing code is incorrect')) {
+    if (errorMessage.includes('pairing code is invalid') || errorMessage.includes('pairing code is incorrect')) {
         return 'Incorrect pairing code. Check the code shown on the coordinator.';
     }
-    if (message.includes('too many pairing attempts')) {
+    if (errorMessage.includes('too many pairing attempts')) {
         return 'Too many incorrect pairing attempts. Wait five minutes before trying again.';
     }
-    if (message.includes('authentication') || message.includes('not registered')) {
+    if (errorMessage.includes('authentication') || errorMessage.includes('not registered')) {
         return 'This device is not authenticated. Pair it with the coordinator again.';
     }
-    if (message.includes('unavailable')) {
+    if (errorMessage.includes('unavailable')) {
         return 'Coordinator unavailable. Check its address, firewall permission, and network connection.';
     }
-    return String(error ?? 'Connection failed.');
+    return String(connectionError ?? 'Connection failed.');
 }
 
 // Rabindra Neupane
-function friendlyTransferError(error: unknown): string {
-    const message = String(error ?? '').toLowerCase();
-    if (message.includes('deadline exceeded') || message.includes('timed out')) {
+// Turns peer file transfer errors into clear messages for the activity log.
+function friendlyTransferError(transferError: unknown): string {
+    const errorMessage = String(transferError ?? '').toLowerCase();
+    if (errorMessage.includes('deadline exceeded') || errorMessage.includes('timed out')) {
         return 'Destination device did not respond. Confirm FileSync is open and both computers are on the same network.';
     }
-    if (message.includes('connection refused')) {
+    if (errorMessage.includes('connection refused')) {
         return 'The destination was found, but FileSync is not accepting connections on port 8080.';
     }
-    return String(error ?? 'Transfer failed.');
+    return String(transferError ?? 'Transfer failed.');
 }
 
 // Rabindra Neupane
-function updateConnectionNavigation(status: Awaited<ReturnType<typeof GetRegistrationStatus>>) {
+// Updates the connection banner, status dot, and initial tab based on device registration.
+function updateConnectionNavigation(registrationStatus: Awaited<ReturnType<typeof GetRegistrationStatus>>) {
     const statusDot = document.getElementById('connection-tab-status');
     const connectionBanner = document.getElementById('connection-banner');
     const bannerMessage = document.getElementById('connection-banner-message');
-    statusDot?.classList.toggle('status-online', status.registered);
-    statusDot?.classList.toggle('status-attention', !status.registered);
+    statusDot?.classList.toggle('status-online', registrationStatus.registered);
+    statusDot?.classList.toggle('status-attention', !registrationStatus.registered);
 
-    if (connectionBanner) connectionBanner.hidden = status.registered;
-    if (bannerMessage && !status.registered) {
-        bannerMessage.textContent = status.state === 'revoked'
+    if (connectionBanner) connectionBanner.hidden = registrationStatus.registered;
+    if (bannerMessage && !registrationStatus.registered) {
+        bannerMessage.textContent = registrationStatus.state === 'revoked'
             ? 'This registration was removed. Pair the device again in Connections.'
-            : status.state === 'pairing-required'
+            : registrationStatus.state === 'pairing-required'
                 ? 'Enter a valid pairing code in Connections before syncing.'
                 : 'Finish connection setup before syncing files.';
     }
 
     if (!registrationTabInitialized) {
-        showDashboardTab(status.registered ? 'sync' : 'connections');
+        showDashboardTab(registrationStatus.registered ? 'sync' : 'connections');
         registrationTabInitialized = true;
     }
 }
 
 // Rabindra Neupane
+// Draws registration details, lockout timers, and retry notices in the Connections tab.
 function renderRegistrationStatus(
-    container: HTMLElement,
-    status: Awaited<ReturnType<typeof GetRegistrationStatus>>
+    registrationContainer: HTMLElement,
+    registrationStatus: Awaited<ReturnType<typeof GetRegistrationStatus>>
 ) {
-    updateConnectionNavigation(status);
+    updateConnectionNavigation(registrationStatus);
 
-    pairingAttemptsRemaining = status.pairingAttemptsRemaining ?? 5;
-    pairingBlockedUntil = status.pairingBlockedUntil
-        ? new Date(status.pairingBlockedUntil).getTime()
+    pairingAttemptsRemaining = registrationStatus.pairingAttemptsRemaining ?? 5;
+    pairingBlockedUntil = registrationStatus.pairingBlockedUntil
+        ? new Date(registrationStatus.pairingBlockedUntil).getTime()
         : 0;
-    registrationRetryUntil = !status.registered && status.retryInSeconds > 0
-        ? Date.now() + status.retryInSeconds * 1000
+    registrationRetryUntil = !registrationStatus.registered && registrationStatus.retryInSeconds > 0
+        ? Date.now() + registrationStatus.retryInSeconds * 1000
         : 0;
     renderPairingLockout();
 
-    if (!status.configured) {
-        container.textContent = 'Choose Coordinator role or enter a coordinator address.';
+    if (!registrationStatus.configured) {
+        registrationContainer.textContent = 'Choose Coordinator role or enter a coordinator address.';
         return;
     }
 
@@ -774,41 +792,41 @@ function renderRegistrationStatus(
                 : 'Pairing required — enter a new code and click Connect',
         'registering': 'Registering with the coordinator',
         'registered': 'Securely connected (mTLS)',
-        'reconnecting': status.retryInSeconds > 0
-            ? `Coordinator unavailable — retrying in ${status.retryInSeconds} seconds`
+        'reconnecting': registrationStatus.retryInSeconds > 0
+            ? `Coordinator unavailable — retrying in ${registrationStatus.retryInSeconds} seconds`
             : 'Coordinator unavailable — retrying',
         'revoked': 'Registration removed — pair this device again'
     };
-    const registrationState = stateMessages[status.state]
-        ?? (status.lastError ? friendlyConnectionError(status.lastError) : 'Connecting');
-    appendDetailRows(container, [
-        ['Role', status.coordinator ? 'Coordinator' : 'Client'],
-        ['Device name', status.deviceName || 'Unknown device'],
-        ['Coordinator', status.coordinatorAddress || 'Connecting'],
-        ['Status', registrationState],
-        ['Device ID', status.deviceId || 'Not assigned']
+    const statusLabel = stateMessages[registrationStatus.state]
+        ?? (registrationStatus.lastError ? friendlyConnectionError(registrationStatus.lastError) : 'Connecting');
+    appendDetailRows(registrationContainer, [
+        ['Role', registrationStatus.coordinator ? 'Coordinator' : 'Client'],
+        ['Device name', registrationStatus.deviceName || 'Unknown device'],
+        ['Coordinator', registrationStatus.coordinatorAddress || 'Connecting'],
+        ['Status', statusLabel],
+        ['Device ID', registrationStatus.deviceId || 'Not assigned']
     ]);
 
-    const connectionHelp = document.getElementById('connection-help');
-    if (connectionHelp) {
-        connectionHelp.replaceChildren();
-        if (!status.registered && status.lastError) {
+    const connectionHelpContainer = document.getElementById('connection-help');
+    if (connectionHelpContainer) {
+        connectionHelpContainer.replaceChildren();
+        if (!registrationStatus.registered && registrationStatus.lastError) {
             const retryMessage = document.createElement('p');
             retryMessage.id = 'registration-retry-message';
             retryMessage.textContent = pairingBlockedUntil > Date.now()
                 ? 'Registration is paused until the lockout timer reaches zero.'
-                : status.state === 'pairing-required' || status.state === 'revoked'
+                : registrationStatus.state === 'pairing-required' || registrationStatus.state === 'revoked'
                     ? 'Automatic registration is paused until a new pairing code is submitted.'
-                    : status.retryInSeconds > 0
-                        ? `Registration will retry automatically in about ${status.retryInSeconds} seconds.`
+                    : registrationStatus.retryInSeconds > 0
+                        ? `Registration will retry automatically in about ${registrationStatus.retryInSeconds} seconds.`
                         : 'Registration will retry automatically.';
-            const details = document.createElement('details');
-            const summary = document.createElement('summary');
-            summary.textContent = 'Technical details';
+            const technicalDetails = document.createElement('details');
+            const summaryLabel = document.createElement('summary');
+            summaryLabel.textContent = 'Technical details';
             const technicalError = document.createElement('pre');
-            technicalError.textContent = status.lastError;
-            details.append(summary, technicalError);
-            connectionHelp.append(retryMessage, details);
+            technicalError.textContent = registrationStatus.lastError;
+            technicalDetails.append(summaryLabel, technicalError);
+            connectionHelpContainer.append(retryMessage, technicalDetails);
             renderRegistrationRetryCountdown();
         }
     }
@@ -818,186 +836,193 @@ const hasWailsGo = () => Boolean((window as { go?: unknown }).go);
 const hasWailsRuntime = () => Boolean((window as { runtime?: unknown }).runtime);
 
 // Rabindra Neupane
+// Fetches registration state and registered peers from Go and refreshes the UI.
 async function refreshRegistration() {
     if (!hasWailsGo()) {
-        const label = document.getElementById('registration-status');
-        if (label) label.textContent = 'Run via FileSync.exe or wails dev to connect to coordinator.';
-        const sidebarName = document.getElementById('sidebar-device-name');
-        const sidebarAddress = document.getElementById('sidebar-device-address');
-        if (sidebarName) sidebarName.textContent = 'Local Preview';
-        if (sidebarAddress) sidebarAddress.textContent = 'Offline mode';
-        const banner = document.getElementById('connection-banner');
-        if (banner) banner.hidden = false;
-        const emptyState = document.getElementById('file-empty-state');
-        const tableScroll = document.getElementById('file-table-scroll');
-        if (tableScroll) tableScroll.hidden = true;
-        if (emptyState) emptyState.hidden = false;
-        const status = document.getElementById('file-list-status');
-        if (status) status.textContent = '0 files in Synced Files';
+        const registrationStatusLabel = document.getElementById('registration-status');
+        if (registrationStatusLabel) registrationStatusLabel.textContent = 'Run via FileSync.exe or wails dev to connect to coordinator.';
+        const sidebarDeviceName = document.getElementById('sidebar-device-name');
+        const sidebarDeviceAddress = document.getElementById('sidebar-device-address');
+        if (sidebarDeviceName) sidebarDeviceName.textContent = 'Local Preview';
+        if (sidebarDeviceAddress) sidebarDeviceAddress.textContent = 'Offline mode';
+        const connectionBanner = document.getElementById('connection-banner');
+        if (connectionBanner) connectionBanner.hidden = false;
+        const emptyStateContainer = document.getElementById('file-empty-state');
+        const fileTableScroll = document.getElementById('file-table-scroll');
+        if (fileTableScroll) fileTableScroll.hidden = true;
+        if (emptyStateContainer) emptyStateContainer.hidden = false;
+        const fileListStatus = document.getElementById('file-list-status');
+        if (fileListStatus) fileListStatus.textContent = '0 files in Synced Files';
         renderPeerPicker([]);
         return;
     }
     if (registrationRefreshRunning) return;
     registrationRefreshRunning = true;
-    const label = document.getElementById('registration-status');
+    const registrationStatusLabel = document.getElementById('registration-status');
     try {
-        const status = await GetRegistrationStatus();
-        ownDeviceID = status.deviceId;
-        ownDeviceName = status.deviceName;
-        ownDeviceAddress = status.localAddress;
-        ownDeviceIsCoordinator = status.coordinator;
+        const registrationStatus = await GetRegistrationStatus();
+        ownDeviceID = registrationStatus.deviceId;
+        ownDeviceName = registrationStatus.deviceName;
+        ownDeviceAddress = registrationStatus.localAddress;
+        ownDeviceIsCoordinator = registrationStatus.coordinator;
 
-        const sidebarName = document.getElementById('sidebar-device-name');
-        const sidebarAddress = document.getElementById('sidebar-device-address');
-        const sidebarRole = document.getElementById('sidebar-role');
+        const sidebarDeviceName = document.getElementById('sidebar-device-name');
+        const sidebarDeviceAddress = document.getElementById('sidebar-device-address');
+        const sidebarRoleBadge = document.getElementById('sidebar-role');
         const connectionDot = document.getElementById('connection-tab-status');
-        if (sidebarName) sidebarName.textContent = status.deviceName || 'This device';
-        if (sidebarAddress) sidebarAddress.textContent = status.localAddress || 'Address unavailable';
-        if (sidebarRole) sidebarRole.textContent = status.coordinator ? 'Coordinator' : 'Client';
+        if (sidebarDeviceName) sidebarDeviceName.textContent = registrationStatus.deviceName || 'This device';
+        if (sidebarDeviceAddress) sidebarDeviceAddress.textContent = registrationStatus.localAddress || 'Address unavailable';
+        if (sidebarRoleBadge) sidebarRoleBadge.textContent = registrationStatus.coordinator ? 'Coordinator' : 'Client';
         if (connectionDot) {
-            connectionDot.classList.toggle('status-online', status.registered);
-            connectionDot.classList.toggle('status-attention', !status.registered && status.configured);
+            connectionDot.classList.toggle('status-online', registrationStatus.registered);
+            connectionDot.classList.toggle('status-attention', !registrationStatus.registered && registrationStatus.configured);
         }
 
-        const mode = document.querySelector<HTMLInputElement>('#coordinator-mode');
-        const clientModeInput = document.querySelector<HTMLInputElement>('#client-mode');
-        const address = document.querySelector<HTMLInputElement>('#coordinator-address');
-        if (!registrationSettingsLoaded && !registrationSettingsEdited && mode && address) {
-            mode.checked = status.coordinator;
-            if (clientModeInput) clientModeInput.checked = !status.coordinator;
-            address.value = '';
-            address.disabled = mode.checked;
+        const coordinatorModeCheckbox = document.querySelector<HTMLInputElement>('#coordinator-mode');
+        const clientModeCheckbox = document.querySelector<HTMLInputElement>('#client-mode');
+        const coordinatorAddressInput = document.querySelector<HTMLInputElement>('#coordinator-address');
+        if (!registrationSettingsLoaded && !registrationSettingsEdited && coordinatorModeCheckbox && coordinatorAddressInput) {
+            coordinatorModeCheckbox.checked = registrationStatus.coordinator;
+            if (clientModeCheckbox) clientModeCheckbox.checked = !registrationStatus.coordinator;
+            coordinatorAddressInput.value = '';
+            coordinatorAddressInput.disabled = coordinatorModeCheckbox.checked;
         }
         const displayedCoordinatorMode = registrationSettingsEdited
-            ? (mode?.checked ?? status.coordinator)
-            : status.coordinator;
+            ? (coordinatorModeCheckbox?.checked ?? registrationStatus.coordinator)
+            : registrationStatus.coordinator;
         updateCoordinatorSecurityControls(displayedCoordinatorMode);
         registrationSettingsLoaded = true;
-        if (label) {
-            renderRegistrationStatus(label, status);
+        if (registrationStatusLabel) {
+            renderRegistrationStatus(registrationStatusLabel, registrationStatus);
             showPendingRole(displayedCoordinatorMode);
         }
-        if ((!status.configured || !status.registered) && !showingDiscovery) renderDevices([]);
-        if (status.configured && status.registered && !showingDiscovery) {
-            const devices = await GetRegisteredDevices();
-            if (!showingDiscovery) renderDevices(devices);
+        if ((!registrationStatus.configured || !registrationStatus.registered) && !showingDiscovery) renderDevices([]);
+        if (registrationStatus.configured && registrationStatus.registered && !showingDiscovery) {
+            const registeredDevices = await GetRegisteredDevices();
+            if (!showingDiscovery) renderDevices(registeredDevices);
         }
-        if (status.registered && !status.coordinator) {
-            const pairingCode = document.querySelector<HTMLInputElement>('#pairing-code');
-            if (pairingCode) pairingCode.value = '';
+        if (registrationStatus.registered && !registrationStatus.coordinator) {
+            const pairingCodeField = document.querySelector<HTMLInputElement>('#pairing-code');
+            if (pairingCodeField) pairingCodeField.value = '';
         }
-        if (status.coordinator) await refreshPairingStatus();
-    } catch (error) {
-        if (label) label.textContent = friendlyConnectionError(error);
-        showConnectionHelp(error);
+        if (registrationStatus.coordinator) await refreshPairingStatus();
+    } catch (registrationError) {
+        if (registrationStatusLabel) registrationStatusLabel.textContent = friendlyConnectionError(registrationError);
+        showConnectionHelp(registrationError);
         if (!showingDiscovery) {
             selectedDeviceAddress = null;
-            const container = document.getElementById('connected-devices');
-            if (container) container.textContent = 'Coordinator unavailable. Registration will retry automatically.';
+            const devicesContainer = document.getElementById('connected-devices');
+            if (devicesContainer) devicesContainer.textContent = 'Coordinator unavailable. Registration will retry automatically.';
         }
     } finally {
         registrationRefreshRunning = false;
     }
 }
 
-const coordinatorMode = document.querySelector<HTMLInputElement>('#coordinator-mode');
-const clientMode = document.querySelector<HTMLInputElement>('#client-mode');
-const coordinatorAddress = document.querySelector<HTMLInputElement>('#coordinator-address');
+const coordinatorModeInput = document.querySelector<HTMLInputElement>('#coordinator-mode');
+const clientModeInput = document.querySelector<HTMLInputElement>('#client-mode');
+const coordinatorAddressInput = document.querySelector<HTMLInputElement>('#coordinator-address');
 const pairingCodeInput = document.querySelector<HTMLInputElement>('#pairing-code');
 const startPairingButton = document.querySelector<HTMLButtonElement>('#start-pairing-button');
 const saveCoordinatorButton = document.querySelector<HTMLButtonElement>('#save-coordinator-button');
 
 // Rabindra Neupane
+// Disables pairing inputs and shows a countdown while client pairing is locked out.
 function renderPairingLockout() {
-    const lockoutMessage = document.getElementById('pairing-lockout');
-    const clientSelected = clientMode?.checked ?? false;
+    const lockoutBanner = document.getElementById('pairing-lockout');
+    const clientSelected = clientModeInput?.checked ?? false;
     const remainingSeconds = Math.max(0, Math.ceil((pairingBlockedUntil - Date.now()) / 1000));
-    const blocked = clientSelected && remainingSeconds > 0;
-    if (!lockoutMessage) return;
+    const pairingBlocked = clientSelected && remainingSeconds > 0;
+    if (!lockoutBanner) return;
 
-    if (pairingCodeInput) pairingCodeInput.disabled = blocked;
-    if (saveCoordinatorButton) saveCoordinatorButton.disabled = blocked;
-    lockoutMessage.hidden = !blocked;
+    if (pairingCodeInput) pairingCodeInput.disabled = pairingBlocked;
+    if (saveCoordinatorButton) saveCoordinatorButton.disabled = pairingBlocked;
+    lockoutBanner.hidden = !pairingBlocked;
 
-    if (blocked) {
-        const minutes = Math.floor(remainingSeconds / 60);
-        const seconds = String(remainingSeconds % 60).padStart(2, '0');
-        lockoutMessage.replaceChildren();
-        const heading = document.createElement('strong');
-        heading.textContent = 'Too many incorrect pairing attempts.';
-        const countdown = document.createElement('span');
-        countdown.textContent = ` Try again in ${minutes}:${seconds}`;
-        lockoutMessage.append(heading, countdown);
+    if (pairingBlocked) {
+        const remainingMinutes = Math.floor(remainingSeconds / 60);
+        const formattedSeconds = String(remainingSeconds % 60).padStart(2, '0');
+        lockoutBanner.replaceChildren();
+        const lockoutHeading = document.createElement('strong');
+        lockoutHeading.textContent = 'Too many incorrect pairing attempts.';
+        const countdownSpan = document.createElement('span');
+        countdownSpan.textContent = ` Try again in ${remainingMinutes}:${formattedSeconds}`;
+        lockoutBanner.append(lockoutHeading, countdownSpan);
         return;
     }
 
     if (pairingBlockedUntil > 0 && remainingSeconds === 0) pairingBlockedUntil = 0;
-    lockoutMessage.replaceChildren();
+    lockoutBanner.replaceChildren();
 }
 
 // Rabindra Neupane
+// Updates the automatic registration retry countdown once per second.
 function renderRegistrationRetryCountdown() {
-    const retryMessage = document.getElementById('registration-retry-message');
-    if (!retryMessage || pairingBlockedUntil > Date.now() || registrationRetryUntil <= 0) return;
+    const retryMessageElement = document.getElementById('registration-retry-message');
+    if (!retryMessageElement || pairingBlockedUntil > Date.now() || registrationRetryUntil <= 0) return;
     const remainingSeconds = Math.max(0, Math.ceil((registrationRetryUntil - Date.now()) / 1000));
-    retryMessage.textContent = remainingSeconds > 0
+    retryMessageElement.textContent = remainingSeconds > 0
         ? `Registration will retry automatically in ${remainingSeconds} ${remainingSeconds === 1 ? 'second' : 'seconds'}.`
         : 'Registration retrying now...';
 }
 
 // Rabindra Neupane
-function showConnectionHelp(error: unknown) {
-    const connectionHelp = document.getElementById('connection-help');
-    if (!connectionHelp) return;
-    connectionHelp.replaceChildren();
-    const details = document.createElement('details');
-    const summary = document.createElement('summary');
-    summary.textContent = 'Technical details';
+// Shows raw connection error details inside a collapsible panel.
+function showConnectionHelp(connectionError: unknown) {
+    const connectionHelpContainer = document.getElementById('connection-help');
+    if (!connectionHelpContainer) return;
+    connectionHelpContainer.replaceChildren();
+    const technicalDetails = document.createElement('details');
+    const summaryLabel = document.createElement('summary');
+    summaryLabel.textContent = 'Technical details';
     const technicalError = document.createElement('pre');
-    technicalError.textContent = String(error ?? 'No additional details.');
-    details.append(summary, technicalError);
-    connectionHelp.append(details);
+    technicalError.textContent = String(connectionError ?? 'No additional details.');
+    technicalDetails.append(summaryLabel, technicalError);
+    connectionHelpContainer.append(technicalDetails);
 }
 
 // Rabindra Neupane
-function showPendingRole(coordinator: boolean) {
+// Previews the selected device role in the status card before changes are saved.
+function showPendingRole(isCoordinator: boolean) {
     if (!registrationSettingsEdited) return;
-    const statusContainer = document.getElementById('registration-status');
-    if (!statusContainer) return;
+    const registrationStatusContainer = document.getElementById('registration-status');
+    if (!registrationStatusContainer) return;
 
-    const selectedRole = coordinator ? 'Coordinator' : 'Client';
-    const pendingStatus = coordinator
+    const selectedRole = isCoordinator ? 'Coordinator' : 'Client';
+    const pendingStatus = isCoordinator
         ? 'Not started — click Start Coordinator'
         : 'Not connected — enter the pairing code and click Connect';
-    appendDetailRows(statusContainer, [
+    appendDetailRows(registrationStatusContainer, [
         ['Role', selectedRole],
         ['Device name', ownDeviceName || 'Unknown device'],
-        ['Coordinator', coordinator ? (ownDeviceAddress || 'Not started') : (coordinatorAddress?.value.trim() || 'Not selected')],
+        ['Coordinator', isCoordinator ? (ownDeviceAddress || 'Not started') : (coordinatorAddressInput?.value.trim() || 'Not selected')],
         ['Status', pendingStatus],
         ['Device ID', ownDeviceID || 'Not assigned']
     ]);
 }
 
 // Rabindra Neupane
-function updateCoordinatorSecurityControls(coordinator: boolean) {
+// Toggles client vs coordinator controls whenever the user switches node role.
+function updateCoordinatorSecurityControls(isCoordinator: boolean) {
     const clientControls = document.getElementById('client-connection-controls');
     const coordinatorControls = document.getElementById('coordinator-pairing-controls');
-    const coordinatorStarted = coordinator && ownDeviceIsCoordinator && !registrationSettingsEdited;
-    if (clientControls) clientControls.hidden = coordinator;
+    const coordinatorStarted = isCoordinator && ownDeviceIsCoordinator && !registrationSettingsEdited;
+    if (clientControls) clientControls.hidden = isCoordinator;
     if (coordinatorControls) coordinatorControls.hidden = !coordinatorStarted;
-    if (coordinatorMode) coordinatorMode.checked = coordinator;
-    if (clientMode) clientMode.checked = !coordinator;
-    if (coordinatorAddress) coordinatorAddress.disabled = coordinator;
+    if (coordinatorModeInput) coordinatorModeInput.checked = isCoordinator;
+    if (clientModeInput) clientModeInput.checked = !isCoordinator;
+    if (coordinatorAddressInput) coordinatorAddressInput.disabled = isCoordinator;
     if (saveCoordinatorButton) {
-        saveCoordinatorButton.textContent = coordinator ? 'Start Coordinator' : 'Connect';
+        saveCoordinatorButton.textContent = isCoordinator ? 'Start Coordinator' : 'Connect';
         saveCoordinatorButton.hidden = coordinatorStarted;
-        if (coordinator && coordinatorControls) coordinatorControls.before(saveCoordinatorButton);
-        if (!coordinator && clientControls) clientControls.after(saveCoordinatorButton);
+        if (isCoordinator && coordinatorControls) coordinatorControls.before(saveCoordinatorButton);
+        if (!isCoordinator && clientControls) clientControls.after(saveCoordinatorButton);
     }
-    showPendingRole(coordinator);
+    showPendingRole(isCoordinator);
 }
 
 // Rabindra Neupane
+// Updates the coordinator pairing window countdown every second.
 function renderPairingCountdown() {
     const pairingCodeDisplay = document.getElementById('pairing-code-display');
     const pairingCountdown = document.getElementById('pairing-countdown');
@@ -1011,45 +1036,46 @@ function renderPairingCountdown() {
         pairingExpiresAt = 0;
         return;
     }
-    const minutes = Math.floor(remainingSeconds / 60);
-    const seconds = String(remainingSeconds % 60).padStart(2, '0');
+    const remainingMinutes = Math.floor(remainingSeconds / 60);
+    const formattedSeconds = String(remainingSeconds % 60).padStart(2, '0');
     pairingCodeDisplay.textContent = activePairingCode.replace(/(\d{3})(\d{3})/, '$1 $2');
-    pairingCountdown.textContent = `${minutes}:${seconds} remaining`;
+    pairingCountdown.textContent = `${remainingMinutes}:${formattedSeconds} remaining`;
 }
 
 // Rabindra Neupane
+// Reads the active coordinator pairing code and expiration time from Go.
 async function refreshPairingStatus() {
     const pairingCodeDisplay = document.getElementById('pairing-code-display');
     const pairingCountdown = document.getElementById('pairing-countdown');
     if (!pairingCodeDisplay || !pairingCountdown) return;
     try {
-        const status = await GetCoordinatorPairingStatus();
-        if (!status.active) {
+        const pairingStatus = await GetCoordinatorPairingStatus();
+        if (!pairingStatus.active) {
             activePairingCode = '';
             pairingExpiresAt = 0;
             pairingCodeDisplay.textContent = 'Pairing closed';
             pairingCountdown.textContent = 'Create a code when the client is ready.';
             return;
         }
-        activePairingCode = status.code ?? '';
-        pairingExpiresAt = status.expiresAt ? new Date(status.expiresAt).getTime() : 0;
+        activePairingCode = pairingStatus.code ?? '';
+        pairingExpiresAt = pairingStatus.expiresAt ? new Date(pairingStatus.expiresAt).getTime() : 0;
         renderPairingCountdown();
-    } catch (error) {
+    } catch (pairingStatusError) {
         pairingCodeDisplay.textContent = 'Pairing unavailable';
-        pairingCountdown.textContent = friendlyConnectionError(error);
+        pairingCountdown.textContent = friendlyConnectionError(pairingStatusError);
     }
 }
 
-coordinatorMode?.addEventListener('change', () => {
+coordinatorModeInput?.addEventListener('change', () => {
     registrationSettingsEdited = true;
-    updateCoordinatorSecurityControls(coordinatorMode.checked);
+    updateCoordinatorSecurityControls(coordinatorModeInput.checked);
 });
-clientMode?.addEventListener('change', () => {
+clientModeInput?.addEventListener('change', () => {
     registrationSettingsEdited = true;
-    if (clientMode.checked && coordinatorAddress) coordinatorAddress.value = '';
-    updateCoordinatorSecurityControls(!clientMode.checked);
+    if (clientModeInput.checked && coordinatorAddressInput) coordinatorAddressInput.value = '';
+    updateCoordinatorSecurityControls(!clientModeInput.checked);
 });
-coordinatorAddress?.addEventListener('input', () => {
+coordinatorAddressInput?.addEventListener('input', () => {
     registrationSettingsEdited = true;
     showPendingRole(false);
 });
@@ -1060,16 +1086,16 @@ pairingCodeInput?.addEventListener('input', () => {
 saveCoordinatorButton?.addEventListener('click', async () => {
     saveCoordinatorButton.disabled = true;
     try {
-        await ConfigureCoordinator(coordinatorMode?.checked ?? false, coordinatorAddress?.value ?? '', pairingCodeInput?.value ?? '');
+        await ConfigureCoordinator(coordinatorModeInput?.checked ?? false, coordinatorAddressInput?.value ?? '', pairingCodeInput?.value ?? '');
         registrationSettingsEdited = false;
         showingDiscovery = false;
-        const searchResults = document.getElementById('coordinator-search-results');
-        if (searchResults) searchResults.replaceChildren();
+        const searchResultsContainer = document.getElementById('coordinator-search-results');
+        if (searchResultsContainer) searchResultsContainer.replaceChildren();
         await refreshRegistration();
-    } catch (error) {
-        const status = document.getElementById('registration-status');
-        if (status) status.textContent = friendlyConnectionError(error);
-        showConnectionHelp(error);
+    } catch (configurationError) {
+        const registrationStatusLabel = document.getElementById('registration-status');
+        if (registrationStatusLabel) registrationStatusLabel.textContent = friendlyConnectionError(configurationError);
+        showConnectionHelp(configurationError);
     } finally {
         saveCoordinatorButton.disabled = false;
         renderPairingLockout();
@@ -1077,20 +1103,20 @@ saveCoordinatorButton?.addEventListener('click', async () => {
 });
 
 startPairingButton?.addEventListener('click', async () => {
-    const originalLabel = startPairingButton.textContent;
+    const originalButtonLabel = startPairingButton.textContent;
     startPairingButton.disabled = true;
     startPairingButton.textContent = 'Creating code...';
     try {
         await StartCoordinatorPairing();
         await refreshPairingStatus();
-    } catch (error) {
+    } catch (pairingStartError) {
         const pairingCodeDisplay = document.getElementById('pairing-code-display');
         const pairingCountdown = document.getElementById('pairing-countdown');
         if (pairingCodeDisplay) pairingCodeDisplay.textContent = 'Cannot create code';
-        if (pairingCountdown) pairingCountdown.textContent = friendlyConnectionError(error);
+        if (pairingCountdown) pairingCountdown.textContent = friendlyConnectionError(pairingStartError);
     } finally {
         startPairingButton.disabled = false;
-        startPairingButton.textContent = originalLabel;
+        startPairingButton.textContent = originalButtonLabel;
     }
 });
 
@@ -1098,41 +1124,41 @@ document.getElementById('registered-devices-button')?.addEventListener('click', 
     const refreshButton = document.querySelector<HTMLButtonElement>('#registered-devices-button');
     const refreshLabel = refreshButton?.querySelector<HTMLElement>('.refresh-label');
     const devicesContainer = document.getElementById('connected-devices');
-    const refreshStatus = document.getElementById('registered-devices-status');
+    const refreshStatusElement = document.getElementById('registered-devices-status');
     if (refreshButton) {
         refreshButton.disabled = true;
         refreshButton.classList.add('is-refreshing');
     }
     if (refreshLabel) refreshLabel.textContent = 'Refreshing...';
-    if (refreshStatus) refreshStatus.textContent = '· Checking coordinator...';
+    if (refreshStatusElement) refreshStatusElement.textContent = '· Checking coordinator...';
     devicesContainer?.classList.add('is-refreshing');
 
     showingDiscovery = false;
-    const searchResults = document.getElementById('coordinator-search-results');
-    if (searchResults) searchResults.replaceChildren();
+    const searchResultsContainer = document.getElementById('coordinator-search-results');
+    if (searchResultsContainer) searchResultsContainer.replaceChildren();
 
-    const startedAt = Date.now();
+    const refreshStartedAt = Date.now();
     try {
         if (hasWailsGo()) {
-            const status = await GetRegistrationStatus();
-            const label = document.getElementById('registration-status');
-            if (label) renderRegistrationStatus(label, status);
-            if (!status.configured || !status.registered) {
+            const registrationStatus = await GetRegistrationStatus();
+            const registrationStatusLabel = document.getElementById('registration-status');
+            if (registrationStatusLabel) renderRegistrationStatus(registrationStatusLabel, registrationStatus);
+            if (!registrationStatus.configured || !registrationStatus.registered) {
                 renderDevices([]);
             } else {
-                const devices = await GetRegisteredDevices();
-                renderDevices(devices);
+                const registeredDevices = await GetRegisteredDevices();
+                renderDevices(registeredDevices);
             }
         }
-        const elapsed = Date.now() - startedAt;
-        if (elapsed < 350) {
-            await new Promise(resolve => window.setTimeout(resolve, 350 - elapsed));
+        const elapsedMilliseconds = Date.now() - refreshStartedAt;
+        if (elapsedMilliseconds < 350) {
+            await new Promise(resolve => window.setTimeout(resolve, 350 - elapsedMilliseconds));
         }
-        if (refreshStatus) {
-            refreshStatus.textContent = `· Updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}`;
+        if (refreshStatusElement) {
+            refreshStatusElement.textContent = `· Updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}`;
         }
-    } catch (error) {
-        if (refreshStatus) refreshStatus.textContent = `· Refresh failed: ${friendlyConnectionError(error)}`;
+    } catch (refreshError) {
+        if (refreshStatusElement) refreshStatusElement.textContent = `· Refresh failed: ${friendlyConnectionError(refreshError)}`;
     } finally {
         devicesContainer?.classList.remove('is-refreshing');
         if (refreshButton) {
@@ -1151,11 +1177,14 @@ const transferErrorDetails = document.querySelector<HTMLDetailsElement>('#transf
 const transferErrorText = document.querySelector<HTMLElement>('#transfer-error-text');
 
 let transferInProgress = false;
-function setTransferBusy(busy: boolean) {
-    transferInProgress = busy;
-    for (const id of ['sync-now-button', 'send-whole-file-button', 'pull-file-button', 'reconstruct-file-button']) {
-        const button = document.querySelector<HTMLButtonElement>(`#${id}`);
-        if (button) button.disabled = busy;
+
+// Rabindra Neupane
+// Disables transfer action buttons while a sync, pull, or recovery is running.
+function setTransferBusy(isBusy: boolean) {
+    transferInProgress = isBusy;
+    for (const buttonID of ['sync-now-button', 'send-whole-file-button', 'pull-file-button', 'reconstruct-file-button']) {
+        const actionButton = document.querySelector<HTMLButtonElement>(`#${buttonID}`);
+        if (actionButton) actionButton.disabled = isBusy;
     }
 }
 
@@ -1165,44 +1194,50 @@ const chunkPills = Array.from(document.querySelectorAll<HTMLButtonElement>('#chu
 const pullFileButton = document.querySelector<HTMLButtonElement>('#pull-file-button');
 const reconstructFileButton = document.querySelector<HTMLButtonElement>('#reconstruct-file-button');
 
+// Rabindra Neupane
+// Highlights the active chunk size pill and updates the KiB readout label.
 function updateChunkSizeDisplay(chunkSizeBytes: number) {
     if (chunkSizeReadout) chunkSizeReadout.textContent = `Chunk: ${Math.round(chunkSizeBytes / 1024)} KiB`;
-    chunkPills.forEach(pill => {
-        pill.classList.toggle('is-active', Number(pill.dataset.chunkSize) === chunkSizeBytes);
+    chunkPills.forEach(chunkPill => {
+        chunkPill.classList.toggle('is-active', Number(chunkPill.dataset.chunkSize) === chunkSizeBytes);
     });
 }
 
-async function applyChunkSize(size: number) {
+// Rabindra Neupane
+// Saves the selected fixed chunk size on the Go backend.
+async function applyChunkSize(chunkSizeBytes: number) {
     try {
-        await SetChunkSize(size);
-        updateChunkSizeDisplay(size);
-        if (recentFileActivity) recentFileActivity.textContent = `Fixed chunk size set to ${size} bytes (${Math.round(size / 1024)} KiB).`;
-    } catch (error) {
-        if (recentFileActivity) recentFileActivity.textContent = `Cannot update chunk size: ${error}`;
+        await SetChunkSize(chunkSizeBytes);
+        updateChunkSizeDisplay(chunkSizeBytes);
+        if (recentFileActivity) recentFileActivity.textContent = `Fixed chunk size set to ${chunkSizeBytes} bytes (${Math.round(chunkSizeBytes / 1024)} KiB).`;
+    } catch (chunkSizeError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Cannot update chunk size: ${chunkSizeError}`;
     }
 }
 
+// Rabindra Neupane
+// Sends the auto-sync toggle state and current target peer to Go.
 async function syncAutoSyncSetting() {
     if (!autoSyncCheckbox) return;
-    const target = selectedDeviceID === '__all__' ? 'all' : (selectedDeviceAddress ?? '');
+    const syncTarget = selectedDeviceID === '__all__' ? 'all' : (selectedDeviceAddress ?? '');
     try {
-        await SetAutoSync(autoSyncCheckbox.checked, target);
-    } catch (error) {
-        if (recentFileActivity) recentFileActivity.textContent = `Could not update auto-sync: ${error}`;
+        await SetAutoSync(autoSyncCheckbox.checked, syncTarget);
+    } catch (autoSyncError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Could not update auto-sync: ${autoSyncError}`;
     }
 }
 
 autoSyncCheckbox?.addEventListener('change', () => { void syncAutoSyncSetting(); });
-chunkPills.forEach(pill => {
-    pill.addEventListener('click', () => { void applyChunkSize(Number(pill.dataset.chunkSize)); });
+chunkPills.forEach(chunkPill => {
+    chunkPill.addEventListener('click', () => { void applyChunkSize(Number(chunkPill.dataset.chunkSize)); });
 });
 
 void (async () => {
     if (!hasWailsGo()) return;
     try {
-        const [activeChunkSize, autoSync] = await Promise.all([GetChunkSize(), GetAutoSync()]);
+        const [activeChunkSize, autoSyncEnabled] = await Promise.all([GetChunkSize(), GetAutoSync()]);
         updateChunkSizeDisplay(activeChunkSize);
-        if (autoSyncCheckbox) autoSyncCheckbox.checked = autoSync;
+        if (autoSyncCheckbox) autoSyncCheckbox.checked = autoSyncEnabled;
     } catch {
         // Ignore startup sync while backend warms up.
     }
@@ -1212,21 +1247,23 @@ void (async () => {
 const syncNowButton = document.querySelector<HTMLButtonElement>('#sync-now-button');
 const wholeFileButton = document.querySelector<HTMLButtonElement>('#send-whole-file-button');
 
-async function transferSelectedFiles(wholeFile: boolean) {
+// Rabindra Neupane
+// Sends all selected files to the chosen peer (or every online peer) in incremental or whole-file mode.
+async function transferSelectedFiles(wholeFileMode: boolean) {
     if (transferInProgress) return;
     if (selectedFileNames.size === 0 || !selectedDeviceAddress) {
         if (recentFileActivity) recentFileActivity.textContent = 'Please select files and an online device first.';
         return;
     }
 
-    let targets: { id: string; name: string; address: string }[] = [];
+    let destinationTargets: { id: string; name: string; address: string }[] = [];
     try {
         const registeredDevices = await GetRegisteredDevices();
         if (selectedDeviceID === '__all__') {
-            targets = registeredDevices
+            destinationTargets = registeredDevices
                 .filter(device => device.online && device.id !== ownDeviceID)
                 .map(device => ({ id: device.id, name: device.name || device.id, address: listedDeviceAddress(device) }));
-            if (targets.length === 0) {
+            if (destinationTargets.length === 0) {
                 if (recentFileActivity) recentFileActivity.textContent = 'No online peers are available.';
                 await refreshRegistration();
                 return;
@@ -1242,52 +1279,52 @@ async function transferSelectedFiles(wholeFile: boolean) {
                 await refreshRegistration();
                 return;
             }
-            targets = [{ id: selectedDevice.id, name: selectedDevice.name || selectedDevice.id, address: listedDeviceAddress(selectedDevice) }];
+            destinationTargets = [{ id: selectedDevice.id, name: selectedDevice.name || selectedDevice.id, address: listedDeviceAddress(selectedDevice) }];
         } else {
-            targets = [{ id: '', name: selectedDeviceAddress, address: selectedDeviceAddress }];
+            destinationTargets = [{ id: '', name: selectedDeviceAddress, address: selectedDeviceAddress }];
         }
-    } catch (error) {
-        if (recentFileActivity) recentFileActivity.textContent = `Cannot verify the selected device: ${friendlyConnectionError(error)}`;
+    } catch (deviceLookupError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Cannot verify the selected device: ${friendlyConnectionError(deviceLookupError)}`;
         return;
     }
 
-    const names = [...selectedFileNames];
-    const button = wholeFile ? wholeFileButton : syncNowButton;
-    const labelEl = button?.querySelector<HTMLElement>('.btn-label');
-    const originalLabel = labelEl?.textContent ?? button?.textContent ?? '';
-    const outcomes: string[] = [];
+    const fileNamesToTransfer = [...selectedFileNames];
+    const activeActionButton = wholeFileMode ? wholeFileButton : syncNowButton;
+    const buttonLabelElement = activeActionButton?.querySelector<HTMLElement>('.btn-label');
+    const originalButtonLabel = buttonLabelElement?.textContent ?? activeActionButton?.textContent ?? '';
+    const transferOutcomes: string[] = [];
     const technicalErrors: string[] = [];
     if (transferErrorDetails) transferErrorDetails.hidden = true;
     if (transferErrorText) transferErrorText.textContent = '';
     setTransferBusy(true);
-    if (labelEl) labelEl.textContent = wholeFile ? 'Sending whole file...' : 'Syncing...';
+    if (buttonLabelElement) buttonLabelElement.textContent = wholeFileMode ? 'Sending whole file...' : 'Syncing...';
     try {
-        for (const target of targets) {
-            const prefix = targets.length > 1 ? `[${target.name}] ` : '';
-            for (const [index, name] of names.entries()) {
-                if (recentFileActivity) recentFileActivity.textContent = [...outcomes, `${prefix}${index + 1}/${names.length}: ${wholeFile ? 'Sending' : 'Syncing'} ${name}...`].join('\n');
+        for (const targetPeer of destinationTargets) {
+            const peerPrefix = destinationTargets.length > 1 ? `[${targetPeer.name}] ` : '';
+            for (const [fileIndex, fileName] of fileNamesToTransfer.entries()) {
+                if (recentFileActivity) recentFileActivity.textContent = [...transferOutcomes, `${peerPrefix}${fileIndex + 1}/${fileNamesToTransfer.length}: ${wholeFileMode ? 'Sending' : 'Syncing'} ${fileName}...`].join('\n');
                 try {
-                    const result = wholeFile ? await SendFile(target.address, name) : await SyncFile(target.address, name);
-                    if (result.keepLocal) {
-                        outcomes.push(`${prefix}${name}: receiver kept its newer version. Use "Pull Selected from Peer" to fetch it.`);
-                    } else if (result.conflictFile) {
-                        outcomes.push(`${prefix}Conflict for ${name}. Receiver kept its file; incoming copy: ${result.conflictFile}`);
+                    const syncResult = wholeFileMode ? await SendFile(targetPeer.address, fileName) : await SyncFile(targetPeer.address, fileName);
+                    if (syncResult.keepLocal) {
+                        transferOutcomes.push(`${peerPrefix}${fileName}: receiver kept its newer version. Use "Pull Selected from Peer" to fetch it.`);
+                    } else if (syncResult.conflictFile) {
+                        transferOutcomes.push(`${peerPrefix}Conflict for ${fileName}. Receiver kept its file; incoming copy: ${syncResult.conflictFile}`);
                     } else {
-                        const details = wholeFile ? 'Whole file verified on receiver.'
-                            : `Verified on receiver. Sent ${result.chunksSent} of ${result.totalChunks} chunks (${result.chunkBytesSent} bytes of chunk data; excludes metadata and HTTP overhead).`;
-                        outcomes.push(`${prefix}${name}: ${details}${result.baseUpdated ? '' : ' Local file changed during transfer; latest edits are not confirmed synced.'}`);
+                        const resultSummary = wholeFileMode ? 'Whole file verified on receiver.'
+                            : `Verified on receiver. Sent ${syncResult.chunksSent} of ${syncResult.totalChunks} chunks (${syncResult.chunkBytesSent} bytes of chunk data; excludes metadata and HTTP overhead).`;
+                        transferOutcomes.push(`${peerPrefix}${fileName}: ${resultSummary}${syncResult.baseUpdated ? '' : ' Local file changed during transfer; latest edits are not confirmed synced.'}`);
                     }
-                } catch (error) {
-                    outcomes.push(`${prefix}Failed to ${wholeFile ? 'send' : 'sync'} ${name}: ${friendlyTransferError(error)}`);
-                    technicalErrors.push(`${prefix}${name}: ${String(error ?? 'Unknown transfer error')}`);
+                } catch (transferError) {
+                    transferOutcomes.push(`${peerPrefix}Failed to ${wholeFileMode ? 'send' : 'sync'} ${fileName}: ${friendlyTransferError(transferError)}`);
+                    technicalErrors.push(`${peerPrefix}${fileName}: ${String(transferError ?? 'Unknown transfer error')}`);
                 }
             }
         }
         await refreshSyncedFiles();
     } finally {
         setTransferBusy(false);
-        if (labelEl) labelEl.textContent = originalLabel;
-        if (recentFileActivity) recentFileActivity.textContent = outcomes.join('\n');
+        if (buttonLabelElement) buttonLabelElement.textContent = originalButtonLabel;
+        if (recentFileActivity) recentFileActivity.textContent = transferOutcomes.join('\n');
         if (technicalErrors.length > 0 && transferErrorDetails && transferErrorText) {
             transferErrorText.textContent = technicalErrors.join('\n');
             transferErrorDetails.hidden = false;
@@ -1302,22 +1339,22 @@ pullFileButton?.addEventListener('click', async () => {
         return;
     }
     setTransferBusy(true);
-    const outcomes: string[] = [];
+    const pullOutcomes: string[] = [];
     try {
-        for (const name of selectedFileNames) {
+        for (const fileName of selectedFileNames) {
             try {
-                const res = await PullFile(selectedDeviceAddress, name);
-                if (res.keepLocal) outcomes.push(`Pull ${name}: local version is already newer.`);
-                else if (res.conflictFile) outcomes.push(`Pull ${name}: conflict preserved at ${res.conflictFile}.`);
-                else outcomes.push(`Pulled ${name}: fetched ${res.chunksSent}/${res.totalChunks} chunks (${res.chunkBytesSent} bytes).`);
-            } catch (error) {
-                outcomes.push(`Pull ${name} failed: ${friendlyTransferError(error)}`);
+                const pullResult = await PullFile(selectedDeviceAddress, fileName);
+                if (pullResult.keepLocal) pullOutcomes.push(`Pull ${fileName}: local version is already newer.`);
+                else if (pullResult.conflictFile) pullOutcomes.push(`Pull ${fileName}: conflict preserved at ${pullResult.conflictFile}.`);
+                else pullOutcomes.push(`Pulled ${fileName}: fetched ${pullResult.chunksSent}/${pullResult.totalChunks} chunks (${pullResult.chunkBytesSent} bytes).`);
+            } catch (pullError) {
+                pullOutcomes.push(`Pull ${fileName} failed: ${friendlyTransferError(pullError)}`);
             }
         }
         await refreshSyncedFiles();
     } finally {
         setTransferBusy(false);
-        if (recentFileActivity) recentFileActivity.textContent = outcomes.join('\n');
+        if (recentFileActivity) recentFileActivity.textContent = pullOutcomes.join('\n');
     }
 });
 
@@ -1328,19 +1365,19 @@ reconstructFileButton?.addEventListener('click', async () => {
         return;
     }
     setTransferBusy(true);
-    const outcomes: string[] = [];
+    const reconstructOutcomes: string[] = [];
     try {
-        for (const name of selectedFileNames) {
+        for (const fileName of selectedFileNames) {
             try {
-                await ReconstructFile(name);
-                outcomes.push(`Reconstructed and verified ${name} in Reconstructed Files.`);
-            } catch (error) {
-                outcomes.push(`Reconstruct ${name} failed: ${error}`);
+                await ReconstructFile(fileName);
+                reconstructOutcomes.push(`Reconstructed and verified ${fileName} in Reconstructed Files.`);
+            } catch (reconstructError) {
+                reconstructOutcomes.push(`Reconstruct ${fileName} failed: ${reconstructError}`);
             }
         }
     } finally {
         setTransferBusy(false);
-        if (recentFileActivity) recentFileActivity.textContent = outcomes.join('\n');
+        if (recentFileActivity) recentFileActivity.textContent = reconstructOutcomes.join('\n');
     }
 });
 
@@ -1353,15 +1390,17 @@ const selectFileButton = document.querySelector<HTMLButtonElement>('#select-file
 let fileListRefreshing = false;
 let fileListSignature = '';
 
+// Rabindra Neupane
+// Caps the file table scroll height to six visible rows.
 function sizeFileList() {
-    const viewport = document.querySelector<HTMLElement>('.file-table-scroll');
-    const table = document.querySelector<HTMLTableElement>('.file-table');
-    if (!viewport || !table) return;
-    const rows = table.tBodies[0]?.rows;
-    if (!rows?.length) return;
-    const lastVisibleRow = rows[Math.min(6, rows.length) - 1];
-    const height = lastVisibleRow.getBoundingClientRect().bottom - table.getBoundingClientRect().top;
-    viewport.style.maxHeight = `${Math.ceil(height)}px`;
+    const scrollViewport = document.querySelector<HTMLElement>('.file-table-scroll');
+    const filesTableElement = document.querySelector<HTMLTableElement>('.file-table');
+    if (!scrollViewport || !filesTableElement) return;
+    const tableRows = filesTableElement.tBodies[0]?.rows;
+    if (!tableRows?.length) return;
+    const lastVisibleRow = tableRows[Math.min(6, tableRows.length) - 1];
+    const visibleHeight = lastVisibleRow.getBoundingClientRect().bottom - filesTableElement.getBoundingClientRect().top;
+    scrollViewport.style.maxHeight = `${Math.ceil(visibleHeight)}px`;
 }
 
 const fileTableObserver = new ResizeObserver(sizeFileList);
@@ -1370,147 +1409,155 @@ if (fileTable) fileTableObserver.observe(fileTable);
 window.addEventListener('beforeunload', () => fileTableObserver.disconnect());
 
 // Rabindra Neupane
+// Synchronizes row checkboxes, the select-all checkbox, and selection counters.
 function updateFileSelection() {
-    const label = document.getElementById('selected-files');
-    if (label) label.textContent = selectedFileNames.size
+    const selectionSummaryLabel = document.getElementById('selected-files');
+    if (selectionSummaryLabel) selectionSummaryLabel.textContent = selectedFileNames.size
         ? `${selectionSource} (${selectedFileNames.size} selected): ${[...selectedFileNames].join(', ')}`
         : 'No files selected';
-    document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]').forEach(input => {
-        input.checked = selectedFileNames.has(input.value);
-        input.closest('tr')?.classList.toggle('selected-file', input.checked);
+    document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]').forEach(checkboxInput => {
+        checkboxInput.checked = selectedFileNames.has(checkboxInput.value);
+        checkboxInput.closest('tr')?.classList.toggle('selected-file', checkboxInput.checked);
     });
-    const count = document.getElementById('selected-file-count');
-    if (count) count.textContent = `${selectedFileNames.size} file${selectedFileNames.size === 1 ? '' : 's'} selected`;
-    const checkboxes = Array.from(document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]'));
-    const selectAll = document.querySelector<HTMLInputElement>('#select-all-files');
-    if (selectAll) {
-        selectAll.checked = checkboxes.length > 0 && checkboxes.every(input => input.checked);
-        selectAll.indeterminate = selectedFileNames.size > 0 && !selectAll.checked;
+    const selectedCountPill = document.getElementById('selected-file-count');
+    if (selectedCountPill) selectedCountPill.textContent = `${selectedFileNames.size} file${selectedFileNames.size === 1 ? '' : 's'} selected`;
+    const rowCheckboxes = Array.from(document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]'));
+    const selectAllCheckbox = document.querySelector<HTMLInputElement>('#select-all-files');
+    if (selectAllCheckbox) {
+        selectAllCheckbox.checked = rowCheckboxes.length > 0 && rowCheckboxes.every(checkboxInput => checkboxInput.checked);
+        selectAllCheckbox.indeterminate = selectedFileNames.size > 0 && !selectAllCheckbox.checked;
     }
 }
 
-function formatFileSize(size: number): string {
-    if (size < 1024) return `${size} B`;
-    if (size < 1024 * 1024) return `${(size / 1024).toFixed(size < 10 * 1024 ? 1 : 0)} KB`;
-    return `${(size / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function formatModifiedTime(value: string): string {
-    const time = new Date(value);
-    return Number.isNaN(time.getTime()) ? value : time.toLocaleString();
+// Rabindra Neupane
+// Formats a byte count into B, KB, or MB for the file table.
+function formatFileSize(sizeBytes: number): string {
+    if (sizeBytes < 1024) return `${sizeBytes} B`;
+    if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(sizeBytes < 10 * 1024 ? 1 : 0)} KB`;
+    return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 // Rabindra Neupane
+// Converts a timestamp string to local date/time when valid.
+function formatModifiedTime(timestampValue: string): string {
+    const modifiedDate = new Date(timestampValue);
+    return Number.isNaN(modifiedDate.getTime()) ? timestampValue : modifiedDate.toLocaleString();
+}
+
+// Rabindra Neupane
+// Loads files and sync statuses from Go and re-renders the workspace table only when changed.
 async function refreshSyncedFiles() {
     if (!hasWailsGo()) return;
     if (fileListRefreshing) return;
     fileListRefreshing = true;
-    const status = document.getElementById('file-list-status');
+    const fileListStatus = document.getElementById('file-list-status');
     try {
-        const [files, statuses] = await Promise.all([
+        const [syncedFiles, fileStatuses] = await Promise.all([
             ListSyncedFiles(),
             GetFileSyncStatuses().catch(() => ({} as Record<string, string>))
         ]);
-        for (const name of selectedFileNames) {
-            if (!files.some(file => file.name === name)) selectedFileNames.delete(name);
+        for (const fileName of selectedFileNames) {
+            if (!syncedFiles.some(syncedFile => syncedFile.name === fileName)) selectedFileNames.delete(fileName);
         }
         updateFileSelection();
-        const signature = JSON.stringify({ files, statuses });
-        if (signature !== fileListSignature) {
-            const body = document.getElementById('synced-file-list');
-            if (!body) return;
-            body.replaceChildren();
-            for (const file of files) {
-                const row = document.createElement('tr');
+        const tableSignature = JSON.stringify({ syncedFiles, fileStatuses });
+        if (tableSignature !== fileListSignature) {
+            const fileTableBody = document.getElementById('synced-file-list');
+            if (!fileTableBody) return;
+            fileTableBody.replaceChildren();
+            for (const syncedFile of syncedFiles) {
+                const fileRow = document.createElement('tr');
                 const checkboxCell = document.createElement('td');
                 const nameCell = document.createElement('td');
-                const radio = document.createElement('input');
-                radio.type = 'checkbox';
-                radio.name = 'sync-file';
-                radio.value = file.name;
-                radio.checked = selectedFileNames.has(file.name);
-                row.classList.toggle('selected-file', radio.checked);
-                const toggleSelection = (checked: boolean) => {
-                    if (checked) selectedFileNames.add(file.name);
-                    else selectedFileNames.delete(file.name);
+                const fileCheckbox = document.createElement('input');
+                fileCheckbox.type = 'checkbox';
+                fileCheckbox.name = 'sync-file';
+                fileCheckbox.value = syncedFile.name;
+                fileCheckbox.checked = selectedFileNames.has(syncedFile.name);
+                fileRow.classList.toggle('selected-file', fileCheckbox.checked);
+                const toggleSelection = (isChecked: boolean) => {
+                    if (isChecked) selectedFileNames.add(syncedFile.name);
+                    else selectedFileNames.delete(syncedFile.name);
                     selectionSource = 'Synced Files';
                     updateFileSelection();
                 };
-                radio.addEventListener('change', () => {
-                    toggleSelection(radio.checked);
+                fileCheckbox.addEventListener('change', () => {
+                    toggleSelection(fileCheckbox.checked);
                 });
                 for (const clickableCell of [checkboxCell, nameCell]) {
-                    clickableCell.addEventListener('click', event => {
-                        if (event.target === radio) return;
-                        toggleSelection(!selectedFileNames.has(file.name));
+                    clickableCell.addEventListener('click', clickEvent => {
+                        if (clickEvent.target === fileCheckbox) return;
+                        toggleSelection(!selectedFileNames.has(syncedFile.name));
                     });
                 }
-                checkboxCell.appendChild(radio);
-                nameCell.textContent = file.name;
-                row.appendChild(checkboxCell);
-                row.appendChild(nameCell);
-                const syncStatus = statuses[file.name] || 'Local only';
-                for (const [colIdx, text] of [syncStatus, formatFileSize(file.size), formatModifiedTime(file.modified)].entries()) {
-                    const cell = document.createElement('td');
-                    if (colIdx === 0) {
-                        const badge = document.createElement('span');
-                        badge.className = `status-pill file-status-${syncStatus.toLowerCase().replace(/\s+/g, '-')}`;
-                        badge.textContent = text;
-                        cell.appendChild(badge);
+                checkboxCell.appendChild(fileCheckbox);
+                nameCell.textContent = syncedFile.name;
+                fileRow.appendChild(checkboxCell);
+                fileRow.appendChild(nameCell);
+                const syncStatus = fileStatuses[syncedFile.name] || 'Local only';
+                for (const [columnIndex, cellText] of [syncStatus, formatFileSize(syncedFile.size), formatModifiedTime(syncedFile.modified)].entries()) {
+                    const tableCell = document.createElement('td');
+                    if (columnIndex === 0) {
+                        const statusBadge = document.createElement('span');
+                        statusBadge.className = `status-pill file-status-${syncStatus.toLowerCase().replace(/\s+/g, '-')}`;
+                        statusBadge.textContent = cellText;
+                        tableCell.appendChild(statusBadge);
                     } else {
-                        cell.textContent = text;
+                        tableCell.textContent = cellText;
                     }
-                    row.appendChild(cell);
+                    fileRow.appendChild(tableCell);
                 }
-                body.appendChild(row);
+                fileTableBody.appendChild(fileRow);
             }
             sizeFileList();
-            fileListSignature = signature;
+            fileListSignature = tableSignature;
         }
         const tableScroll = document.getElementById('file-table-scroll');
         const emptyState = document.getElementById('file-empty-state');
-        if (tableScroll) tableScroll.hidden = files.length === 0;
-        if (emptyState) emptyState.hidden = files.length > 0;
-        if (status) status.textContent = files.length ? `${files.length} file(s) available` : '0 files in Synced Files';
-    } catch (error) {
-        if (status) status.textContent = `Cannot load Synced Files: ${error}`;
+        if (tableScroll) tableScroll.hidden = syncedFiles.length === 0;
+        if (emptyState) emptyState.hidden = syncedFiles.length > 0;
+        if (fileListStatus) fileListStatus.textContent = syncedFiles.length ? `${syncedFiles.length} file(s) available` : '0 files in Synced Files';
+    } catch (fileListError) {
+        if (fileListStatus) fileListStatus.textContent = `Cannot load Synced Files: ${fileListError}`;
     } finally {
         fileListRefreshing = false;
     }
 }
 
+// Rabindra Neupane
+// Opens the native file picker through Go and adds chosen files to Synced Files.
 async function addFilesToWorkspace(clickedButton = selectFileButton) {
     if (!clickedButton) return;
-    const textSpan = clickedButton.querySelector('span:last-child');
-    const originalLabel = textSpan?.textContent ?? 'Add Files';
+    const buttonLabelSpan = clickedButton.querySelector('span:last-child');
+    const originalButtonLabel = buttonLabelSpan?.textContent ?? 'Add Files';
     clickedButton.disabled = true;
-    if (textSpan) textSpan.textContent = 'Adding...';
+    if (buttonLabelSpan) buttonLabelSpan.textContent = 'Adding...';
     try {
-        const result = await AddFiles();
+        const addResult = await AddFiles();
         await refreshSyncedFiles();
-        if (result.names.length) {
+        if (addResult.names.length) {
             selectedFileNames.clear();
-            result.names.forEach(name => selectedFileNames.add(name));
+            addResult.names.forEach(fileName => selectedFileNames.add(fileName));
             selectionSource = 'File picker — Synced Files';
             updateFileSelection();
         }
-        if (result.errors.length && recentFileActivity) recentFileActivity.textContent = result.errors.join('\n');
-    } catch (error) {
-        if (recentFileActivity) recentFileActivity.textContent = `Cannot add file: ${error}`;
+        if (addResult.errors.length && recentFileActivity) recentFileActivity.textContent = addResult.errors.join('\n');
+    } catch (fileAddError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Cannot add file: ${fileAddError}`;
     } finally {
         clickedButton.disabled = false;
-        if (textSpan) textSpan.textContent = originalLabel;
+        if (buttonLabelSpan) buttonLabelSpan.textContent = originalButtonLabel;
     }
 }
 selectFileButton?.addEventListener('click', () => { void addFilesToWorkspace(); });
-document.getElementById('empty-add-files')?.addEventListener('click', event => {
-    void addFilesToWorkspace(event.currentTarget as HTMLButtonElement);
+document.getElementById('empty-add-files')?.addEventListener('click', clickEvent => {
+    void addFilesToWorkspace(clickEvent.currentTarget as HTMLButtonElement);
 });
-document.getElementById('select-all-files')?.addEventListener('change', event => {
-    const checked = (event.currentTarget as HTMLInputElement).checked;
-    document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]').forEach(input => {
-        if (checked) selectedFileNames.add(input.value);
-        else selectedFileNames.delete(input.value);
+document.getElementById('select-all-files')?.addEventListener('change', changeEvent => {
+    const allChecked = (changeEvent.currentTarget as HTMLInputElement).checked;
+    document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]').forEach(checkboxInput => {
+        if (allChecked) selectedFileNames.add(checkboxInput.value);
+        else selectedFileNames.delete(checkboxInput.value);
     });
     selectionSource = 'Synced Files';
     updateFileSelection();
@@ -1534,9 +1581,9 @@ if (hasWailsRuntime()) {
         }
     });
 
-    EventsOn('auto-sync-result', (message: string) => {
+    EventsOn('auto-sync-result', (autoSyncMessage: string) => {
         void refreshSyncedFiles();
-        recentActivites.unshift(message);
+        recentActivites.unshift(autoSyncMessage);
         recentActivites = recentActivites.slice(0, 5);
         if (recentFileActivity && !transferInProgress) {
             recentFileActivity.textContent = recentActivites.join('\n');
