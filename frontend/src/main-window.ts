@@ -12,10 +12,10 @@ import {
     PullFile,
     ReconstructFile,
     GetChunkSize,
+    GetDesktopPreferences,
     SetChunkSize,
     GetAutoSync,
     SetAutoSync,
-    SetAutoSyncTarget,
     GetFileSyncStatuses,
     ConfigureCoordinator,
     GetRegistrationStatus,
@@ -26,7 +26,7 @@ import {
 } from '../wailsjs/go/main/App';
 
 // EventsOn listens for events sent from Go, like the file changes from fileWatcher.go
-import { EventsOn } from '../wailsjs/runtime/runtime';
+import { EventsOn, InitializeNotifications, IsNotificationAvailable, SendNotification } from '../wailsjs/runtime/runtime';
 
 import './main-window.css';
 
@@ -845,6 +845,31 @@ function renderRegistrationStatus(
 
 const hasWailsGo = () => Boolean((window as { go?: unknown }).go);
 const hasWailsRuntime = () => Boolean((window as { runtime?: unknown }).runtime);
+let desktopNotificationsEnabled = true;
+
+// refreshDesktopPreferences loads the local notification choice saved in Settings.
+async function refreshDesktopPreferences() {
+    if (!hasWailsGo() || !hasWailsRuntime()) return;
+    try {
+        const preferences = await GetDesktopPreferences();
+        desktopNotificationsEnabled = preferences.notificationsEnabled;
+        if (desktopNotificationsEnabled) await InitializeNotifications();
+    } catch {
+        // Keep the interface usable when native notifications are unavailable.
+    }
+}
+
+// notifyDesktop sends a small native notification without changing sync behavior on failure.
+async function notifyDesktop(title: string, body: string) {
+    if (!desktopNotificationsEnabled || !hasWailsRuntime()) return;
+    try {
+        if (await IsNotificationAvailable()) {
+            await SendNotification({ id: `filesync-${Date.now()}`, title, body });
+        }
+    } catch {
+        // Keep local synchronization independent from optional operating-system notifications.
+    }
+}
 
 // Rabindra Neupane
 // Fetches registration state and registered peers from Go and refreshes the UI.
@@ -1087,10 +1112,20 @@ coordinatorModeInput?.addEventListener('change', () => {
     registrationSettingsEdited = true;
     updateCoordinatorSecurityControls(coordinatorModeInput.checked);
 });
-clientModeInput?.addEventListener('change', () => {
+clientModeInput?.addEventListener('change', async () => {
     registrationSettingsEdited = true;
     if (clientModeInput.checked && coordinatorAddressInput) coordinatorAddressInput.value = '';
     updateCoordinatorSecurityControls(!clientModeInput.checked);
+    if (!clientModeInput.checked) return;
+    // Demote immediately so selecting Client cannot leave the old coordinator accepting registrations.
+    try {
+        await ConfigureCoordinator(false, '', '');
+        registrationSettingsEdited = false;
+        await refreshRegistration();
+    } catch (roleSwitchError) {
+        const registrationStatusLabel = document.getElementById('registration-status');
+        if (registrationStatusLabel) registrationStatusLabel.textContent = friendlyConnectionError(roleSwitchError);
+    }
 });
 coordinatorAddressInput?.addEventListener('input', () => {
     registrationSettingsEdited = true;
@@ -1264,8 +1299,7 @@ async function syncAutoSyncSetting() {
     if (!autoSyncCheckbox) return;
     const syncTarget = selectedDeviceID === '__all__' ? 'all' : (selectedDeviceAddress ?? '');
     try {
-        await SetAutoSyncTarget(syncTarget);
-        await SetAutoSync(autoSyncCheckbox.checked);
+        await SetAutoSync(autoSyncCheckbox.checked, syncTarget);
     } catch (autoSyncError) {
         if (recentFileActivity) recentFileActivity.textContent = `Could not update auto-sync: ${autoSyncError}`;
     }
@@ -1639,6 +1673,11 @@ if (hasWailsRuntime()) {
         if (recentFileActivity && !transferInProgress) {
             recentFileActivity.textContent = recentActivites.join('\n');
         }
+        void notifyDesktop('FileSync automatic sync', autoSyncMessage);
+    });
+
+    EventsOn('conflict-detected', (conflictMessage: string) => {
+        void notifyDesktop('FileSync conflict detected', conflictMessage || 'A file needs your attention.');
     });
 
     EventsOn('settings-updated', () => {
@@ -1647,8 +1686,12 @@ if (hasWailsRuntime()) {
     });
 }
 
+window.addEventListener('filesync-desktop-preferences-changed', () => { void refreshDesktopPreferences(); });
+window.addEventListener('filesync-registration-changed', () => { void refreshRegistration(); });
+
 // Rabindra Neupane
 void refreshRegistration();
+void refreshDesktopPreferences();
 const registrationRefreshTimer = window.setInterval(() => { void refreshRegistration(); }, 5000);
 const pairingCountdownTimer = window.setInterval(renderPairingCountdown, 1000);
 const pairingLockoutTimer = window.setInterval(renderPairingLockout, 1000);

@@ -28,6 +28,7 @@ import (
 type DeviceSettings struct {
 	RegistrationKey    string `json:"registrationKey"`
 	DeviceID           string `json:"deviceId"`
+	DisplayName        string `json:"displayName,omitempty"`
 	CoordinatorID      string `json:"coordinatorId,omitempty"`
 	CAFingerprint      string `json:"caFingerprint,omitempty"`
 	Coordinator        bool   `json:"coordinator"`
@@ -246,6 +247,10 @@ func OpenDeviceRegistryWithConfigDir(applicationContext context.Context, databas
 	if deviceHostnameReadingError != nil {
 		return nil, deviceHostnameReadingError
 	}
+	// Prefer an explicitly saved FileSync display name over the operating-system hostname.
+	if strings.TrimSpace(deviceSettings.DisplayName) != "" {
+		deviceName = strings.TrimSpace(deviceSettings.DisplayName)
+	}
 	// Create a cancellable context for the background registration service.
 	serviceContext, cancelService := context.WithCancel(applicationContext)
 	// Create the registry with its saved identity and runtime channels.
@@ -394,11 +399,13 @@ func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress
 	// Normalize the value entered by the user.
 	coordinatorAddress = strings.TrimSpace(coordinatorAddress)
 	pairingCode = strings.TrimSpace(pairingCode)
-	// Clear the address in coordinator mode or validate a remote address.
+	// Clear the address in coordinator mode and allow an unconfigured client to choose its coordinator later.
 	if isCoordinator {
 		coordinatorAddress = ""
-	} else if coordinatorAddressValidationError := validateCoordinatorAddress(coordinatorAddress); coordinatorAddressValidationError != nil {
-		return coordinatorAddressValidationError
+	} else if coordinatorAddress != "" {
+		if coordinatorAddressValidationError := validateCoordinatorAddress(coordinatorAddress); coordinatorAddressValidationError != nil {
+			return coordinatorAddressValidationError
+		}
 	}
 	// Validate the optional code before saving client configuration.
 	if !isCoordinator && pairingCode != "" {
@@ -417,6 +424,7 @@ func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress
 	// Copy the current settings before applying the requested changes.
 	updatedSettings := registry.settings
 	roleOrCoordinatorChanged := isCoordinator != updatedSettings.Coordinator || coordinatorAddress != updatedSettings.CoordinatorAddress
+	wasCoordinator := updatedSettings.Coordinator
 	// Clear the assigned ID when switching to a different coordinator.
 	if roleOrCoordinatorChanged {
 		updatedSettings.DeviceID = ""
@@ -428,6 +436,10 @@ func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress
 	}
 	// Store the selected role and coordinator address in the copied settings.
 	updatedSettings.Coordinator, updatedSettings.CoordinatorAddress = isCoordinator, coordinatorAddress
+	// Stop coordinator-only state before exposing this device as a client.
+	if wasCoordinator && !isCoordinator {
+		registry.stopCoordinatorLocked()
+	}
 	// Save the updated settings before exposing them to the running service.
 	if settingsSavingError := registry.saveSettingsLocked(updatedSettings); settingsSavingError != nil {
 		return settingsSavingError
@@ -462,6 +474,77 @@ func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress
 	}
 	// Return after the new configuration is saved and queued.
 	return nil
+}
+
+// SetDisplayName saves a short local name that peers see in device lists and activity messages.
+func (registry *DeviceRegistry) SetDisplayName(displayName string) error {
+	// Normalize and validate the public peer label before saving it to local settings.
+	displayName = strings.TrimSpace(displayName)
+	if displayName == "" || len(displayName) > 64 || strings.ContainsAny(displayName, "\r\n\t") {
+		return fmt.Errorf("device name must contain 1 to 64 printable characters")
+	}
+	// Save the new label with registry state so later heartbeats advertise the same name.
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	updatedSettings := registry.settings
+	updatedSettings.DisplayName = displayName
+	if settingsSaveError := registry.saveSettingsLocked(updatedSettings); settingsSaveError != nil {
+		return settingsSaveError
+	}
+	registry.settings = updatedSettings
+	registry.name = displayName
+	if registry.settings.Coordinator && registry.settings.DeviceID != "" && registry.database != nil {
+		_, _ = registry.database.Exec("UPDATE device_registry SET name=? WHERE device_id=?", displayName, registry.settings.DeviceID)
+	}
+	// Wake registration so a client advertises the new name without waiting for the next heartbeat.
+	select {
+	case registry.wakeSignal <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// ClearClientCredentials removes saved coordinator trust and returns this device to an unconfigured client state.
+func (registry *DeviceRegistry) ClearClientCredentials() error {
+	// Protect a coordinator from accidentally deleting its own authority; change roles first.
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	if registry.settings.Coordinator {
+		return fmt.Errorf("switch this device to Client before clearing coordinator credentials")
+	}
+	// Keep the local installation key and display name while discarding remote coordinator identity and certificates.
+	updatedSettings := registry.settings
+	updatedSettings.DeviceID = ""
+	updatedSettings.CoordinatorID = ""
+	updatedSettings.CAFingerprint = ""
+	updatedSettings.CoordinatorAddress = ""
+	if settingsSaveError := registry.saveSettingsLocked(updatedSettings); settingsSaveError != nil {
+		return settingsSaveError
+	}
+	registry.settings = updatedSettings
+	registry.pendingPairingCode = ""
+	registry.pairingRetryPaused = true
+	registry.pairingAttemptsRemaining = 5
+	registry.pairingBlockedUntil = time.Time{}
+	registry.registered = false
+	registry.registrationState = RegistrationNotConfigured
+	registry.lastError = "No coordinator configured"
+	registry.nextAttempt = time.Time{}
+	registry.clearPeerTLSMaterial()
+	return nil
+}
+
+// stopCoordinatorLocked clears coordinator credentials and pairing state while the registry mutex is held.
+func (registry *DeviceRegistry) stopCoordinatorLocked() {
+	// Close any open pairing window so this device cannot accept new registrations as the old coordinator.
+	registry.activePairingCode = ""
+	registry.activePairingUntil = time.Time{}
+	registry.pairingAttempts = make(map[string]pairingAttempt)
+
+	// Remove the local CA private key so a later client role cannot continue the former coordinator identity.
+	_ = os.Remove(filepath.Join(registry.configDir, caKeyFileName))
+	// Clear in-memory and on-disk certificates, then rebuild client connections for the new role.
+	registry.clearPeerTLSMaterial()
 }
 
 // Rabindra Neupane

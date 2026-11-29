@@ -14,9 +14,14 @@ const defaultChunkSize = 4 * 1024
 
 // effectiveChunkSize returns the active fixed chunk size for this App instance.
 func (app *App) effectiveChunkSize() int {
-	// Use a valid per-app setting when one has been configured.
-	if app != nil && app.chunkSize >= 1024 && app.chunkSize <= 16<<20 {
-		return app.chunkSize
+	// Read the configured value under its lock because Settings can change it during a transfer.
+	if app != nil {
+		app.syncDefaultsMutex.RLock()
+		configuredSize := app.chunkSize
+		app.syncDefaultsMutex.RUnlock()
+		if configuredSize >= 1024 && configuredSize <= 16<<20 {
+			return configuredSize
+		}
 	}
 	// Fall back to the safe default for a new or unset application.
 	return defaultChunkSize
@@ -34,9 +39,11 @@ func (app *App) SetChunkSize(size int) error {
 	if size < 1024 || size > 16<<20 {
 		return fmt.Errorf("chunk size must be between 1024 bytes and 16 MiB")
 	}
-	// Save the chosen size for future local snapshots.
+	// Save the chosen size for future local snapshots and future launches.
+	app.syncDefaultsMutex.Lock()
 	app.chunkSize = size
-	return nil
+	app.syncDefaultsMutex.Unlock()
+	return app.saveAppSetting(syncChunkSizeSettingKey, fmt.Sprint(size))
 }
 
 // Chunk represents one fixed-size file block and its SHA-256 hash.

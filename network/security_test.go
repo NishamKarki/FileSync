@@ -467,3 +467,36 @@ func TestPriority4ChunkIndexBoundsQuotasAndCleanup(t *testing.T) {
 		t.Fatalf("expected stale staging dir %s to be deleted by cleanup", staleDir)
 	}
 }
+
+// TestConfigureClientStopsCoordinatorState verifies that changing roles closes the old coordinator identity.
+func TestConfigureClientStopsCoordinatorState(t *testing.T) {
+	// Start as a coordinator so a pairing window and CA key exist.
+	node := startTestNode(t, nil)
+	if configureError := node.registry.Configure(true, "", ""); configureError != nil {
+		t.Fatal(configureError)
+	}
+	waitForRegistered(t, node.registry)
+	if _, pairingError := node.registry.StartPairing(); pairingError != nil {
+		t.Fatal(pairingError)
+	}
+	if !node.registry.GetPairingStatus().Active {
+		t.Fatal("expected coordinator pairing to be active before role change")
+	}
+	if _, statError := os.Stat(filepath.Join(node.configDir, caKeyFileName)); statError != nil {
+		t.Fatalf("expected coordinator CA key before role change: %v", statError)
+	}
+
+	// Change to a client and require all coordinator-only runtime state to disappear.
+	if configureError := node.registry.Configure(false, "127.0.0.1:8080", ""); configureError != nil {
+		t.Fatal(configureError)
+	}
+	if node.registry.Status().Coordinator {
+		t.Fatal("client role still reports coordinator state")
+	}
+	if node.registry.GetPairingStatus().Active {
+		t.Fatal("client role kept the coordinator pairing window active")
+	}
+	if _, statError := os.Stat(filepath.Join(node.configDir, caKeyFileName)); !os.IsNotExist(statError) {
+		t.Fatalf("expected coordinator CA key to be removed after demotion, got %v", statError)
+	}
+}

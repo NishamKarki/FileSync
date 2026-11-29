@@ -4,6 +4,7 @@ package main
 
 import (
 	"FileSyncWails/network"
+	"archive/zip"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // SyncMetrics describes one outgoing synchronization measurement.
@@ -178,6 +181,77 @@ func (app *App) recordSyncPerformance(fileName string, wholeFile bool, fileSizeB
 		ChunkStorageBytes: folderSizeBytes(app.chunkStoragePath),
 		Outcome:           syncOutcome,
 	})
+}
+
+// ExportPerformanceReport packages the capstone CSV evidence into one portable ZIP report.
+func (app *App) ExportPerformanceReport() (string, error) {
+	// Check that startup prepared a performance-log location and Wails save dialog context.
+	if app.ctx == nil || app.syncFolderPath == "" {
+		return "", fmt.Errorf("FileSync is still starting")
+	}
+	// Ask for a user-controlled destination instead of copying evidence to an arbitrary path.
+	reportPath, dialogError := runtime.SaveFileDialog(app.ctx, runtime.SaveDialogOptions{
+		Title: "Export FileSync performance report", DefaultFilename: "filesync-performance-report.zip",
+		Filters: []runtime.FileFilter{{DisplayName: "ZIP archive", Pattern: "*.zip"}},
+	})
+	if dialogError != nil {
+		return "", dialogError
+	}
+	if reportPath == "" {
+		return "", nil
+	}
+	// Create a compact archive containing raw evidence and a README for reviewers.
+	reportFile, reportOpenError := os.Create(reportPath)
+	if reportOpenError != nil {
+		return "", reportOpenError
+	}
+	zipWriter := zip.NewWriter(reportFile)
+	completed := false
+	// Remove a partial report if an I/O failure interrupts archive generation.
+	defer func() {
+		if !completed {
+			_ = reportFile.Close()
+			_ = os.Remove(reportPath)
+		}
+	}()
+	closeReport := func(closeError error) (string, error) {
+		writerError := zipWriter.Close()
+		fileCloseError := reportFile.Close()
+		if closeError != nil {
+			return "", closeError
+		}
+		if writerError != nil {
+			return "", writerError
+		}
+		if fileCloseError != nil {
+			return "", fileCloseError
+		}
+		completed = true
+		return reportPath, nil
+	}
+	// Add each log when present; a project with no transfers still receives an explanatory report.
+	for _, reportName := range []string{"sync_metrics.csv", "conflict_metrics.csv"} {
+		logData, readError := os.ReadFile(filepath.Join(app.performanceLogFolder(), reportName))
+		if os.IsNotExist(readError) {
+			continue
+		}
+		if readError != nil {
+			return closeReport(readError)
+		}
+		entry, entryError := zipWriter.Create(reportName)
+		if entryError != nil {
+			return closeReport(entryError)
+		}
+		if _, writeError := entry.Write(logData); writeError != nil {
+			return closeReport(writeError)
+		}
+	}
+	readme, readmeError := zipWriter.Create("README.txt")
+	if readmeError != nil {
+		return closeReport(readmeError)
+	}
+	_, writeError := readme.Write([]byte("FileSync performance evidence\nGenerated: " + time.Now().Format(time.RFC3339) + "\n\nThe CSV files contain incremental and whole-file transfer measurements plus conflict-detection timing.\n"))
+	return closeReport(writeError)
 }
 
 // startConflictCheckTimer records how long one conflict decision takes.

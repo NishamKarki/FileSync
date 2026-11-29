@@ -31,6 +31,8 @@ type App struct {
 	reconstructedFilesPath string
 	db                     *sql.DB
 	chunkSize              int                    // Active fixed chunk size in bytes (defaults to 4 KiB)
+	transferRetryAttempts  int                    // Number of retry attempts used for transient chunk uploads.
+	syncDefaultsMutex      sync.RWMutex           // Protects configurable chunk and retry defaults.
 	autoSyncEnabled        bool                   // When true, file watcher pushes changes automatically
 	autoSyncTarget         string                 // Peer address or "all" for automatic sync
 	autoSyncMutex          sync.RWMutex           // Protects autoSyncEnabled and autoSyncTarget
@@ -42,6 +44,7 @@ type App struct {
 	deviceRegistry         *network.DeviceRegistry
 	chunkIndex             *network.ChunkFileIndex
 	networkCancel          context.CancelFunc
+	allowApplicationQuit   atomic.Bool // Lets the explicit tray Quit action bypass close-to-tray behavior.
 }
 
 // Rabindra Neupane
@@ -116,7 +119,7 @@ func (app *App) sendPreparedFile(address, fileName string, whole bool) (syncResu
 	if transferStartError != nil {
 		return nil, fmt.Errorf("start incremental sync: %w", transferStartError)
 	}
-	if chunkSendingError := sendNeededChunks(requestContext, transferClient, address, transferPlan.TransferID, transferPlan.NeededChunks, chunks, result); chunkSendingError != nil {
+	if chunkSendingError := sendNeededChunks(requestContext, transferClient, address, transferPlan.TransferID, transferPlan.NeededChunks, chunks, result, app.GetTransferRetryAttempts()); chunkSendingError != nil {
 		return nil, chunkSendingError
 	}
 	// Even an unchanged or empty file needs explicit receiver verification.
@@ -126,7 +129,7 @@ func (app *App) sendPreparedFile(address, fileName string, whole bool) (syncResu
 
 // Rabindra Neupane
 // sendNeededChunks uploads missing chunks using a small worker pool so large files reuse connections cleanly.
-func sendNeededChunks(requestContext context.Context, transferClient *http.Client, address, transferID string, needed []int, chunks []Chunk, result *SyncResult) error {
+func sendNeededChunks(requestContext context.Context, transferClient *http.Client, address, transferID string, needed []int, chunks []Chunk, result *SyncResult, retryAttempts int) error {
 	// Skip uploading when the receiver already has every chunk.
 	if len(needed) == 0 {
 		return nil
@@ -163,7 +166,7 @@ func sendNeededChunks(requestContext context.Context, transferClient *http.Clien
 					return
 				}
 				chunk := chunks[chunkIndex]
-				if chunkSendError := network.SendTransferChunk(uploadContext, address, transferID, chunkIndex, chunk.Data, transferClient); chunkSendError != nil {
+				if chunkSendError := network.SendTransferChunkWithRetries(uploadContext, address, transferID, chunkIndex, chunk.Data, retryAttempts, transferClient); chunkSendError != nil {
 					errorMutex.Lock()
 					if firstUploadError == nil {
 						firstUploadError = fmt.Errorf("send chunk %d: %w", chunkIndex, chunkSendError)
@@ -351,9 +354,11 @@ func (app *App) startup(ctx context.Context) {
 	// Initialize the map that is used to manage file processing timers.
 	app.fileTimers = make(map[string]*time.Timer)
 	// Allow an optional startup chunk size override through the environment.
+	environmentChunkSizeSet := false
 	if environmentChunkSize := strings.TrimSpace(os.Getenv("FILESYNC_CHUNK_SIZE")); environmentChunkSize != "" {
 		if parsedChunkSize, chunkSizeParseError := strconv.Atoi(environmentChunkSize); chunkSizeParseError == nil && parsedChunkSize >= 1024 && parsedChunkSize <= 16<<20 {
 			app.chunkSize = parsedChunkSize
+			environmentChunkSizeSet = true
 		}
 	}
 
@@ -411,6 +416,10 @@ func (app *App) startup(ctx context.Context) {
 		return
 	}
 	app.db = database
+	// Load persistent defaults after SQLite is ready; a supplied environment value stays authoritative.
+	app.loadSavedSyncDefaults(environmentChunkSizeSet)
+	// Start the native tray after the Wails context and preferences become available.
+	app.startSystemTray()
 	serviceContext, cancelNetwork := context.WithCancel(ctx)
 	app.networkCancel = cancelNetwork
 	deviceRegistry, deviceRegistryOpeningError := network.OpenDeviceRegistry(serviceContext, database, getProjectDirectory, 8080)
@@ -442,6 +451,26 @@ func (app *App) ConfigureCoordinator(coordinator bool, address string, pairingCo
 	}
 	// Save the new role or coordinator address.
 	return app.deviceRegistry.Configure(coordinator, address, pairingCode)
+}
+
+// SetDeviceName updates the safe public name shown to registered FileSync peers.
+func (app *App) SetDeviceName(deviceName string) error {
+	// Check that startup created the registry before changing its persisted identity.
+	if app.deviceRegistry == nil {
+		return fmt.Errorf("device registration is unavailable")
+	}
+	// Save the display name through the registry so the next heartbeat advertises it.
+	return app.deviceRegistry.SetDisplayName(deviceName)
+}
+
+// ClearCoordinatorCredentials removes saved client pairing and trusted coordinator identity.
+func (app *App) ClearCoordinatorCredentials() error {
+	// Check that startup created the registry before removing persisted credentials.
+	if app.deviceRegistry == nil {
+		return fmt.Errorf("device registration is unavailable")
+	}
+	// Return this client to a safe unconfigured state without deleting local synchronized files.
+	return app.deviceRegistry.ClearClientCredentials()
 }
 
 // Rabindra Neupane
@@ -519,6 +548,20 @@ func (app *App) shutdown(ctx context.Context) {
 	app.timerMutex.Unlock()
 }
 
+// beforeClose hides the desktop window when the user enabled close-to-tray behavior.
+func (app *App) beforeClose(ctx context.Context) bool {
+	// Allow only the explicit tray Quit command to shut down all FileSync services.
+	if app.allowApplicationQuit.Load() {
+		return false
+	}
+	// Keep local receiving and automatic sync available while the window stays out of the way.
+	if app.ShouldCloseToTray() {
+		runtime.WindowHide(ctx)
+		return true
+	}
+	return false
+}
+
 // Rabindra Neupane
 // Reconstruction implementation: Nisham Karki
 // Network integration: Rabindra Neupane
@@ -545,6 +588,8 @@ func (app *App) SendFile(address string, fileName string) (*SyncResult, error) {
 // Rabindra Neupane
 // SetAutoSync turns automatic background sync on or off for a chosen peer.
 func (app *App) SetAutoSync(enabled bool, targetAddress string) {
+	// Save the current automatic-sync choice before updating in-memory transfer behavior.
+	_ = app.saveAppSetting(syncAutoEnabledSettingKey, strconv.FormatBool(enabled))
 	app.autoSyncMutex.Lock()
 	app.autoSyncEnabled = enabled
 	app.autoSyncTarget = strings.TrimSpace(targetAddress)

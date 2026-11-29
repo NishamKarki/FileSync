@@ -225,6 +225,20 @@ export namespace main {
 		    return a;
 		}
 	}
+	export class DesktopPreferences {
+	    notificationsEnabled: boolean;
+	    closeToTray: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new DesktopPreferences(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.notificationsEnabled = source["notificationsEnabled"];
+	        this.closeToTray = source["closeToTray"];
+	    }
+	}
 	export class FileImportResult {
 	    names: string[];
 	    errors: string[];
@@ -240,6 +254,48 @@ export namespace main {
 	    }
 	}
 	
+	export class StorageHealth {
+	    syncedFilesPath: string;
+	    chunkCachePath: string;
+	    reconstructedFilesPath: string;
+	    performanceLogsPath: string;
+	    syncedFilesBytes: number;
+	    chunkCacheBytes: number;
+	    performanceLogBytes: number;
+	    staleTransferFolders: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new StorageHealth(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.syncedFilesPath = source["syncedFilesPath"];
+	        this.chunkCachePath = source["chunkCachePath"];
+	        this.reconstructedFilesPath = source["reconstructedFilesPath"];
+	        this.performanceLogsPath = source["performanceLogsPath"];
+	        this.syncedFilesBytes = source["syncedFilesBytes"];
+	        this.chunkCacheBytes = source["chunkCacheBytes"];
+	        this.performanceLogBytes = source["performanceLogBytes"];
+	        this.staleTransferFolders = source["staleTransferFolders"];
+	    }
+	}
+	export class SyncPreferences {
+	    chunkSizeBytes: number;
+	    retryAttempts: number;
+	    autoSync: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncPreferences(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.chunkSizeBytes = source["chunkSizeBytes"];
+	        this.retryAttempts = source["retryAttempts"];
+	        this.autoSync = source["autoSync"];
+	    }
+	}
 	export class SyncResult {
 	    keepLocal?: boolean;
 	    baseUpdated: boolean;

@@ -14,6 +14,14 @@ export function ChunkFile(arg1) {
   return window['go']['main']['App']['ChunkFile'](arg1);
 }
 
+export function CleanStaleTransferStaging() {
+  return window['go']['main']['App']['CleanStaleTransferStaging']();
+}
+
+export function ClearCoordinatorCredentials() {
+  return window['go']['main']['App']['ClearCoordinatorCredentials']();
+}
+
 export function ConfigureCoordinator(arg1, arg2, arg3) {
   return window['go']['main']['App']['ConfigureCoordinator'](arg1, arg2, arg3);
 }
@@ -24,6 +32,10 @@ export function DeleteArchivedFilePermanently(arg1) {
 
 export function DiscoverDevices() {
   return window['go']['main']['App']['DiscoverDevices']();
+}
+
+export function ExportPerformanceReport() {
+  return window['go']['main']['App']['ExportPerformanceReport']();
 }
 
 export function FetchMissingChunkFromPeers(arg1, arg2, arg3, arg4) {
@@ -62,6 +74,10 @@ export function GetCoordinatorPairingStatus() {
   return window['go']['main']['App']['GetCoordinatorPairingStatus']();
 }
 
+export function GetDesktopPreferences() {
+  return window['go']['main']['App']['GetDesktopPreferences']();
+}
+
 export function GetFileSyncStatuses() {
   return window['go']['main']['App']['GetFileSyncStatuses']();
 }
@@ -74,12 +90,28 @@ export function GetRegistrationStatus() {
   return window['go']['main']['App']['GetRegistrationStatus']();
 }
 
+export function GetStorageHealth() {
+  return window['go']['main']['App']['GetStorageHealth']();
+}
+
+export function GetSyncPreferences() {
+  return window['go']['main']['App']['GetSyncPreferences']();
+}
+
+export function GetTransferRetryAttempts() {
+  return window['go']['main']['App']['GetTransferRetryAttempts']();
+}
+
 export function HandleFileEvent(arg1) {
   return window['go']['main']['App']['HandleFileEvent'](arg1);
 }
 
 export function ListSyncedFiles() {
   return window['go']['main']['App']['ListSyncedFiles']();
+}
+
+export function OpenStorageLocation(arg1) {
+  return window['go']['main']['App']['OpenStorageLocation'](arg1);
 }
 
 export function PullFile(arg1, arg2) {
@@ -106,6 +138,14 @@ export function SaveArchiveSettings(arg1) {
   return window['go']['main']['App']['SaveArchiveSettings'](arg1);
 }
 
+export function SaveDesktopPreferences(arg1, arg2) {
+  return window['go']['main']['App']['SaveDesktopPreferences'](arg1, arg2);
+}
+
+export function SaveSyncPreferences(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SaveSyncPreferences'](arg1, arg2, arg3);
+}
+
 export function ScheduleFileProcessing(arg1) {
   return window['go']['main']['App']['ScheduleFileProcessing'](arg1);
 }
@@ -120,6 +160,14 @@ export function SetAutoSync(arg1, arg2) {
 
 export function SetChunkSize(arg1) {
   return window['go']['main']['App']['SetChunkSize'](arg1);
+}
+
+export function SetDeviceName(arg1) {
+  return window['go']['main']['App']['SetDeviceName'](arg1);
+}
+
+export function ShouldCloseToTray() {
+  return window['go']['main']['App']['ShouldCloseToTray']();
 }
 
 export function StartCoordinatorPairing() {

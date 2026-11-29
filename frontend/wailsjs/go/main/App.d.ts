@@ -11,11 +11,17 @@ export function CheckArchive():Promise<main.ArchiveCheckSummary>;
 
 export function ChunkFile(arg1:string):Promise<Array<main.Chunk>>;
 
+export function CleanStaleTransferStaging():Promise<main.StorageHealth>;
+
+export function ClearCoordinatorCredentials():Promise<void>;
+
 export function ConfigureCoordinator(arg1:boolean,arg2:string,arg3:string):Promise<void>;
 
 export function DeleteArchivedFilePermanently(arg1:number):Promise<void>;
 
 export function DiscoverDevices():Promise<Array<network.Device>>;
+
+export function ExportPerformanceReport():Promise<string>;
 
 export function FetchMissingChunkFromPeers(arg1:context.Context,arg2:string,arg3:number,arg4:string):Promise<void>;
 
@@ -35,15 +41,25 @@ export function GetConflicts():Promise<Array<main.ConflictRecord>>;
 
 export function GetCoordinatorPairingStatus():Promise<network.PairingStatus>;
 
+export function GetDesktopPreferences():Promise<main.DesktopPreferences>;
+
 export function GetFileSyncStatuses():Promise<Record<string, string>>;
 
 export function GetRegisteredDevices():Promise<Array<network.Device>>;
 
 export function GetRegistrationStatus():Promise<network.RegistrationStatus>;
 
+export function GetStorageHealth():Promise<main.StorageHealth>;
+
+export function GetSyncPreferences():Promise<main.SyncPreferences>;
+
+export function GetTransferRetryAttempts():Promise<number>;
+
 export function HandleFileEvent(arg1:fsnotify.Event):Promise<void>;
 
 export function ListSyncedFiles():Promise<Array<main.SyncedFile>>;
+
+export function OpenStorageLocation(arg1:string):Promise<void>;
 
 export function PullFile(arg1:string,arg2:string):Promise<main.SyncResult>;
 
@@ -57,6 +73,10 @@ export function RestoreArchivedFile(arg1:number):Promise<string>;
 
 export function SaveArchiveSettings(arg1:string):Promise<void>;
 
+export function SaveDesktopPreferences(arg1:boolean,arg2:boolean):Promise<void>;
+
+export function SaveSyncPreferences(arg1:number,arg2:number,arg3:boolean):Promise<void>;
+
 export function ScheduleFileProcessing(arg1:string):Promise<void>;
 
 export function SendFile(arg1:string,arg2:string):Promise<main.SyncResult>;
@@ -64,6 +84,10 @@ export function SendFile(arg1:string,arg2:string):Promise<main.SyncResult>;
 export function SetAutoSync(arg1:boolean,arg2:string):Promise<void>;
 
 export function SetChunkSize(arg1:number):Promise<void>;
+
+export function SetDeviceName(arg1:string):Promise<void>;
+
+export function ShouldCloseToTray():Promise<boolean>;
 
 export function StartCoordinatorPairing():Promise<network.PairingStatus>;
 

@@ -103,13 +103,26 @@ func (e *httpStatusError) Error() string {
 // Rabindra Neupane
 // SendTransferChunk stores one chunk in the transfer folder without reconstructing.
 func SendTransferChunk(requestContext context.Context, deviceAddress, transferID string, chunkIndex int, chunkData []byte, clients ...*http.Client) error {
+	// Keep existing callers on the safe default retry policy.
+	return SendTransferChunkWithRetries(requestContext, deviceAddress, transferID, chunkIndex, chunkData, 3, clients...)
+}
+
+// SendTransferChunkWithRetries stores one chunk with a validated caller-selected transient retry limit.
+func SendTransferChunkWithRetries(requestContext context.Context, deviceAddress, transferID string, chunkIndex int, chunkData []byte, retryAttempts int, clients ...*http.Client) error {
+	// Clamp the preference so a corrupt setting cannot create unbounded network work.
+	if retryAttempts < 1 {
+		retryAttempts = 1
+	}
+	if retryAttempts > 5 {
+		retryAttempts = 5
+	}
 	// Create query values that identify the transfer and chunk position.
 	queryParameters := url.Values{"transferId": {transferID}, "chunkIndex": {fmt.Sprint(chunkIndex)}}
 	requestPath := "/transfer/chunk?" + queryParameters.Encode()
 	httpClient := selectTransferClient(clients)
 	// Retry transient network failures, server errors, or in-transit chunk corruption (400).
 	var lastChunkSendingError error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < retryAttempts; attempt++ {
 		// Bound one chunk attempt without shortening the overall transfer context.
 		chunkContext, cancelChunk := context.WithTimeout(requestContext, 15*time.Second)
 		lastChunkSendingError = transferRequestWithClient(chunkContext, httpClient, deviceAddress, requestPath, "application/octet-stream", chunkData, nil)
@@ -124,7 +137,7 @@ func SendTransferChunk(requestContext context.Context, deviceAddress, transferID
 		if !retryable {
 			return lastChunkSendingError
 		}
-		if attempt == 2 {
+		if attempt == retryAttempts-1 {
 			break
 		}
 		// Stop immediately when the caller cancels the complete transfer.
@@ -137,7 +150,7 @@ func SendTransferChunk(requestContext context.Context, deviceAddress, transferID
 		case <-retryTimer.C:
 		}
 	}
-	return fmt.Errorf("chunk request failed after 3 attempts: %w", lastChunkSendingError)
+	return fmt.Errorf("chunk request failed after %d attempts: %w", retryAttempts, lastChunkSendingError)
 }
 
 // Rabindra Neupane

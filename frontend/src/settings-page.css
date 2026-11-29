@@ -162,6 +162,92 @@
     background: #101319;
 }
 
+.settings-row-stack {
+    align-items: flex-start;
+}
+.settings-inline-controls {
+    display: grid;
+    gap: 10px;
+    margin-top: 14px;
+}
+.settings-inline-controls > label:not(.settings-toggle) {
+    display: grid;
+    grid-template-columns: 124px minmax(180px, 1fr);
+    align-items: center;
+    gap: 10px;
+    color: #d1d5db;
+    font-size: 12.5px;
+}
+.settings-toggle {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: #d1d5db;
+    font-size: 12.5px;
+    line-height: 1.4;
+}
+.settings-toggle input { accent-color: #6366f1; }
+.settings-input {
+    width: min(340px, 100%);
+    height: 32px;
+    padding: 0 10px;
+    background: #181c25;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    color: #f3f4f6;
+}
+.settings-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 9px;
+    margin-top: 14px;
+}
+.settings-action {
+    min-height: 32px;
+    padding: 0 11px;
+    background: #1c2029;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    color: #f3f4f6;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+.settings-action:hover:not(:disabled),
+.settings-storage-item:hover {
+    border-color: rgba(129, 140, 248, 0.72);
+    background: #202534;
+}
+.settings-action:disabled { cursor: wait; opacity: 0.65; }
+.settings-danger { color: #fca5a5; }
+.settings-storage-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(160px, 1fr));
+    gap: 8px;
+    margin-top: 14px;
+}
+.settings-storage-item {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    min-height: 58px;
+    padding: 10px;
+    background: #101319;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 6px;
+    color: #9ca3af;
+    font-size: 12px;
+    text-align: left;
+}
+.settings-storage-item strong { color: #f3f4f6; font-size: 13px; }
+.settings-note {
+    margin: 10px 0 0 !important;
+    color: #9ca3af;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
 .settings-saved {
     color: #34d399;
     font-size: 12.5px;
@@ -183,4 +269,6 @@
     .settings-nav-item { width: auto; }
     .settings-content { padding: 16px 18px 24px; }
     .settings-row { flex-wrap: wrap; }
+    .settings-storage-grid { grid-template-columns: 1fr; }
+    .settings-inline-controls > label:not(.settings-toggle) { grid-template-columns: 1fr; }
 }
