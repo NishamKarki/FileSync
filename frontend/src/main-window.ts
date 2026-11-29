@@ -1889,6 +1889,7 @@ const fileSizeFilterInput = document.querySelector<HTMLSelectElement>('#file-siz
 const customDateRange = document.querySelector<HTMLElement>('#custom-date-range');
 const fileDateStartInput = document.querySelector<HTMLInputElement>('#file-date-start');
 const fileDateEndInput = document.querySelector<HTMLInputElement>('#file-date-end');
+const fileFilterMenu = document.querySelector<HTMLDetailsElement>('.file-filter-menu');
 const fileFilterSummary = document.querySelector<HTMLElement>('#file-filter-summary span:last-child');
 const refreshFilesButton = document.querySelector<HTMLButtonElement>('#refresh-files-button');
 const refreshFilesLabel = document.querySelector<HTMLElement>('#refresh-files-label');
@@ -2352,10 +2353,31 @@ for (const dateInput of [fileDateStartInput, fileDateEndInput]) {
     });
 }
 
+// Collapse the file filter popover when clicking outside or pressing Escape.
+document.addEventListener('pointerdown', (pointerEvent) => {
+    if (!fileFilterMenu?.open) return;
+    if (!(pointerEvent.target instanceof Node) || !fileFilterMenu.contains(pointerEvent.target)) {
+        fileFilterMenu.open = false;
+        fileFilterMenu.removeAttribute('open');
+    }
+});
+
+document.addEventListener('keydown', (keyEvent) => {
+    if (keyEvent.key === 'Escape' && fileFilterMenu?.open) {
+        fileFilterMenu.open = false;
+        fileFilterMenu.removeAttribute('open');
+    }
+});
+
 // Reload the file list on demand and show a compact in-progress control state.
 refreshFilesButton?.addEventListener('click', async () => {
     const refreshStartedAt = performance.now();
     const fileListStatus = document.getElementById('file-list-status');
+    // Close the filter menu so the refreshed file list is fully visible.
+    if (fileFilterMenu) {
+        fileFilterMenu.open = false;
+        fileFilterMenu.removeAttribute('open');
+    }
     refreshFilesButton.disabled = true;
     refreshFilesButton.classList.add('is-refreshing');
     refreshFilesButton.setAttribute('aria-busy', 'true');

@@ -129,6 +129,7 @@ input[type="radio"]:checked::before {
     border-right: 1px solid var(--border-hairline);
     background: var(--bg-rail);
     min-height: 0;
+    overflow-y: auto;
 }
 .sidebar-resize-handle {
     position: relative;
@@ -354,7 +355,9 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     margin: 0 auto;
     padding: 16px 20px 20px;
 }
-#sync-dashboard-panel {
+#sync-dashboard-panel,
+#activity-panel,
+#system-logs-panel {
     display: flex;
     flex: 1;
     min-height: 0;
@@ -454,12 +457,20 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    height: 36px;
-    padding: 0 12px;
+    min-height: 36px;
+    padding: 4px 12px;
     border-bottom: 1px solid var(--border-hairline);
     background: color-mix(in srgb, #ffffff 2%, var(--bg-surface));
 }
-#file-list-status { margin: 0; color: var(--text-muted); font-size: 12px; }
+#file-list-status {
+    margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+    font-size: 12px;
+}
 .file-table-tools { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
 .file-search {
     display: inline-flex;
@@ -504,6 +515,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .file-filter-menu summary::-webkit-details-marker { display: none; }
 .file-filter-menu summary:hover { border-color: rgba(255, 255, 255, 0.18); color: var(--text-primary); }
 .file-filter-menu[open] summary { border-color: color-mix(in srgb, var(--accent-blue) 70%, var(--border-hairline)); color: var(--text-primary); }
+.file-filter-menu:not([open]) > .file-filter-popover { display: none; }
 .file-filter-popover {
     position: absolute;
     top: calc(100% + 7px);
@@ -511,17 +523,19 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     z-index: 20;
     display: grid;
     gap: 9px;
-    width: 224px;
+    width: 240px;
     padding: 10px;
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 8px;
     background: var(--bg-elevated);
     box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
 }
-.file-filter-popover label { display: grid; gap: 4px; color: var(--text-muted); font-size: 11px; font-weight: 600; }
+.file-filter-popover label { display: grid; gap: 4px; color: var(--text-muted); font-size: 11px; font-weight: 600; min-width: 0; }
 .file-filter-popover select,
 .custom-date-range input {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     height: 29px;
     padding: 0 8px;
     border: 1px solid var(--border-hairline);
@@ -533,7 +547,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 }
 .file-filter-popover select:focus-visible,
 .custom-date-range input:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
-.custom-date-range { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.custom-date-range { display: grid; grid-template-columns: 1fr; gap: 7px; }
 .custom-date-range label { min-width: 0; }
 .table-icon-button {
     display: inline-flex;
@@ -1217,7 +1231,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     padding: 2px;
     border: 1px solid var(--border-hairline);
     border-radius: 7px;
-    background: var(--bg-canvas);
+    background: var(--bg-base);
 }
 .log-filter-btn {
     height: 22px;
@@ -1240,10 +1254,11 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .activity-log-list,
 .system-log-list {
     display: flex;
+    flex: 1;
+    min-height: 0;
     flex-direction: column;
     gap: 6px;
     overflow: auto;
-    max-height: calc(100vh - 240px);
     padding-right: 4px;
 }
 .activity-log-empty {
@@ -1263,7 +1278,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     padding: 7px 10px;
     border: 1px solid rgba(255, 255, 255, 0.04);
     border-radius: 7px;
-    background: var(--bg-canvas);
+    background: var(--bg-base);
     font-size: 12px;
 }
 .log-timestamp {
@@ -1352,4 +1367,5 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     .workspace-shell { height: 100%; min-height: 0; overflow: hidden; }
     .workspace-header, .app-tab-panel { padding-left: 14px; padding-right: 14px; }
     .file-table th:nth-child(5), .file-table td:nth-child(5) { display: none; }
+    .activity-log-row, .system-log-row { grid-template-columns: 68px 76px 1fr; gap: 8px; }
 }
