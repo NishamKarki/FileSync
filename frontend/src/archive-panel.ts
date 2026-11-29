@@ -189,7 +189,7 @@ function renderArchiveEmptyState(archiveList: HTMLElement) {
     emptyState.className = 'archive-empty';
     emptyState.append(
         createTextElement('p', 'archive-empty-title', 'Nothing in the archive'),
-        createTextElement('p', '', 'Deleted, renamed, or moved files appear here.'),
+        createTextElement('p', '', 'Archived files and folders appear here.'),
     );
     archiveList.replaceChildren(emptyState);
 }
@@ -199,7 +199,9 @@ function buildArchiveRow(archivedFile: main.ArchivedFile): HTMLElement {
     const row = document.createElement('div');
     row.className = 'archive-row';
 
-    const extension = archivedFile.fileName.includes('.') ? archivedFile.fileName.split('.').pop()!.slice(0, 4).toUpperCase() : 'FILE';
+    // Identify folder snapshots without changing the archive record format.
+    const isFolder = archivedFile.reason === 'folder deleted';
+    const extension = isFolder ? 'DIR' : archivedFile.fileName.includes('.') ? archivedFile.fileName.split('.').pop()!.slice(0, 4).toUpperCase() : 'FILE';
     const typeChip = createTextElement('div', 'archive-type', extension);
     if (archivedFile.status !== 'ok') typeChip.classList.add('archive-type-problem');
 
@@ -209,7 +211,8 @@ function buildArchiveRow(archivedFile: main.ArchivedFile): HTMLElement {
     nameLine.className = 'archive-name-line';
     nameLine.append(createTextElement('span', 'archive-name', archivedFile.fileName), buildBadge(archivedFile));
 
-    const reason = archivedFile.reason === 'deleted' ? 'Deleted' : 'Renamed or moved';
+    const reason = isFolder ? `Deleted folder · ${archivedFile.originalPath}` :
+        archivedFile.reason === 'deleted' || archivedFile.reason === 'removed by user' ? 'Deleted' : 'Renamed or moved';
     const metaLine = createTextElement('p', 'archive-meta',
         `${reason} · ${formatSize(archivedFile.sizeBytes)} · ${formatTime(new Date(archivedFile.archivedAt))}`);
     const lockLine = createTextElement('p', 'archive-lock', describeLock(archivedFile));
@@ -245,7 +248,7 @@ function buildBadge(archivedFile: main.ArchivedFile): HTMLElement {
     if (archivedFile.status === 'changed') return createTextElement('span', 'archive-badge archive-badge-warn', 'Changed');
     if (archivedFile.matchesOriginal) return createTextElement('span', 'archive-badge archive-badge-good', 'Verified');
     const savedBadge = createTextElement('span', 'archive-badge archive-badge-info', 'Saved');
-    savedBadge.title = 'Saved from the last stored copy';
+    savedBadge.title = archivedFile.reason === 'folder deleted' ? 'Saved from the workspace folder' : 'Saved from the last stored copy';
     return savedBadge;
 }
 

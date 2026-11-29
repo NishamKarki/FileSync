@@ -2288,9 +2288,9 @@ function createFileActionButton(label: string, disabled: boolean, hint: string, 
     return menuButton;
 }
 
-// Deletes a folder from Synced Files after user confirmation.
+// Moves the folder and its contents to Archive after user confirmation.
 async function deleteSingleFolder(folderName: string) {
-    if (!window.confirm(`Delete folder "${folderName}" and all files inside it from Synced Files?`)) return;
+    if (!window.confirm(`Move "${folderName}" and everything inside it to Archive? You can restore the folder from Archive.`)) return;
     try {
         await DeleteSyncedFolder(folderName);
         selectedFileNames.delete(folderName);
@@ -2302,7 +2302,7 @@ async function deleteSingleFolder(folderName: string) {
         }
         fileListSignature = '';
         await refreshSyncedFiles();
-        if (recentFileActivity) recentFileActivity.textContent = `Deleted folder ${folderName}.`;
+        if (recentFileActivity) recentFileActivity.textContent = `Moved folder ${folderName} to Archive.`;
     } catch (deleteError) {
         if (recentFileActivity) recentFileActivity.textContent = `Could not delete folder ${folderName}: ${deleteError}`;
     }

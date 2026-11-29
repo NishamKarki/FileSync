@@ -80,7 +80,7 @@ func (app *App) CreateSyncFolder(relativeFolderPath string) error {
 	return nil
 }
 
-// DeleteSyncedFolder removes a subfolder (and any contents inside it) from Synced Files.
+// DeleteSyncedFolder archives a folder before removing it from Synced Files.
 func (app *App) DeleteSyncedFolder(folderRelPath string) error {
 	if app.syncFolderPath == "" {
 		return fmt.Errorf("Synced Files is not ready")
@@ -89,7 +89,13 @@ func (app *App) DeleteSyncedFolder(folderRelPath string) error {
 	if pathError != nil {
 		return fmt.Errorf("select a valid folder name")
 	}
-	folderPath := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRelPath))
+	// Lock the workspace before checking and copying the folder.
+	app.fileProcessingMutex.Lock()
+	defer app.fileProcessingMutex.Unlock()
+	folderPath, folderPathError := archiveWorkspacePath(app.syncFolderPath, cleanRelPath)
+	if folderPathError != nil {
+		return folderPathError
+	}
 	folderInfo, statErr := os.Stat(folderPath)
 	if statErr != nil {
 		if os.IsNotExist(statErr) {
@@ -101,9 +107,12 @@ func (app *App) DeleteSyncedFolder(folderRelPath string) error {
 		return fmt.Errorf("%s is not a folder", cleanRelPath)
 	}
 
-	app.fileProcessingMutex.Lock()
-	defer app.fileProcessingMutex.Unlock()
+	// Save the complete folder and its archive record before removing anything.
+	if archiveError := app.saveFolderArchive(cleanRelPath, folderPath); archiveError != nil {
+		return fmt.Errorf("archive folder %s: %w", cleanRelPath, archiveError)
+	}
 
+	// Suppress individual archive events because the folder already has one entry.
 	_ = filepath.WalkDir(folderPath, func(walkPath string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
@@ -115,12 +124,11 @@ func (app *App) DeleteSyncedFolder(folderRelPath string) error {
 		return nil
 	})
 	if removeErr := os.RemoveAll(folderPath); removeErr != nil {
-		return fmt.Errorf("delete folder %s: %w", cleanRelPath, removeErr)
+		app.notifyArchiveChange("")
+		return fmt.Errorf("folder %s was archived but could not be fully removed: %w", cleanRelPath, removeErr)
 	}
-	if app.ctx != nil && app.ctx.Value("events") != nil {
-		runtime.EventsEmit(app.ctx, "file-change", "Deleted folder: "+cleanRelPath)
-	}
-	app.emitSystemLog("info", "Workspace", "Deleted folder "+cleanRelPath)
+	app.notifyArchiveChange("Archived folder: " + cleanRelPath)
+	app.emitSystemLog("info", "Archive", "Archived folder "+cleanRelPath)
 	return nil
 }
 
@@ -605,7 +613,7 @@ func (app *App) SaveSyncedFileToComputer(fileName string) (string, error) {
 	app.fileProcessingMutex.Lock()
 	defer app.fileProcessingMutex.Unlock()
 	if isDir {
-		if zipError := writeFolderZipToComputer(sourcePath, destinationPath); zipError != nil {
+		if zipError := writeFolderZipToComputer(sourcePath, destinationPath, false); zipError != nil {
 			return "", zipError
 		}
 		app.emitSystemLog("info", "Workspace", "Downloaded folder "+cleanRelPath+" as ZIP")
@@ -618,7 +626,8 @@ func (app *App) SaveSyncedFileToComputer(fileName string) (string, error) {
 	return destinationPath, nil
 }
 
-func writeFolderZipToComputer(sourceDir string, destinationZipPath string) error {
+// writeFolderZipToComputer writes a complete ZIP before publishing it.
+func writeFolderZipToComputer(sourceDir string, destinationZipPath string, requireAllEntries bool) error {
 	destinationDirectory := filepath.Dir(destinationZipPath)
 	temporaryFile, temporaryFileError := os.CreateTemp(destinationDirectory, ".filesync-zip-*")
 	if temporaryFileError != nil {
@@ -646,6 +655,10 @@ func writeFolderZipToComputer(sourceDir string, destinationZipPath string) error
 			return headerErr
 		}
 		if !entry.Type().IsRegular() {
+			// Reject entries the archive cannot restore before removing the folder.
+			if requireAllEntries {
+				return fmt.Errorf("unsupported folder entry %s", relPath)
+			}
 			return nil
 		}
 		info, infoErr := entry.Info()
@@ -666,11 +679,23 @@ func writeFolderZipToComputer(sourceDir string, destinationZipPath string) error
 		if openErr != nil {
 			return openErr
 		}
-		_, copyErr := io.Copy(entryWriter, sourceFile)
+		copiedBytes, copyErr := io.Copy(entryWriter, sourceFile)
+		if copyErr == nil && requireAllEntries {
+			// Keep the original folder if a file changed while the ZIP was being written.
+			latestInfo, statErr := sourceFile.Stat()
+			if statErr != nil {
+				copyErr = statErr
+			} else if copiedBytes != info.Size() || latestInfo.Size() != info.Size() || !latestInfo.ModTime().Equal(info.ModTime()) {
+				copyErr = fmt.Errorf("%s changed during archiving; try again", relPath)
+			}
+		}
 		sourceFile.Close()
 		return copyErr
 	})
 	closeZipErr := zipWriter.Close()
+	if walkErr == nil && closeZipErr == nil && requireAllEntries {
+		closeZipErr = temporaryFile.Sync()
+	}
 	closeFileErr := temporaryFile.Close()
 	if walkErr != nil {
 		return walkErr

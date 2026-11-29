@@ -231,7 +231,15 @@ func (app *App) ScheduleFileProcessing(filePath string) {
 
 			// Watcher: Nisham Karki. Share serialized preparation with Sync Now;
 			// Santosh's existing recorder deduplicates unchanged content.
-			fileName := filepath.Base(filePath)
+			// Keep the directory in the file identity so Archive can find nested chunks.
+			relativePath, relativeError := filepath.Rel(app.syncFolderPath, filePath)
+			if relativeError != nil {
+				return
+			}
+			fileName, pathError := validateSyncedRelativePath(filepath.ToSlash(relativePath))
+			if pathError != nil {
+				return
+			}
 
 			// Chunk, hash, save chunks, and record the local file version.
 			_, _, fileProcessingError :=
