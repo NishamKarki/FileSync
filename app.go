@@ -31,14 +31,18 @@ type App struct {
 	reconstructedFilesPath string
 	db                     *sql.DB
 	chunkSize              int                    // Active fixed chunk size in bytes (defaults to 4 KiB)
+	chunkSizeMutex         sync.RWMutex           // Protects fixed chunk size while syncs and benchmarks run.
 	autoSyncEnabled        bool                   // When true, file watcher pushes changes automatically
 	autoSyncTarget         string                 // Peer address or "all" for automatic sync
 	autoSyncMutex          sync.RWMutex           // Protects autoSyncEnabled and autoSyncTarget
 	fileTimers             map[string]*time.Timer // Stores tier for files that are being modified
 	timerMutex             sync.Mutex             // Protects fileTimer from being accessed by multiple go routine at the same time
 	transferMutex          sync.Mutex             // Prevent overlapping outgoing transfers from this app.
+	benchmarkMutex         sync.Mutex             // Serializes controlled benchmark scenarios.
 	fileProcessingMutex    sync.Mutex             // Serialize watcher processing with remote apply.
 	remoteFileHashes       map[string]string      // Verified remote contents, guarded by fileProcessingMutex.
+	activeTransfers        sync.Map               // Tracks files with an outgoing transfer for integrity state.
+	failedTransfers        sync.Map               // Stores the latest outgoing failure for workspace state.
 	deviceRegistry         *network.DeviceRegistry
 	chunkIndex             *network.ChunkFileIndex
 	networkCancel          context.CancelFunc
@@ -53,6 +57,40 @@ type SyncResult struct {
 	ChunksSent     int    `json:"chunksSent"`
 	ChunkBytesSent int64  `json:"chunkBytesSent"`
 	ConflictFile   string `json:"conflictFile,omitempty"`
+}
+
+// Rabindra Neupane
+// TransferProgress reports one outgoing transfer stage to the Wails workspace.
+type TransferProgress struct {
+	FileName         string  `json:"fileName"`
+	Mode             string  `json:"mode"`
+	TotalChunks      int     `json:"totalChunks"`
+	ReusedChunks     int     `json:"reusedChunks"`
+	ChunksSent       int     `json:"chunksSent"`
+	BytesSent        int64   `json:"bytesSent"`
+	TotalBytes       int64   `json:"totalBytes"`
+	SpeedBytesPerSec float64 `json:"speedBytesPerSec"`
+	ETASeconds       float64 `json:"etaSeconds"`
+	Status           string  `json:"status"`
+	Resumed          bool    `json:"resumed"`
+}
+
+// PeerDiagnosticResult reports a bounded authenticated health check for one registered peer.
+type PeerDiagnosticResult struct {
+	Reachable        bool   `json:"reachable"`
+	LatencyMS        int64  `json:"latencyMs"`
+	DeviceID         string `json:"deviceId"`
+	DeviceName       string `json:"deviceName"`
+	CertificateValid bool   `json:"certificateValid"`
+	ErrorDetail      string `json:"errorDetail,omitempty"`
+}
+
+// Rabindra Neupane
+// emitTransferProgress sends UI telemetry only when the Wails runtime is available.
+func (app *App) emitTransferProgress(progress TransferProgress) {
+	if app != nil && app.ctx != nil {
+		runtime.EventsEmit(app.ctx, "transfer-progress", progress)
+	}
 }
 
 // Rabindra Neupane
@@ -77,24 +115,57 @@ func (app *App) sendPreparedFile(address, fileName string, whole bool) (syncResu
 	if fileName == "" || fileName == "." || fileName == ".." || strings.ContainsAny(fileName, "/\\:\x00") {
 		return nil, fmt.Errorf("select a valid file name")
 	}
+	// Mark this file as syncing until every transfer exit path has completed.
+	app.activeTransfers.Store(fileName, struct{}{})
+	app.failedTransfers.Delete(fileName)
+	defer func() {
+		// Clear the active marker and retain any failure for the workspace status badge.
+		app.activeTransfers.Delete(fileName)
+		if syncError != nil {
+			app.failedTransfers.Store(fileName, syncError.Error())
+		}
+	}()
+	// Describe the selected transfer mode before preparing the local snapshot.
+	mode := "incremental"
+	if whole {
+		mode = "whole-file"
+	}
 	// Santosh Tripathee: start measuring the complete synchronization workflow.
 	cpuTimeAtStart := processCPUTime()
 	prepareStart := time.Now()
+	// Tell the workspace that snapshot preparation has started.
+	app.emitTransferProgress(TransferProgress{FileName: fileName, Mode: mode, Status: "preparing"})
 	// Release the processing lock before network I/O to allow reverse transfers.
 	app.fileProcessingMutex.Lock()
 	chunks, metadata, filePreparationError := app.prepareFileForSync(fileName)
 	app.fileProcessingMutex.Unlock()
 	if filePreparationError != nil {
+		// Report the preparation failure before returning it to the caller.
+		app.emitTransferProgress(TransferProgress{FileName: fileName, Mode: mode, Status: "failed"})
 		return nil, filePreparationError
 	}
 	if metadata.DeviceID == "" {
+		// Report the registration failure before returning it to the caller.
+		app.emitTransferProgress(TransferProgress{FileName: fileName, Mode: mode, TotalChunks: len(chunks), TotalBytes: metadata.FileSize, Status: "failed"})
 		return nil, fmt.Errorf("register this device with a coordinator before sending files")
 	}
 	// Santosh Tripathee: record metrics after every completed or failed transfer.
 	prepareTime := time.Since(prepareStart)
 	transferStart := time.Now()
 	defer func() {
-		app.recordSyncPerformance(fileName, whole, metadata.FileSize, metadata.ChunkSize, len(chunks),
+		// Publish the final state after every measured transfer result.
+		status := "completed"
+		if syncError != nil {
+			status = "failed"
+		}
+		progress := TransferProgress{FileName: fileName, Mode: mode, TotalChunks: len(chunks), TotalBytes: metadata.FileSize, Status: status}
+		if syncResult != nil {
+			progress.ChunksSent = syncResult.ChunksSent
+			progress.BytesSent = syncResult.ChunkBytesSent
+		}
+		app.emitTransferProgress(progress)
+		// Save the completed or failed measurement without affecting the transfer result.
+		app.recordSyncPerformance(fileName, address, whole, metadata.FileSize, metadata.ChunkSize, len(chunks),
 			metadataSizeBytes(metadata), prepareTime, transferStart, cpuTimeAtStart, syncResult, syncError)
 	}()
 	requestContext := app.ctx
@@ -102,6 +173,7 @@ func (app *App) sendPreparedFile(address, fileName string, whole bool) (syncResu
 		requestContext = context.Background()
 	}
 	result := &SyncResult{TotalChunks: len(chunks)}
+	app.emitTransferProgress(TransferProgress{FileName: fileName, Mode: mode, TotalChunks: len(chunks), TotalBytes: metadata.FileSize, Status: "preparing"})
 	transferClient := app.deviceRegistry.TransferHTTPClient()
 	if whole {
 		data := make([]byte, 0, metadata.FileSize)
@@ -110,15 +182,37 @@ func (app *App) sendPreparedFile(address, fileName string, whole bool) (syncResu
 		}
 		fileSendingError := network.SendFile(requestContext, address, metadata, data, transferClient)
 		result.ChunksSent, result.ChunkBytesSent = len(chunks), int64(len(data))
+		app.emitTransferProgress(TransferProgress{FileName: fileName, Mode: mode, TotalChunks: len(chunks), ChunksSent: len(chunks), BytesSent: int64(len(data)), TotalBytes: metadata.FileSize, Status: "verifying"})
 		return app.finishOutgoingSync(fileName, metadata, result, fileSendingError)
 	}
 	transferPlan, transferStartError := network.StartChunkTransfer(requestContext, address, metadata, transferClient)
 	if transferStartError != nil {
 		return nil, fmt.Errorf("start incremental sync: %w", transferStartError)
 	}
-	if chunkSendingError := sendNeededChunks(requestContext, transferClient, address, transferPlan.TransferID, transferPlan.NeededChunks, chunks, result); chunkSendingError != nil {
+	reusedChunks := len(chunks) - len(transferPlan.NeededChunks)
+	// Announce verified reuse before only the remaining chunks are uploaded.
+	if reusedChunks > 0 {
+		app.emitTransferProgress(TransferProgress{FileName: fileName, Mode: mode, TotalChunks: len(chunks), ReusedChunks: reusedChunks, TotalBytes: metadata.FileSize, Status: "resuming", Resumed: true})
+	}
+	transferProgressStart := time.Now()
+	app.emitTransferProgress(TransferProgress{FileName: fileName, Mode: mode, TotalChunks: len(chunks), ReusedChunks: reusedChunks, TotalBytes: metadata.FileSize, Status: "transferring", Resumed: reusedChunks > 0})
+	if chunkSendingError := sendNeededChunks(requestContext, transferClient, address, transferPlan.TransferID, transferPlan.NeededChunks, chunks, result, func(sent int, bytes int64) {
+		// Derive speed and ETA from accepted chunk uploads, not optimistic queue work.
+		elapsedSeconds := time.Since(transferProgressStart).Seconds()
+		speed := 0.0
+		eta := 0.0
+		if elapsedSeconds > 0 && bytes > 0 {
+			speed = float64(bytes) / elapsedSeconds
+			remainingBytes := metadata.FileSize - bytes
+			if speed > 0 && remainingBytes > 0 {
+				eta = float64(remainingBytes) / speed
+			}
+		}
+		app.emitTransferProgress(TransferProgress{FileName: fileName, Mode: mode, TotalChunks: len(chunks), ReusedChunks: reusedChunks, ChunksSent: sent, BytesSent: bytes, TotalBytes: metadata.FileSize, SpeedBytesPerSec: speed, ETASeconds: eta, Status: "transferring", Resumed: reusedChunks > 0})
+	}); chunkSendingError != nil {
 		return nil, chunkSendingError
 	}
+	app.emitTransferProgress(TransferProgress{FileName: fileName, Mode: mode, TotalChunks: len(chunks), ReusedChunks: reusedChunks, ChunksSent: result.ChunksSent, BytesSent: result.ChunkBytesSent, TotalBytes: metadata.FileSize, Status: "verifying", Resumed: reusedChunks > 0})
 	// Even an unchanged or empty file needs explicit receiver verification.
 	transferCompletionError := network.CompleteChunkTransfer(requestContext, address, transferPlan.TransferID, metadata.FileHash, transferClient)
 	return app.finishOutgoingSync(fileName, metadata, result, transferCompletionError)
@@ -126,7 +220,7 @@ func (app *App) sendPreparedFile(address, fileName string, whole bool) (syncResu
 
 // Rabindra Neupane
 // sendNeededChunks uploads missing chunks using a small worker pool so large files reuse connections cleanly.
-func sendNeededChunks(requestContext context.Context, transferClient *http.Client, address, transferID string, needed []int, chunks []Chunk, result *SyncResult) error {
+func sendNeededChunks(requestContext context.Context, transferClient *http.Client, address, transferID string, needed []int, chunks []Chunk, result *SyncResult, reportProgress func(int, int64)) error {
 	// Skip uploading when the receiver already has every chunk.
 	if len(needed) == 0 {
 		return nil
@@ -172,8 +266,12 @@ func sendNeededChunks(requestContext context.Context, transferClient *http.Clien
 					errorMutex.Unlock()
 					return
 				}
-				sentChunkCount.Add(1)
-				sentChunkBytes.Add(int64(len(chunk.Data)))
+				sentChunks := sentChunkCount.Add(1)
+				sentBytes := sentChunkBytes.Add(int64(len(chunk.Data)))
+				// Report periodically so large files update smoothly without flooding the UI.
+				if reportProgress != nil && (sentChunks%16 == 0 || sentChunks == int64(len(needed))) {
+					reportProgress(int(sentChunks), sentBytes)
+				}
 			}
 		}()
 	}
@@ -499,6 +597,43 @@ func (app *App) GetRegisteredDevices() ([]network.Device, error) {
 	return app.deviceRegistry.Devices()
 }
 
+// TestPeerConnection verifies an authenticated HTTPS round trip to one registered peer.
+func (app *App) TestPeerConnection(address string) (PeerDiagnosticResult, error) {
+	// Reject incomplete or unsafe peer addresses before using them in a request.
+	if _, _, addressSplitError := net.SplitHostPort(strings.TrimSpace(address)); addressSplitError != nil {
+		return PeerDiagnosticResult{ErrorDetail: "Enter an IP address and port."}, fmt.Errorf("invalid peer address: %w", addressSplitError)
+	}
+	if app.deviceRegistry == nil || !app.deviceRegistry.Status().Registered {
+		return PeerDiagnosticResult{ErrorDetail: "This device is not registered."}, fmt.Errorf("peer diagnostics require device registration")
+	}
+	// Find the registered identity so the result can show the expected peer ID.
+	result := PeerDiagnosticResult{}
+	if devices, deviceListError := app.deviceRegistry.Devices(); deviceListError == nil {
+		for _, device := range devices {
+			if net.JoinHostPort(device.DeviceIP, strconv.Itoa(device.DevicePort)) == address {
+				result.DeviceID = device.DeviceID
+				result.DeviceName = device.DeviceName
+				break
+			}
+		}
+	}
+	// Use the existing mTLS client so success proves certificate authentication too.
+	diagnosticStart := time.Now()
+	pingResponse, pingError := network.PingDevice(address, app.deviceRegistry.TransferHTTPClient())
+	result.LatencyMS = time.Since(diagnosticStart).Milliseconds()
+	if pingError != nil {
+		result.ErrorDetail = pingError.Error()
+		return result, nil
+	}
+	// Mark only a successful mTLS ping as reachable and certificate-valid.
+	result.Reachable = pingResponse.Success
+	result.CertificateValid = pingResponse.Success
+	if pingResponse.DeviceName != "" {
+		result.DeviceName = pingResponse.DeviceName
+	}
+	return result, nil
+}
+
 // Rabindra Neupane
 // shutdown stops network and registry services before closing the database.
 func (app *App) shutdown(ctx context.Context) {
@@ -755,9 +890,16 @@ func (app *App) GetFileSyncStatuses() map[string]string {
 		if statusRows.Scan(&fileID, &baseHash, &contentHash) != nil {
 			continue
 		}
+		// Read the in-memory transfer markers before selecting the visible file state.
+		_, syncing := app.activeTransfers.Load(fileID)
+		_, failed := app.failedTransfers.Load(fileID)
 		switch {
+		case syncing:
+			statuses[fileID] = "Syncing"
 		case openConflicts[fileID]:
 			statuses[fileID] = "Conflict"
+		case failed:
+			statuses[fileID] = "Failed"
 		case baseHash == "":
 			statuses[fileID] = "Local only"
 		case baseHash == contentHash && contentHash != "":

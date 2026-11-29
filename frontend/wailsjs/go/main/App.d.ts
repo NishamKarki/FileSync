@@ -17,6 +17,8 @@ export function DeleteArchivedFilePermanently(arg1:number):Promise<void>;
 
 export function DiscoverDevices():Promise<Array<network.Device>>;
 
+export function ExportBenchmarkReport():Promise<string>;
+
 export function FetchMissingChunkFromPeers(arg1:context.Context,arg2:string,arg3:number,arg4:string):Promise<void>;
 
 export function FileWatcher(arg1:string):Promise<void>;
@@ -35,11 +37,17 @@ export function GetConflicts():Promise<Array<main.ConflictRecord>>;
 
 export function GetCoordinatorPairingStatus():Promise<network.PairingStatus>;
 
+export function GetFileIntegrityDetails(arg1:string):Promise<main.FileIntegrityDetails>;
+
 export function GetFileSyncStatuses():Promise<Record<string, string>>;
+
+export function GetPeerChunkAvailability(arg1:string):Promise<Array<main.PeerChunkAvailability>>;
 
 export function GetRegisteredDevices():Promise<Array<network.Device>>;
 
 export function GetRegistrationStatus():Promise<network.RegistrationStatus>;
+
+export function GetTransferHistory(arg1:number):Promise<Array<main.TransferHistoryEntry>>;
 
 export function HandleFileEvent(arg1:fsnotify.Event):Promise<void>;
 
@@ -49,11 +57,15 @@ export function PullFile(arg1:string,arg2:string):Promise<main.SyncResult>;
 
 export function ReconstructFile(arg1:string):Promise<void>;
 
+export function RecoverMissingChunksFromPeers(arg1:string):Promise<main.PeerRecoveryResult>;
+
 export function RemoveRegisteredDevice(arg1:string):Promise<void>;
 
 export function ResolveConflict(arg1:number,arg2:string):Promise<main.ConflictResolution>;
 
 export function RestoreArchivedFile(arg1:number):Promise<string>;
+
+export function RunGuidedBenchmark(arg1:string,arg2:number,arg3:number,arg4:string):Promise<main.BenchmarkComparisonResult>;
 
 export function SaveArchiveSettings(arg1:string):Promise<void>;
 
@@ -65,6 +77,10 @@ export function SetAutoSync(arg1:boolean,arg2:string):Promise<void>;
 
 export function SetChunkSize(arg1:number):Promise<void>;
 
+export function SimulateMissingLocalChunks(arg1:string):Promise<void>;
+
 export function StartCoordinatorPairing():Promise<network.PairingStatus>;
 
 export function SyncFile(arg1:string,arg2:string):Promise<main.SyncResult>;
+
+export function TestPeerConnection(arg1:string):Promise<main.PeerDiagnosticResult>;

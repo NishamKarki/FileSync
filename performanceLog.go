@@ -7,6 +7,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 // SyncMetrics describes one outgoing synchronization measurement.
 type SyncMetrics struct {
 	FileName          string
+	TargetAddress     string
 	Mode              string
 	FileSizeBytes     int64
 	ChunkSizeBytes    int64
@@ -29,6 +31,119 @@ type SyncMetrics struct {
 	CPUTime           time.Duration
 	ChunkStorageBytes int64
 	Outcome           string
+	ErrorMessage      string
+}
+
+// Rabindra Neupane
+// TransferHistoryEntry exposes one recorded outgoing transfer for the workspace activity list.
+type TransferHistoryEntry struct {
+	Timestamp        string `json:"timestamp"`
+	FileName         string `json:"fileName"`
+	TargetDeviceName string `json:"targetDeviceName"`
+	TargetAddress    string `json:"targetAddress"`
+	Mode             string `json:"mode"`
+	Outcome          string `json:"outcome"`
+	TotalChunks      int    `json:"totalChunks"`
+	ChunksSent       int    `json:"chunksSent"`
+	ChunkBytesSent   int64  `json:"chunkBytesSent"`
+	ErrorMessage     string `json:"errorMessage,omitempty"`
+}
+
+// Rabindra Neupane
+// GetTransferHistory reads the newest bounded metrics rows without altering transfer logs.
+func (app *App) GetTransferHistory(limit int) ([]TransferHistoryEntry, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	logFile, openError := os.Open(filepath.Join(app.performanceLogFolder(), "sync_metrics.csv"))
+	if os.IsNotExist(openError) {
+		return []TransferHistoryEntry{}, nil
+	}
+	if openError != nil {
+		return nil, openError
+	}
+	defer logFile.Close()
+	rows, readError := csv.NewReader(logFile).ReadAll()
+	if readError != nil {
+		return nil, readError
+	}
+	if len(rows) == 0 {
+		return []TransferHistoryEntry{}, nil
+	}
+	// Map fields by their header so older performance logs remain readable.
+	headerIndex := make(map[string]int, len(rows[0]))
+	for index, name := range rows[0] {
+		headerIndex[name] = index
+	}
+	valueAt := func(row []string, field string) string {
+		index, found := headerIndex[field]
+		if !found || index >= len(row) {
+			return ""
+		}
+		return row[index]
+	}
+	history := make([]TransferHistoryEntry, 0, limit)
+	// Resolve known destination names once so history remains scannable without changing the CSV ledger.
+	deviceNames := make(map[string]string)
+	if app.deviceRegistry != nil {
+		if devices, deviceListError := app.deviceRegistry.Devices(); deviceListError == nil {
+			for _, device := range devices {
+				deviceNames[net.JoinHostPort(device.DeviceIP, strconv.Itoa(device.DevicePort))] = device.DeviceName
+				deviceNames[device.DeviceID] = device.DeviceName
+			}
+		}
+	}
+	for rowIndex := len(rows) - 1; rowIndex > 0 && len(history) < limit; rowIndex-- {
+		row := rows[rowIndex]
+		totalChunks, _ := strconv.Atoi(valueAt(row, "total_chunks"))
+		chunksSent, _ := strconv.Atoi(valueAt(row, "chunks_sent"))
+		chunkBytes, _ := strconv.ParseInt(valueAt(row, "chunk_bytes_sent"), 10, 64)
+		targetAddress := valueAt(row, "target_address")
+		history = append(history, TransferHistoryEntry{
+			Timestamp: valueAt(row, "time"), FileName: valueAt(row, "file"), TargetAddress: targetAddress, TargetDeviceName: deviceNames[targetAddress],
+			Mode: valueAt(row, "mode"), Outcome: valueAt(row, "outcome"), TotalChunks: totalChunks,
+			ChunksSent: chunksSent, ChunkBytesSent: chunkBytes, ErrorMessage: valueAt(row, "error_message"),
+		})
+	}
+	return history, nil
+}
+
+// latestBytesSavedPercent returns the newest successful incremental savings value for one file.
+func (app *App) latestBytesSavedPercent(fileName string) (float64, bool) {
+	// Open the optional metrics log without treating its absence as an error.
+	logFile, openError := os.Open(filepath.Join(app.performanceLogFolder(), "sync_metrics.csv"))
+	if openError != nil {
+		return 0, false
+	}
+	defer logFile.Close()
+	// Read the complete small CSV ledger and map values by header names.
+	rows, readError := csv.NewReader(logFile).ReadAll()
+	if readError != nil || len(rows) < 2 {
+		return 0, false
+	}
+	headerIndex := make(map[string]int, len(rows[0]))
+	for index, name := range rows[0] {
+		headerIndex[name] = index
+	}
+	fileIndex, hasFile := headerIndex["file"]
+	modeIndex, hasMode := headerIndex["mode"]
+	outcomeIndex, hasOutcome := headerIndex["outcome"]
+	savedIndex, hasSaved := headerIndex["bytes_saved_percent"]
+	if !hasFile || !hasMode || !hasOutcome || !hasSaved {
+		return 0, false
+	}
+	// Search backward to find the latest completed incremental transfer.
+	for rowIndex := len(rows) - 1; rowIndex > 0; rowIndex-- {
+		row := rows[rowIndex]
+		if len(row) <= savedIndex || row[fileIndex] != fileName || row[modeIndex] != "incremental" || row[outcomeIndex] != "synced" {
+			continue
+		}
+		savedPercent, parseError := strconv.ParseFloat(row[savedIndex], 64)
+		if parseError == nil {
+			return savedPercent, true
+		}
+	}
+	return 0, false
 }
 
 var performanceLogMutex sync.Mutex
@@ -36,7 +151,7 @@ var performanceLogMutex sync.Mutex
 var syncMetricsHeader = []string{
 	"time", "file", "mode", "file_size_bytes", "chunk_size_bytes",
 	"total_chunks", "chunks_sent", "chunk_bytes_sent", "metadata_bytes", "total_bytes_sent", "bytes_saved_percent",
-	"prepare_ms", "transfer_ms", "total_ms", "cpu_ms", "chunk_storage_bytes", "outcome",
+	"prepare_ms", "transfer_ms", "total_ms", "cpu_ms", "chunk_storage_bytes", "outcome", "target_address", "error_message",
 }
 
 var conflictMetricsHeader = []string{"time", "file", "file_size_bytes", "decision", "detection_ms"}
@@ -111,6 +226,8 @@ func (app *App) logSyncMetrics(metrics SyncMetrics) {
 		formatMilliseconds(metrics.CPUTime),
 		strconv.FormatInt(metrics.ChunkStorageBytes, 10),
 		metrics.Outcome,
+		metrics.TargetAddress,
+		metrics.ErrorMessage,
 	}
 	logFilePath := filepath.Join(app.performanceLogFolder(), "sync_metrics.csv")
 	if logWritingError := appendCSVRow(logFilePath, syncMetricsHeader, row); logWritingError != nil {
@@ -143,7 +260,7 @@ func folderSizeBytes(folderPath string) int64 {
 }
 
 // recordSyncPerformance converts an outgoing sync result into a CSV measurement.
-func (app *App) recordSyncPerformance(fileName string, wholeFile bool, fileSizeBytes int64, chunkSizeBytes int64,
+func (app *App) recordSyncPerformance(fileName, targetAddress string, wholeFile bool, fileSizeBytes int64, chunkSizeBytes int64,
 	totalChunks int, metadataBytes int64, prepareTime time.Duration, transferStart time.Time, cpuTimeAtStart time.Duration,
 	syncResult *SyncResult, syncError error) {
 	syncMode := "incremental"
@@ -151,10 +268,14 @@ func (app *App) recordSyncPerformance(fileName string, wholeFile bool, fileSizeB
 		syncMode = "whole-file"
 	}
 	syncOutcome := "synced"
+	syncErrorMessage := ""
 	chunksSent, chunkBytesSent := 0, int64(0)
 	switch {
 	case syncError != nil || syncResult == nil:
 		syncOutcome = "failed"
+		if syncError != nil {
+			syncErrorMessage = syncError.Error()
+		}
 	case syncResult.ConflictFile != "":
 		syncOutcome = "conflict"
 	case syncResult.KeepLocal:
@@ -165,6 +286,7 @@ func (app *App) recordSyncPerformance(fileName string, wholeFile bool, fileSizeB
 	}
 	app.logSyncMetrics(SyncMetrics{
 		FileName:          fileName,
+		TargetAddress:     targetAddress,
 		Mode:              syncMode,
 		FileSizeBytes:     fileSizeBytes,
 		ChunkSizeBytes:    chunkSizeBytes,
@@ -177,6 +299,19 @@ func (app *App) recordSyncPerformance(fileName string, wholeFile bool, fileSizeB
 		CPUTime:           processCPUTime() - cpuTimeAtStart,
 		ChunkStorageBytes: folderSizeBytes(app.chunkStoragePath),
 		Outcome:           syncOutcome,
+		ErrorMessage:      syncErrorMessage,
+	})
+}
+
+// recordIncomingTransfer stores a verified receiver-side event in the same activity ledger.
+func (app *App) recordIncomingTransfer(metadata network.FileMetadata) {
+	// Log the accepted version after file verification, conflict handling, and metadata commit finish.
+	app.logSyncMetrics(SyncMetrics{
+		FileName: metadata.FileName, TargetAddress: metadata.DeviceID, Mode: "incoming",
+		FileSizeBytes: metadata.FileSize, ChunkSizeBytes: metadata.ChunkSize,
+		TotalChunks: len(metadata.ChunkHashes), ChunksSent: len(metadata.ChunkHashes),
+		ChunkBytesSent: metadata.FileSize, MetadataBytes: metadataSizeBytes(metadata),
+		ChunkStorageBytes: folderSizeBytes(app.chunkStoragePath), Outcome: "synced",
 	})
 }
 

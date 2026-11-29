@@ -3,6 +3,9 @@
 package main
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -118,6 +121,103 @@ type SyncedFile struct {
 	Name     string `json:"name"`
 	Size     int64  `json:"size"`
 	Modified string `json:"modified"`
+}
+
+// Rabindra Neupane
+// FileIntegrityDetails exposes verified local metadata for the workspace inspector.
+type FileIntegrityDetails struct {
+	FileName       string  `json:"fileName"`
+	SHA256         string  `json:"sha256"`
+	SyncState      string  `json:"syncState"`
+	ChunkSize      int     `json:"chunkSize"`
+	TotalChunks    int     `json:"totalChunks"`
+	VerifiedChunks int     `json:"verifiedChunks"`
+	LastSyncedAt   string  `json:"lastSyncedAt"`
+	BytesSaved     float64 `json:"lastBytesSavedPercent"`
+}
+
+// Rabindra Neupane
+// GetFileIntegrityDetails reads one safe workspace file and its recorded chunk metadata.
+func (app *App) GetFileIntegrityDetails(fileName string) (*FileIntegrityDetails, error) {
+	// Validate the name before joining it to the workspace path.
+	if fileName == "" || filepath.Base(fileName) != fileName {
+		return nil, fmt.Errorf("select a valid file name")
+	}
+	// Read the current file so the displayed hash always matches disk contents.
+	filePath := filepath.Join(app.syncFolderPath, fileName)
+	fileInfo, statError := os.Stat(filePath)
+	if statError != nil || !fileInfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("read synced file: %w", statError)
+	}
+	fileHash, hashError := HashFileOnDisk(filePath)
+	if hashError != nil {
+		return nil, hashError
+	}
+	// Start with deterministic on-disk chunk counts before optional database lookups.
+	chunkSize := app.effectiveChunkSize()
+	totalChunks := int((fileInfo.Size() + int64(chunkSize) - 1) / int64(chunkSize))
+	details := &FileIntegrityDetails{FileName: fileName, SHA256: fileHash, SyncState: "local-only", ChunkSize: chunkSize, TotalChunks: totalChunks}
+	// Report a currently running outgoing transfer before reading persisted state.
+	if _, syncing := app.activeTransfers.Load(fileName); syncing {
+		details.SyncState = "syncing"
+	}
+	if app.db == nil {
+		return details, nil
+	}
+	// Bound database reads so an inspector never blocks the user interface indefinitely.
+	queryContext, cancelQuery := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelQuery()
+	// Check unresolved conflicts first because they take precedence over hash state.
+	var openConflictCount int
+	if conflictQueryError := app.db.QueryRowContext(queryContext, `SELECT COUNT(*) FROM conflicts WHERE file_id = ? AND status = 'open'`, fileName).Scan(&openConflictCount); conflictQueryError != nil {
+		return nil, fmt.Errorf("read conflict state: %w", conflictQueryError)
+	}
+	// Read the latest saved base and version metadata for synchronization state.
+	var baseHash, contentHash, updatedAt string
+	queryError := app.db.QueryRowContext(queryContext, `SELECT COALESCE(f.last_synced_hash, ''), COALESCE(v.content_hash, ''), COALESCE(f.updated_at, '') FROM files f LEFT JOIN file_versions v ON v.file_id=f.id AND v.version_number=f.current_version WHERE f.id=?`, fileName).Scan(&baseHash, &contentHash, &updatedAt)
+	if queryError != nil && !errors.Is(queryError, sql.ErrNoRows) {
+		return nil, fmt.Errorf("read file integrity metadata: %w", queryError)
+	}
+	if openConflictCount > 0 {
+		details.SyncState = "conflict-detected"
+	} else if _, syncing := app.activeTransfers.Load(fileName); syncing {
+		details.SyncState = "syncing"
+	} else if _, failed := app.failedTransfers.Load(fileName); failed {
+		details.SyncState = "failed"
+	} else if baseHash != "" {
+		details.LastSyncedAt = updatedAt
+		if baseHash == fileHash && contentHash == fileHash {
+			details.SyncState = "up-to-date"
+		} else {
+			details.SyncState = "modified-locally"
+		}
+	}
+	// Read the recorded current-version chunk hashes before trusting cached chunk files.
+	chunkRows, chunkQueryError := app.db.QueryContext(queryContext, `SELECT c.chunk_index, c.chunk_hash FROM files f JOIN file_versions v ON v.file_id = f.id AND v.version_number = f.current_version JOIN chunks c ON c.file_version_id = v.id WHERE f.id = ? ORDER BY c.chunk_index`, fileName)
+	if chunkQueryError != nil {
+		return nil, fmt.Errorf("read recorded chunks: %w", chunkQueryError)
+	}
+	defer chunkRows.Close()
+	for chunkRows.Next() {
+		var chunkIndex int
+		var expectedHash string
+		if chunkScanError := chunkRows.Scan(&chunkIndex, &expectedHash); chunkScanError != nil {
+			return nil, fmt.Errorf("read recorded chunk: %w", chunkScanError)
+		}
+		// Count only a cached chunk that still matches its recorded SHA-256 hash.
+		cachedHash, cachedHashError := hashStoredFile(filepath.Join(app.chunkStoragePath, fileName, fmt.Sprintf("chunk_%d.chunk", chunkIndex)))
+		if cachedHashError == nil && cachedHash == expectedHash {
+			details.VerifiedChunks++
+		}
+	}
+	if chunkIterationError := chunkRows.Err(); chunkIterationError != nil {
+		return nil, fmt.Errorf("iterate recorded chunks: %w", chunkIterationError)
+	}
+	// Read the latest successful incremental saving percentage when it is available.
+	if savings, savingsFound := app.latestBytesSavedPercent(fileName); savingsFound {
+		details.BytesSaved = savings
+	}
+	return details, nil
 }
 
 // Rabindra Neupane

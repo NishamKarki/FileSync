@@ -15,8 +15,13 @@ const defaultChunkSize = 4 * 1024
 // effectiveChunkSize returns the active fixed chunk size for this App instance.
 func (app *App) effectiveChunkSize() int {
 	// Use a valid per-app setting when one has been configured.
-	if app != nil && app.chunkSize >= 1024 && app.chunkSize <= 16<<20 {
-		return app.chunkSize
+	if app != nil {
+		app.chunkSizeMutex.RLock()
+		configuredChunkSize := app.chunkSize
+		app.chunkSizeMutex.RUnlock()
+		if configuredChunkSize >= 1024 && configuredChunkSize <= 16<<20 {
+			return configuredChunkSize
+		}
 	}
 	// Fall back to the safe default for a new or unset application.
 	return defaultChunkSize
@@ -35,7 +40,9 @@ func (app *App) SetChunkSize(size int) error {
 		return fmt.Errorf("chunk size must be between 1024 bytes and 16 MiB")
 	}
 	// Save the chosen size for future local snapshots.
+	app.chunkSizeMutex.Lock()
 	app.chunkSize = size
+	app.chunkSizeMutex.Unlock()
 	return nil
 }
 

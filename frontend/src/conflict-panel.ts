@@ -238,7 +238,7 @@ function buildEmptyState(): HTMLElement {
 // Header, both versions, the three choices, and the footer
 function buildConflictView(conflict: main.ConflictRecord, openCount: number,
     details: main.ConflictDetails | null, deviceNames: Map<string, string>, thisDeviceName: string): HTMLElement {
-    const otherDevice = describeDevice(conflict.senderDeviceId, deviceNames);
+    const otherDevice = details?.senderDeviceName || describeDevice(conflict.senderDeviceId, deviceNames);
     const view = document.createElement('div');
 
     // Header
@@ -311,6 +311,9 @@ function buildVersionCard(owner: 'mine' | 'other', label: string, details: main.
     body.appendChild(createTextElement('p', 'conflict-version-label', label));
     if (details?.found) {
         body.appendChild(createTextElement('p', 'conflict-version-meta', `${formatSize(details.sizeBytes)} · ${formatTime(details.modifiedAt)}`));
+        const hash = createTextElement('p', 'conflict-version-hash', `SHA-256: ${details.sha256 || 'Unavailable'}`);
+        hash.title = details.sha256 || '';
+        body.appendChild(hash);
         body.appendChild(details.preview
             ? createTextElement('pre', 'conflict-preview', details.preview)
             : createTextElement('p', 'conflict-preview conflict-preview-none', 'No preview for this file type'));

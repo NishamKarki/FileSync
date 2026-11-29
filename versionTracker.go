@@ -1,4 +1,4 @@
-//////// Aurthor: Santosh Tripathee
+// Author: Santosh Tripathee
 
 package main
 
@@ -13,14 +13,13 @@ import (
 )
 
 // Chunks a file, hashes it and records it as a new version in the database.
-// If the file is new, its added to the files table with version 1.
-// If it already exists, a new version is recoreded, linked back to the version it came
-// from (this is what let us detect conflicts later).
+// If the file is new, it is added to the files table with version 1.
+// If it already exists, a new version is recorded, linked back to the version
+// it came from (this is what lets us detect conflicts later).
 // Rabindra Neupane
 // Version management: Santosh Tripathee. Atomic recording and unchanged-content
 // deduplication: Rabindra Neupane. Watcher events alone do not create revisions.
 func RecordFileVersion(db *sql.DB, syncFolderPath, filePath, deviceID string, chunks []Chunk) error {
-	// Wait for applications such as Word to finish writing the file.
 	if fileReadyError := waitForFileReady(filePath); fileReadyError != nil {
 		return fileReadyError
 	}
@@ -100,24 +99,16 @@ func RecordFileVersion(db *sql.DB, syncFolderPath, filePath, deviceID string, ch
 // while writing it. Instead of failing immediately, wait a moment and retry
 // a few times before giving up.
 func waitForFileReady(filePath string) error {
-	// Keep the last opening error so it can be returned after all retries fail.
 	var lastError error
-
-	// Retry briefly because another program may release the file after finishing a write.
 	for attempt := 0; attempt < 5; attempt++ {
-		// Open the file to check whether it is ready to be read.
 		file, fileOpeningError := os.Open(filePath)
-		// Return as soon as the file can be opened successfully.
 		if fileOpeningError == nil {
 			file.Close()
 			return nil
 		}
-		// Save the error and wait before trying again.
 		lastError = fileOpeningError
 		time.Sleep(300 * time.Millisecond)
 	}
-
-	// Return the final error after every retry has failed.
 	return lastError
 }
 
@@ -129,13 +120,9 @@ func waitForFileReady(filePath string) error {
 // device and with any chunk size. Conflict detection compares these hashes
 // instead of version numbers, because each device counts its own versions.
 func computeContentHash(chunks []Chunk) string {
-	// Create one hasher for the complete ordered file contents.
 	contentHasher := sha256.New()
-
-	// ChunkFile returns the chunks in order (index 0, 1, 2, ...)
 	for _, chunk := range chunks {
 		contentHasher.Write(chunk.Data)
 	}
-
 	return fmt.Sprintf("%x", contentHasher.Sum(nil))
 }

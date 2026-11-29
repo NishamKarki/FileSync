@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,8 +18,8 @@ import (
 
 // How much of each file is shown in the preview
 const (
-	previewReadBytes = 4096
-	previewMaxLines  = 3
+	previewReadBytes = 2048
+	previewMaxLines  = 12
 	previewLineChars = 80
 )
 
@@ -26,14 +27,16 @@ const (
 type VersionDetails struct {
 	SizeBytes  int64  `json:"sizeBytes"`
 	ModifiedAt string `json:"modifiedAt"`
+	SHA256     string `json:"sha256"`
 	Preview    string `json:"preview"` // empty when the file isn't plain text
 	Found      bool   `json:"found"`
 }
 
 // ConflictDetails holds both versions of one conflict.
 type ConflictDetails struct {
-	Mine  VersionDetails `json:"mine"`
-	Other VersionDetails `json:"other"`
+	Mine             VersionDetails `json:"mine"`
+	Other            VersionDetails `json:"other"`
+	SenderDeviceName string         `json:"senderDeviceName"`
 }
 
 // GetConflictDetails returns size, time and a short preview of both versions.
@@ -52,6 +55,17 @@ func (app *App) GetConflictDetails(conflictID int64) (ConflictDetails, error) {
 	}
 	details.Mine = readVersionDetails(localPath)
 	details.Other = readVersionDetails(copyPath)
+	// Resolve a friendly sender name when the registry still has the device.
+	if app.deviceRegistry != nil && conflict.SenderDeviceID != "" {
+		if devices, deviceListError := app.deviceRegistry.Devices(); deviceListError == nil {
+			for _, device := range devices {
+				if device.DeviceID == conflict.SenderDeviceID {
+					details.SenderDeviceName = device.DeviceName
+					break
+				}
+			}
+		}
+	}
 	return details, nil
 }
 
@@ -65,6 +79,13 @@ func readVersionDetails(filePath string) VersionDetails {
 	details.Found = true
 	details.SizeBytes = fileInfo.Size()
 	details.ModifiedAt = fileInfo.ModTime().UTC().Format(time.RFC3339)
+	details.SHA256, _ = HashFileOnDisk(filePath)
+	// Restrict previews to formats explicitly intended for safe readable text.
+	switch strings.ToLower(filepath.Ext(filePath)) {
+	case ".txt", ".csv", ".json", ".md", ".log":
+	default:
+		return details
+	}
 
 	file, openError := os.Open(filePath)
 	if openError != nil {

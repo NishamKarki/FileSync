@@ -26,6 +26,10 @@ export function DiscoverDevices() {
   return window['go']['main']['App']['DiscoverDevices']();
 }
 
+export function ExportBenchmarkReport() {
+  return window['go']['main']['App']['ExportBenchmarkReport']();
+}
+
 export function FetchMissingChunkFromPeers(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['FetchMissingChunkFromPeers'](arg1, arg2, arg3, arg4);
 }
@@ -62,8 +66,16 @@ export function GetCoordinatorPairingStatus() {
   return window['go']['main']['App']['GetCoordinatorPairingStatus']();
 }
 
+export function GetFileIntegrityDetails(arg1) {
+  return window['go']['main']['App']['GetFileIntegrityDetails'](arg1);
+}
+
 export function GetFileSyncStatuses() {
   return window['go']['main']['App']['GetFileSyncStatuses']();
+}
+
+export function GetPeerChunkAvailability(arg1) {
+  return window['go']['main']['App']['GetPeerChunkAvailability'](arg1);
 }
 
 export function GetRegisteredDevices() {
@@ -72,6 +84,10 @@ export function GetRegisteredDevices() {
 
 export function GetRegistrationStatus() {
   return window['go']['main']['App']['GetRegistrationStatus']();
+}
+
+export function GetTransferHistory(arg1) {
+  return window['go']['main']['App']['GetTransferHistory'](arg1);
 }
 
 export function HandleFileEvent(arg1) {
@@ -90,6 +106,10 @@ export function ReconstructFile(arg1) {
   return window['go']['main']['App']['ReconstructFile'](arg1);
 }
 
+export function RecoverMissingChunksFromPeers(arg1) {
+  return window['go']['main']['App']['RecoverMissingChunksFromPeers'](arg1);
+}
+
 export function RemoveRegisteredDevice(arg1) {
   return window['go']['main']['App']['RemoveRegisteredDevice'](arg1);
 }
@@ -100,6 +120,10 @@ export function ResolveConflict(arg1, arg2) {
 
 export function RestoreArchivedFile(arg1) {
   return window['go']['main']['App']['RestoreArchivedFile'](arg1);
+}
+
+export function RunGuidedBenchmark(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['RunGuidedBenchmark'](arg1, arg2, arg3, arg4);
 }
 
 export function SaveArchiveSettings(arg1) {
@@ -122,10 +146,18 @@ export function SetChunkSize(arg1) {
   return window['go']['main']['App']['SetChunkSize'](arg1);
 }
 
+export function SimulateMissingLocalChunks(arg1) {
+  return window['go']['main']['App']['SimulateMissingLocalChunks'](arg1);
+}
+
 export function StartCoordinatorPairing() {
   return window['go']['main']['App']['StartCoordinatorPairing']();
 }
 
 export function SyncFile(arg1, arg2) {
   return window['go']['main']['App']['SyncFile'](arg1, arg2);
+}
+
+export function TestPeerConnection(arg1) {
+  return window['go']['main']['App']['TestPeerConnection'](arg1);
 }
