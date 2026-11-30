@@ -351,113 +351,97 @@ func (registry *DeviceRegistry) scheduleRetryLocked() {
 }
 
 // Rabindra Neupane
-// bootstrapRegistryRequest sends a first-time pairing request while pinning the coordinator certificate.
+// bootstrapRegistryRequest dispatches an initial pairing request using a pinned bootstrap TLS client.
 func (registry *DeviceRegistry) bootstrapRegistryRequest(
-	requestContext context.Context,
-	coordinatorAddress string,
-	requestPath string,
-	requestData interface{},
-	expectedFingerprint string,
-	pinnedCertificateOut **x509.Certificate,
-	result interface{},
+	ctx context.Context,
+	coordinatorAddr string,
+	endpoint string,
+	payload interface{},
+	wantFingerprint string,
+	pinnedCertOut **x509.Certificate,
+	out interface{},
 ) error {
-	// Use a short-lived bootstrap TLS client before the peer receives its own certificate.
-	bootstrapClient := bootstrapTLSHTTPClient(expectedFingerprint, 5*time.Second, pinnedCertificateOut)
-	defer bootstrapClient.CloseIdleConnections()
-	return registry.executeCoordinatorRequest(requestContext, bootstrapClient, coordinatorAddress, requestPath, requestData, result)
+	bootstrapHTTP := bootstrapTLSHTTPClient(wantFingerprint, 5*time.Second, pinnedCertOut)
+	defer bootstrapHTTP.CloseIdleConnections()
+	return registry.executeCoordinatorRequest(ctx, bootstrapHTTP, coordinatorAddr, endpoint, payload, out)
 }
 
 // Rabindra Neupane
-// registryRequest sends a mutually authenticated HTTPS request to the coordinator.
+// registryRequest dispatches an mTLS-authenticated request to the active coordinator.
 func (registry *DeviceRegistry) registryRequest(
-	requestContext context.Context,
-	coordinatorAddress string,
-	requestPath string,
-	requestData interface{},
-	result interface{},
+	ctx context.Context,
+	coordinatorAddr string,
+	endpoint string,
+	payload interface{},
+	out interface{},
 ) error {
-	// Use the shared coordinator client when sending an authenticated request.
-	return registry.executeCoordinatorRequest(requestContext, registry.CoordinatorHTTPClient(), coordinatorAddress, requestPath, requestData, result)
+	return registry.executeCoordinatorRequest(ctx, registry.CoordinatorHTTPClient(), coordinatorAddr, endpoint, payload, out)
 }
 
 // Rabindra Neupane
-// executeCoordinatorRequest signs, sends, and decodes one request to the coordinator.
+// executeCoordinatorRequest signs, transmits, and decodes a bounded JSON request to the coordinator.
 func (registry *DeviceRegistry) executeCoordinatorRequest(
-	requestContext context.Context,
-	httpClient *http.Client,
-	coordinatorAddress string,
-	requestPath string,
-	requestData interface{},
-	result interface{},
+	ctx context.Context,
+	client *http.Client,
+	coordinatorAddr string,
+	endpoint string,
+	payload interface{},
+	out interface{},
 ) error {
-	// Use GET for reads and switch to POST when request data is provided.
-	requestMethod := http.MethodGet
-	var requestBody io.Reader
-	var encodedRequest []byte
+	method := http.MethodGet
+	var bodyReader io.Reader
+	var encodedBody []byte
 
-	if requestData != nil {
-		var requestEncodingError error
-		encodedRequest, requestEncodingError = json.Marshal(requestData)
-		if requestEncodingError != nil {
-			return requestEncodingError
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return err
 		}
-		requestBody = bytes.NewReader(encodedRequest)
-		requestMethod = http.MethodPost
+		encodedBody = raw
+		bodyReader = bytes.NewReader(encodedBody)
+		method = http.MethodPost
 	}
 
-	httpRequest, coordinatorRequestCreationError := http.NewRequestWithContext(
-		requestContext,
-		requestMethod,
-		"https://"+coordinatorAddress+requestPath,
-		requestBody,
-	)
-	if coordinatorRequestCreationError != nil {
-		return coordinatorRequestCreationError
+	req, err := http.NewRequestWithContext(ctx, method, "https://"+coordinatorAddr+endpoint, bodyReader)
+	if err != nil {
+		return err
 	}
-	httpRequest.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", "application/json")
 
-	// Read our identity briefly without holding the lock across the network call.
 	registry.mutex.Lock()
-	deviceID := registry.settings.DeviceID
-	registrationKey := registry.settings.RegistrationKey
+	devID := registry.settings.DeviceID
+	regKey := registry.settings.RegistrationKey
 	registry.mutex.Unlock()
-	if requestSigningError := signCoordinatorRequest(httpRequest, encodedRequest, deviceID, registrationKey); requestSigningError != nil {
-		return requestSigningError
+	if err := signCoordinatorRequest(req, encodedBody, devID, regKey); err != nil {
+		return err
 	}
 
-	httpResponse, coordinatorRequestError := httpClient.Do(httpRequest)
-	if coordinatorRequestError != nil {
-		var classifiedError *coordinatorError
-		if errors.As(coordinatorRequestError, &classifiedError) {
-			return classifiedError
+	resp, err := client.Do(req)
+	if err != nil {
+		var coordErr *coordinatorError
+		if errors.As(err, &coordErr) {
+			return coordErr
 		}
-		return fmt.Errorf("coordinator unavailable: %w", coordinatorRequestError)
+		return fmt.Errorf("coordinator unavailable: %w", err)
 	}
-	defer httpResponse.Body.Close()
+	defer resp.Body.Close()
 
-	// Return a structured coordinator error when the request is rejected.
-	if httpResponse.StatusCode != http.StatusOK {
-		responseDetails, _ := io.ReadAll(io.LimitReader(httpResponse.Body, 4096))
-		var classifiedError coordinatorError
-		if json.Unmarshal(responseDetails, &classifiedError) == nil && classifiedError.Code != "" {
-			classifiedError.StatusCode = httpResponse.StatusCode
-			return &classifiedError
+	if resp.StatusCode != http.StatusOK {
+		errBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		var coordErr coordinatorError
+		if json.Unmarshal(errBytes, &coordErr) == nil && coordErr.Code != "" {
+			coordErr.StatusCode = resp.StatusCode
+			return &coordErr
 		}
-		return fmt.Errorf(
-			"coordinator returned %s: %s",
-			httpResponse.Status,
-			strings.TrimSpace(string(responseDetails)),
-		)
+		return fmt.Errorf("coordinator returned %s: %s", resp.Status, strings.TrimSpace(string(errBytes)))
 	}
 
-	// Keep coordinator replies bounded to 1 MiB.
-	responseData, coordinatorResponseReadingError := io.ReadAll(io.LimitReader(httpResponse.Body, (1<<20)+1))
-	if coordinatorResponseReadingError != nil {
-		return coordinatorResponseReadingError
+	replyBytes, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil {
+		return err
 	}
-	if len(responseData) > 1<<20 {
+	if len(replyBytes) > 1<<20 {
 		return fmt.Errorf("coordinator response is too large")
 	}
-
-	return json.Unmarshal(responseData, result)
+	return json.Unmarshal(replyBytes, out)
 }

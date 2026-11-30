@@ -347,94 +347,80 @@ func (registry *DeviceRegistry) ChunkFileIndex() *ChunkFileIndex {
 }
 
 // Rabindra Neupane
-// saveSettingsLocked writes settings through a temporary file so partial writes never damage device identity.
 func (registry *DeviceRegistry) saveSettingsLocked(settings DeviceSettings) error {
-	// Copy the settings so protecting the stored key leaves the live key available.
-	diskSettings := settings
-	if diskSettings.RegistrationKey != "" {
-		protectedKey, protectError := protectLocalSecret([]byte(diskSettings.RegistrationKey))
-		if protectError != nil {
-			return fmt.Errorf("protect registration key: %w", protectError)
+	persisted := settings
+	if persisted.RegistrationKey != "" {
+		sealed, err := protectLocalSecret([]byte(persisted.RegistrationKey))
+		if err != nil {
+			return fmt.Errorf("protect registration key: %w", err)
 		}
-		diskSettings.RegistrationKey = string(protectedKey)
+		persisted.RegistrationKey = string(sealed)
 	}
-	settingsData, settingsEncodingError := json.MarshalIndent(diskSettings, "", "  ")
-	if settingsEncodingError != nil {
-		return settingsEncodingError
+	encoded, err := json.MarshalIndent(persisted, "", "  ")
+	if err != nil {
+		return err
 	}
-	if folderCreationError := os.MkdirAll(filepath.Dir(registry.settingsPath), 0700); folderCreationError != nil {
-		return folderCreationError
+	if err := os.MkdirAll(filepath.Dir(registry.settingsPath), 0700); err != nil {
+		return err
 	}
-	temporaryFile, settingsTemporaryFileCreationError := os.CreateTemp(filepath.Dir(registry.settingsPath), ".filesync-device-*.tmp")
-	if settingsTemporaryFileCreationError != nil {
-		return settingsTemporaryFileCreationError
+	tmp, err := os.CreateTemp(filepath.Dir(registry.settingsPath), ".filesync-device-*.tmp")
+	if err != nil {
+		return err
 	}
-	defer os.Remove(temporaryFile.Name())
-	if settingsPermissionError := temporaryFile.Chmod(0600); settingsPermissionError != nil {
-		temporaryFile.Close()
-		return settingsPermissionError
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return err
 	}
-	_, settingsWritingError := temporaryFile.Write(settingsData)
-	temporaryFileClosingError := temporaryFile.Close()
-	if settingsWritingError != nil {
-		return settingsWritingError
+	_, writeErr := tmp.Write(encoded)
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		return writeErr
 	}
-	if temporaryFileClosingError != nil {
-		return temporaryFileClosingError
+	if closeErr != nil {
+		return closeErr
 	}
-	if renameError := os.Rename(temporaryFile.Name(), registry.settingsPath); renameError != nil {
-		return renameError
+	if err := os.Rename(tmp.Name(), registry.settingsPath); err != nil {
+		return err
 	}
 	_ = os.Chmod(registry.settingsPath, 0600)
 	return nil
 }
 
 // Rabindra Neupane
-// validateCoordinatorAddress accepts one host and TCP port and rejects paths,
-// credentials, whitespace, and invalid port numbers.
-func validateCoordinatorAddress(coordinatorAddress string) error {
-	// Split the address and reject unsafe host text or missing values.
-	hostName, portText, coordinatorAddressParsingError := net.SplitHostPort(coordinatorAddress)
-	if coordinatorAddressParsingError != nil || hostName == "" || strings.ContainsAny(hostName, "/\\?#@ \t\r\n") {
+// validateCoordinatorAddress ensures the coordinator endpoint is a valid host:port string.
+func validateCoordinatorAddress(addr string) error {
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || strings.ContainsAny(host, "/\\?#@ \t\r\n") {
 		return fmt.Errorf("enter a coordinator address as IP:port, for example 192.168.1.10:8080")
 	}
-	// Convert the port text and check the valid TCP port range.
-	portNumber, coordinatorPortParsingError := strconv.Atoi(portText)
-	if coordinatorPortParsingError != nil || portNumber < 1 || portNumber > 65535 {
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
 		return fmt.Errorf("invalid coordinator port")
 	}
-	// Return success after both host and port pass validation.
 	return nil
 }
 
 // Rabindra Neupane
-// Configure switches coordinator mode or selects a remote coordinator. Changing
-// coordinators clears the old assigned ID so the new coordinator can register it.
+// Configure transitions the node between coordinator and client modes or updates its coordinator address.
 func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress string, pairingCode string) error {
-	// Normalize the value entered by the user.
 	coordinatorAddress = strings.TrimSpace(coordinatorAddress)
 	pairingCode = strings.TrimSpace(pairingCode)
-	// Clear the address in coordinator mode or validate an optional remote address.
+
 	if isCoordinator {
 		coordinatorAddress = ""
 	} else if coordinatorAddress != "" {
-		if coordinatorAddressValidationError := validateCoordinatorAddress(coordinatorAddress); coordinatorAddressValidationError != nil {
-			return coordinatorAddressValidationError
+		if err := validateCoordinatorAddress(coordinatorAddress); err != nil {
+			return err
 		}
 	}
-	// Require a coordinator address whenever a client submits a pairing code.
-	if !isCoordinator && pairingCode != "" && coordinatorAddress == "" {
-		return fmt.Errorf("enter a coordinator address before using a pairing code")
-	}
-	// Validate the optional code before saving client configuration.
+
 	if !isCoordinator && pairingCode != "" {
-		if len(pairingCode) != 6 {
-			return fmt.Errorf("pairing code must contain six digits")
+		if coordinatorAddress == "" {
+			return fmt.Errorf("enter a coordinator address before using a pairing code")
 		}
-		for _, digit := range pairingCode {
-			if digit < '0' || digit > '9' {
-				return fmt.Errorf("pairing code must contain six digits")
-			}
+		if len(pairingCode) != 6 || strings.Trim(pairingCode, "0123456789") != "" {
+			return fmt.Errorf("pairing code must contain six digits")
 		}
 	}
 	// Lock the registry while changing and saving its configuration.

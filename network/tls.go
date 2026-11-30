@@ -143,110 +143,101 @@ func certFingerprintSHA256(certificate *x509.Certificate) string {
 	return hex.EncodeToString(certificateHash[:])
 }
 
-// encodeECPrivateKeyPEM prepares an ECDSA private key for local storage.
-func encodeECPrivateKeyPEM(privateKey *ecdsa.PrivateKey) ([]byte, error) {
-	// Convert the ECDSA key to bytes before wrapping it in PEM.
-	keyDER, marshalError := x509.MarshalECPrivateKey(privateKey)
-	if marshalError != nil {
-		return nil, marshalError
+func encodeECPrivateKeyPEM(key *ecdsa.PrivateKey) ([]byte, error) {
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, err
 	}
-	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), nil
+	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), nil
 }
 
-// decodeECPrivateKeyPEM reads an ECDSA private key from stored PEM bytes.
-func decodeECPrivateKeyPEM(pemBytes []byte) (*ecdsa.PrivateKey, error) {
-	// Decode the PEM envelope before parsing the ECDSA key.
-	pemBlock, _ := pem.Decode(pemBytes)
-	if pemBlock == nil || pemBlock.Type != "EC PRIVATE KEY" {
+func decodeECPrivateKeyPEM(raw []byte) (*ecdsa.PrivateKey, error) {
+	blk, _ := pem.Decode(raw)
+	if blk == nil || blk.Type != "EC PRIVATE KEY" {
 		return nil, fmt.Errorf("invalid EC private key PEM")
 	}
-	privateKey, keyParseError := x509.ParseECPrivateKey(pemBlock.Bytes)
-	if keyParseError != nil {
-		return nil, keyParseError
+	key, err := x509.ParseECPrivateKey(blk.Bytes)
+	if err != nil {
+		return nil, err
 	}
-	if privateKey.Curve != elliptic.P256() {
+	if key.Curve != elliptic.P256() {
 		return nil, fmt.Errorf("expected ECDSA P-256 private key")
 	}
-	return privateKey, nil
+	return key, nil
 }
 
-// encodeCertPEM wraps certificate bytes for storage or exchange.
-func encodeCertPEM(certificateDER []byte) []byte {
-	// Label the DER bytes as a certificate so the reader can recognize them.
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificateDER})
+func encodeCertPEM(der []byte) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-// decodeCertPEM reads and parses one certificate from PEM bytes.
-func decodeCertPEM(pemBytes []byte) (*x509.Certificate, error) {
-	// Check the PEM block type before parsing the certificate.
-	pemBlock, _ := pem.Decode(pemBytes)
-	if pemBlock == nil || pemBlock.Type != "CERTIFICATE" {
+func decodeCertPEM(raw []byte) (*x509.Certificate, error) {
+	blk, _ := pem.Decode(raw)
+	if blk == nil || blk.Type != "CERTIFICATE" {
 		return nil, fmt.Errorf("invalid certificate PEM")
 	}
-	return x509.ParseCertificate(pemBlock.Bytes)
+	return x509.ParseCertificate(blk.Bytes)
 }
 
 // Rabindra Neupane
-// ensureCoordinatorCA loads the Coordinator Root CA from disk or creates a new ECDSA P-256 CA.
-func ensureCoordinatorCA(configDirectory string) (*x509.Certificate, *ecdsa.PrivateKey, string, string, error) {
-	// Use fixed filenames so the coordinator keeps the same CA across restarts.
-	caCertificatePath := filepath.Join(configDirectory, caCertFileName)
-	caKeyPath := filepath.Join(configDirectory, caKeyFileName)
+// ensureCoordinatorCA loads a valid Coordinator Root CA from disk or generates a new ECDSA P-256 CA.
+func ensureCoordinatorCA(configDir string) (*x509.Certificate, *ecdsa.PrivateKey, string, string, error) {
+	certFile := filepath.Join(configDir, caCertFileName)
+	keyFile := filepath.Join(configDir, caKeyFileName)
 
-	caCertificatePEM, certReadError := readProtectedFile(caCertificatePath, false)
-	caKeyPEM, keyReadError := readProtectedFile(caKeyPath, true)
-	if certReadError == nil && keyReadError == nil {
-		caCertificate, certParseError := decodeCertPEM(caCertificatePEM)
-		caPrivateKey, keyParseError := decodeECPrivateKeyPEM(caKeyPEM)
-		if certParseError == nil && keyParseError == nil && caCertificate.IsCA &&
-			time.Now().Add(30*24*time.Hour).Before(caCertificate.NotAfter) {
-			return caCertificate, caPrivateKey, string(caCertificatePEM), certFingerprintSHA256(caCertificate), nil
+	certPEM, certErr := readProtectedFile(certFile, false)
+	keyPEM, keyErr := readProtectedFile(keyFile, true)
+	if certErr == nil && keyErr == nil {
+		caCert, parseCertErr := decodeCertPEM(certPEM)
+		caKey, parseKeyErr := decodeECPrivateKeyPEM(keyPEM)
+		if parseCertErr == nil && parseKeyErr == nil && caCert.IsCA &&
+			time.Now().Add(30*24*time.Hour).Before(caCert.NotAfter) {
+			return caCert, caKey, string(certPEM), certFingerprintSHA256(caCert), nil
 		}
 	}
 
-	caPrivateKey, keyGenerationError := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if keyGenerationError != nil {
-		return nil, nil, "", "", fmt.Errorf("generate coordinator CA key: %w", keyGenerationError)
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, "", "", fmt.Errorf("generate coordinator CA key: %w", err)
 	}
-	serialNumber, serialError := randomCertSerial()
-	if serialError != nil {
-		return nil, nil, "", "", serialError
+	serial, err := randomCertSerial()
+	if err != nil {
+		return nil, nil, "", "", err
 	}
-	currentTime := time.Now()
-	caTemplate := x509.Certificate{
-		SerialNumber: serialNumber,
+	now := time.Now()
+	tmpl := x509.Certificate{
+		SerialNumber: serial,
 		Subject: pkix.Name{
 			CommonName:   "FileSync Coordinator Root CA",
 			Organization: []string{"FileSync"},
 		},
-		NotBefore:             currentTime.Add(-5 * time.Minute),
-		NotAfter:              currentTime.Add(coordinatorCertLifetime),
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(coordinatorCertLifetime),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 		MaxPathLen:            0,
 		MaxPathLenZero:        true,
 	}
-	certificateDER, certCreationError := x509.CreateCertificate(rand.Reader, &caTemplate, &caTemplate, &caPrivateKey.PublicKey, caPrivateKey)
-	if certCreationError != nil {
-		return nil, nil, "", "", fmt.Errorf("create coordinator CA certificate: %w", certCreationError)
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		return nil, nil, "", "", fmt.Errorf("create coordinator CA certificate: %w", err)
 	}
-	caCertificate, certParseError := x509.ParseCertificate(certificateDER)
-	if certParseError != nil {
-		return nil, nil, "", "", certParseError
+	caCert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, nil, "", "", err
 	}
-	newCAKeyPEM, keyEncodeError := encodeECPrivateKeyPEM(caPrivateKey)
-	if keyEncodeError != nil {
-		return nil, nil, "", "", keyEncodeError
+	encodedKey, err := encodeECPrivateKeyPEM(caKey)
+	if err != nil {
+		return nil, nil, "", "", err
 	}
-	newCACertPEM := encodeCertPEM(certificateDER)
-	if keyWriteError := writeProtectedFile(caKeyPath, newCAKeyPEM, true); keyWriteError != nil {
-		return nil, nil, "", "", keyWriteError
+	encodedCert := encodeCertPEM(der)
+	if err := writeProtectedFile(keyFile, encodedKey, true); err != nil {
+		return nil, nil, "", "", err
 	}
-	if certWriteError := writeProtectedFile(caCertificatePath, newCACertPEM, false); certWriteError != nil {
-		return nil, nil, "", "", certWriteError
+	if err := writeProtectedFile(certFile, encodedCert, false); err != nil {
+		return nil, nil, "", "", err
 	}
-	return caCertificate, caPrivateKey, string(newCACertPEM), certFingerprintSHA256(caCertificate), nil
+	return caCert, caKey, string(encodedCert), certFingerprintSHA256(caCert), nil
 }
 
 // Rabindra Neupane

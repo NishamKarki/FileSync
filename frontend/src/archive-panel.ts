@@ -1,9 +1,5 @@
 // Author: Santosh Tripathee
-// Archive panel using native HTML <dialog> and Lucide icons.
-// Lists files that were deleted, renamed or moved out of Synced Files.
-// Each row shows verification status, lock period, and Restore / Delete actions.
-// The auto-delete choice is on the Settings page (settings-page.ts).
-// The Go side is in archive.go.
+// Archive modal controller backed by archive.go bindings and native <dialog>.
 
 import {
     CheckArchive,
@@ -18,73 +14,60 @@ import { Archive, X, createLucideIcon } from './icons';
 
 import './archive-panel.css';
 
-// Check whether the native archive methods are available.
-function hasGoBindings(): boolean {
-    // Check for Go bindings before requesting archive data.
-    return Boolean((window as { go?: unknown }).go);
-}
+const bindingsAvailable = () => Boolean((window as { go?: unknown }).go);
+const runtimeAvailable = () => Boolean((window as { runtime?: unknown }).runtime);
 
-// Check whether this window can receive archive events.
-function hasWailsRuntime(): boolean {
-    // Check for the desktop event bridge before subscribing.
-    return Boolean((window as { runtime?: unknown }).runtime);
-}
+let navButton: HTMLButtonElement | null = null;
+let modalEl: HTMLDialogElement | null = null;
+let latestCheck: Date | null = null;
 
-let archiveButton: HTMLButtonElement | null = null;
-let archiveDialog: HTMLDialogElement | null = null;
-let lastCheckTime: Date | null = null;
-
-// Called once by main-window.ts, after the main window is on the screen
 export function setupArchivePanel() {
-    archiveButton = document.querySelector<HTMLButtonElement>('#archive-button');
-    archiveButton?.addEventListener('click', () => { void openArchivePanel(); });
+    navButton = document.querySelector<HTMLButtonElement>('#archive-button');
+    navButton?.addEventListener('click', () => { void openArchiveModal(); });
 
-    archiveDialog = document.createElement('dialog');
-    archiveDialog.id = 'archive-dialog';
-    archiveDialog.className = 'archive-dialog';
-    archiveDialog.setAttribute('aria-labelledby', 'archive-panel-heading');
-    archiveDialog.innerHTML = `
-        <div class="archive-panel-shell">
-            <div class="archive-panel-title">
-                <div class="archive-title-left">
-                    <span id="archive-dialog-icon" class="icon-slot-16 archive-title-icon"></span>
-                    <div>
-                        <h2 id="archive-panel-heading">Archived files</h2>
-                        <p id="archive-panel-subtitle"></p>
-                    </div>
-                </div>
-                <button class="archive-close" id="archive-panel-close" type="button" aria-label="Close archive dialog"></button>
-            </div>
-            <div class="archive-summary">
-                <div class="archive-tile"><p>Kept</p><p id="archive-kept-count">0 files</p></div>
-                <div class="archive-tile"><p>Verified</p><p id="archive-verified-count" class="archive-good">0</p></div>
-                <div class="archive-tile archive-check-tile">
-                    <div><p>Last check</p><p id="archive-last-check">Not yet</p></div>
-                    <button id="archive-check-button" type="button">Check now</button>
-                </div>
-            </div>
-            <p id="archive-panel-status" role="status"></p>
-            <div id="archive-list" class="archive-list"></div>
-        </div>`;
-    archiveDialog.querySelector('#archive-dialog-icon')?.appendChild(createLucideIcon(Archive, { size: 16 }));
-    archiveDialog.querySelector('#archive-panel-close')?.appendChild(createLucideIcon(X, { size: 16 }));
-    document.body.appendChild(archiveDialog);
+    modalEl = document.createElement('dialog');
+    modalEl.id = 'archive-dialog';
+    modalEl.className = 'archive-dialog';
+    modalEl.setAttribute('aria-labelledby', 'archive-panel-heading');
+    modalEl.innerHTML = [
+        '<div class="archive-panel-shell">',
+        '<div class="archive-panel-title">',
+        '<div class="archive-title-left">',
+        '<span id="archive-dialog-icon" class="icon-slot-16 archive-title-icon"></span>',
+        '<div><h2 id="archive-panel-heading">Archived files</h2><p id="archive-panel-subtitle"></p></div>',
+        '</div>',
+        '<button class="archive-close" id="archive-panel-close" type="button" aria-label="Close archive dialog"></button>',
+        '</div>',
+        '<div class="archive-summary">',
+        '<div class="archive-tile"><p>Kept</p><p id="archive-kept-count">0 files</p></div>',
+        '<div class="archive-tile"><p>Verified</p><p id="archive-verified-count" class="archive-good">0</p></div>',
+        '<div class="archive-tile archive-check-tile">',
+        '<div><p>Last check</p><p id="archive-last-check">Not yet</p></div>',
+        '<button id="archive-check-button" type="button">Check now</button>',
+        '</div>',
+        '</div>',
+        '<p id="archive-panel-status" role="status"></p>',
+        '<div id="archive-list" class="archive-list"></div>',
+        '</div>',
+    ].join('');
 
-    document.getElementById('archive-panel-close')?.addEventListener('click', closeArchivePanel);
+    modalEl.querySelector('#archive-dialog-icon')?.appendChild(createLucideIcon(Archive, { size: 16 }));
+    modalEl.querySelector('#archive-panel-close')?.appendChild(createLucideIcon(X, { size: 16 }));
+    document.body.appendChild(modalEl);
+
+    document.getElementById('archive-panel-close')?.addEventListener('click', closeArchiveModal);
     document.getElementById('archive-check-button')?.addEventListener('click', () => { void runArchiveCheck(); });
 
-    archiveDialog.addEventListener('click', (clickEvent) => {
-        // Close the dialog when the user clicks the backdrop.
-        if (clickEvent.target === archiveDialog) closeArchivePanel();
+    modalEl.addEventListener('click', (ev) => {
+        if (ev.target === modalEl) closeArchiveModal();
     });
-    archiveDialog.addEventListener('close', () => {
-        archiveButton?.focus();
+    modalEl.addEventListener('close', () => {
+        navButton?.focus();
     });
 
-    if (hasWailsRuntime()) {
+    if (runtimeAvailable()) {
         EventsOn('archive-change', () => {
-            // Refresh open archive details when an archive event arrives.
-            if (archiveDialog?.open) {
+            if (modalEl?.open) {
                 void renderArchiveList();
             } else {
                 void refreshArchiveCount();
@@ -92,306 +75,261 @@ export function setupArchivePanel() {
         });
     }
 
-    if (hasGoBindings()) {
+    if (bindingsAvailable()) {
         void refreshArchiveCount();
     }
 }
 
-// Open the dialog and read the current archive.
-async function openArchivePanel() {
-    if (!archiveDialog) return;
+async function openArchiveModal() {
+    if (!modalEl) return;
     setArchiveStatus('', false);
-    // Show the dialog before loading its current contents.
-    if (!archiveDialog.open) {
-        archiveDialog.showModal();
+    if (!modalEl.open) {
+        modalEl.showModal();
     }
     document.getElementById('archive-panel-close')?.focus();
     await renderArchiveList();
 }
 
-// Close the archive dialog.
-function closeArchivePanel() {
-    // Close the dialog only while it is open.
-    if (archiveDialog?.open) archiveDialog.close();
+function closeArchiveModal() {
+    if (modalEl?.open) modalEl.close();
 }
 
-// Preserves the Lucide icon slot and renders an optional count badge
 async function refreshArchiveCount() {
     try {
-        // Read the archive entries used to calculate the sidebar count.
-        const archivedFiles = await GetArchivedFiles();
-        updateArchiveButton(archivedFiles.length);
+        const items = await GetArchivedFiles();
+        updateNavBadge(items.length);
     } catch {
-        // Count badge is optional when backend is unavailable
+        // Optional when backend bindings are not mounted yet.
     }
 }
 
-// Update the Archive navigation button and its count.
-function updateArchiveButton(keptCount: number) {
-    if (!archiveButton) return;
-    // Create the slot for the Archive icon.
-    const iconSlot = document.createElement('span');
-    iconSlot.className = 'nav-icon-slot';
-    iconSlot.appendChild(createLucideIcon(Archive, { size: 16 }));
+function updateNavBadge(total: number) {
+    if (!navButton) return;
+    const iconWrap = document.createElement('span');
+    iconWrap.className = 'nav-icon-slot';
+    iconWrap.appendChild(createLucideIcon(Archive, { size: 16 }));
 
-    // Create the text label for the Archive navigation item.
-    const label = document.createElement('span');
-    label.textContent = 'Archive';
+    const textWrap = document.createElement('span');
+    textWrap.textContent = 'Archive';
 
-    archiveButton.replaceChildren(iconSlot, label);
-    // Show the badge only while the archive holds entries.
-    if (keptCount > 0) {
-        // Add a badge for the number of retained entries.
-        const badge = document.createElement('span');
-        badge.className = 'archive-count-badge';
-        badge.textContent = String(keptCount);
-        archiveButton.appendChild(badge);
+    navButton.replaceChildren(iconWrap, textWrap);
+    if (total > 0) {
+        navButton.appendChild(buildTextNode('span', 'archive-count-badge', String(total)));
     }
 }
 
-// Show the latest archive result with its error state.
-function setArchiveStatus(message: string, isError: boolean) {
-    // Find the line that announces results inside the archive dialog.
-    const status = document.getElementById('archive-panel-status');
-    if (!status) return;
-    status.textContent = message;
-    status.classList.toggle('archive-status-error', isError);
+function setArchiveStatus(msg: string, isErr: boolean) {
+    const statusEl = document.getElementById('archive-panel-status');
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.classList.toggle('archive-status-error', isErr);
 }
 
-// Loads the archive from Go and draws one row per file
 async function renderArchiveList() {
-    // Find the section where the archive entries are listed.
-    const archiveList = document.getElementById('archive-list');
-    if (!archiveList) return;
+    const listEl = document.getElementById('archive-list');
+    if (!listEl) return;
 
-    if (!hasGoBindings()) {
-        updateArchiveButton(0);
-        setText('archive-panel-subtitle', 'Deleted files stay here and can be restored any time.');
-        setText('archive-kept-count', '0 files');
-        setText('archive-verified-count', '0');
-        setText('archive-last-check', 'Not yet');
-        renderArchiveEmptyState(archiveList);
+    if (!bindingsAvailable()) {
+        updateNavBadge(0);
+        writeLabel('archive-panel-subtitle', 'Deleted files stay here and can be restored any time.');
+        writeLabel('archive-kept-count', '0 files');
+        writeLabel('archive-verified-count', '0');
+        writeLabel('archive-last-check', 'Not yet');
+        renderEmptyPlaceholder(listEl);
         return;
     }
 
-    let archivedFiles: main.ArchivedFile[];
-    let settings: main.ArchiveSettings;
+    let items: main.ArchivedFile[];
+    let cfg: main.ArchiveSettings;
     try {
-        [archivedFiles, settings] = await Promise.all([GetArchivedFiles(), GetArchiveSettings()]);
-    } catch (loadError) {
-        archiveList.textContent = `Cannot load the archive: ${loadError}`;
+        [items, cfg] = await Promise.all([GetArchivedFiles(), GetArchiveSettings()]);
+    } catch (err) {
+        listEl.textContent = `Cannot load the archive: ${err}`;
         return;
     }
-    updateArchiveButton(archivedFiles.length);
+    updateNavBadge(items.length);
 
-    setText('archive-panel-subtitle', settings.autoDeleteDays === 'off'
+    writeLabel('archive-panel-subtitle', cfg.autoDeleteDays === 'off'
         ? 'Deleted files stay here and can be restored any time.'
-        : `Deleted files stay here for ${settings.autoDeleteDays} days and can be restored any time.`);
+        : `Deleted files stay here for ${cfg.autoDeleteDays} days and can be restored any time.`);
 
-    // Count the saved copies that still match their original hash.
-    const verifiedCount = archivedFiles.filter(file => file.status === 'ok' && file.matchesOriginal).length;
-    setText('archive-kept-count', `${archivedFiles.length} ${archivedFiles.length === 1 ? 'file' : 'files'}`);
-    setText('archive-verified-count', String(verifiedCount));
-    setText('archive-last-check', lastCheckTime ? formatTime(lastCheckTime) : 'Not yet');
+    const verifiedTotal = items.filter(entry => entry.status === 'ok' && entry.matchesOriginal).length;
+    writeLabel('archive-kept-count', `${items.length} ${items.length === 1 ? 'file' : 'files'}`);
+    writeLabel('archive-verified-count', String(verifiedTotal));
+    writeLabel('archive-last-check', latestCheck ? formatTimestamp(latestCheck) : 'Not yet');
 
-    archiveList.replaceChildren();
-    // Show an empty message when there are no archived entries.
-    if (archivedFiles.length === 0) {
-        renderArchiveEmptyState(archiveList);
+    listEl.replaceChildren();
+    if (items.length === 0) {
+        renderEmptyPlaceholder(listEl);
         return;
     }
-    // Build one row for each archived file or folder.
-    for (const archivedFile of archivedFiles) {
-        archiveList.appendChild(buildArchiveRow(archivedFile));
+    for (const entry of items) {
+        listEl.appendChild(buildArchiveRow(entry));
     }
 }
 
-// Explain when deleted items will appear here.
-function renderArchiveEmptyState(archiveList: HTMLElement) {
-    // Create the container for the archive placeholder.
-    const emptyState = document.createElement('div');
-    emptyState.className = 'archive-empty';
-    emptyState.append(
-        createTextElement('p', 'archive-empty-title', 'Nothing in the archive'),
-        createTextElement('p', '', 'Archived files and folders appear here.'),
+function renderEmptyPlaceholder(container: HTMLElement) {
+    const box = document.createElement('div');
+    box.className = 'archive-empty';
+    box.append(
+        buildTextNode('p', 'archive-empty-title', 'Nothing in the archive'),
+        buildTextNode('p', '', 'Archived files and folders appear here.'),
     );
-    archiveList.replaceChildren(emptyState);
+    container.replaceChildren(box);
 }
 
-// One archived file: type chip, name and badge, details, lock line, buttons
-function buildArchiveRow(archivedFile: main.ArchivedFile): HTMLElement {
-    // Create one row for a retained file or folder.
+function buildArchiveRow(entry: main.ArchivedFile): HTMLElement {
     const row = document.createElement('div');
     row.className = 'archive-row';
 
-    // Identify folder snapshots without changing the archive record format.
-    const isFolder = archivedFile.reason === 'folder deleted';
-    // Use a folder marker or a short file extension for the type chip.
-    const extension = isFolder ? 'DIR' : archivedFile.fileName.includes('.') ? archivedFile.fileName.split('.').pop()!.slice(0, 4).toUpperCase() : 'FILE';
-    // Create the badge that identifies the archived item's type.
-    const typeChip = createTextElement('div', 'archive-type', extension);
-    if (archivedFile.status !== 'ok') typeChip.classList.add('archive-type-problem');
+    const isDir = entry.reason === 'folder deleted';
+    const extTag = isDir
+        ? 'DIR'
+        : entry.fileName.includes('.') ? entry.fileName.split('.').pop()!.slice(0, 4).toUpperCase() : 'FILE';
+    const chip = buildTextNode('div', 'archive-type', extTag);
+    if (entry.status !== 'ok') chip.classList.add('archive-type-problem');
 
-    // Group the item name, metadata, and retention message.
     const details = document.createElement('div');
     details.className = 'archive-details';
-    // Keep the item name and verification badge on the same line.
-    const nameLine = document.createElement('div');
-    nameLine.className = 'archive-name-line';
-    nameLine.append(createTextElement('span', 'archive-name', archivedFile.fileName), buildBadge(archivedFile));
 
-    // Include the original path for an archived folder.
-    const reason = isFolder ? `Deleted folder · ${archivedFile.originalPath}` :
-        archivedFile.reason === 'deleted' || archivedFile.reason === 'removed by user' ? 'Deleted' : 'Renamed or moved';
-    // Show why the item was archived along with its size and date.
-    const metaLine = createTextElement('p', 'archive-meta',
-        `${reason} · ${formatSize(archivedFile.sizeBytes)} · ${formatTime(new Date(archivedFile.archivedAt))}`);
-    // Explain when permanent deletion becomes available.
-    const lockLine = createTextElement('p', 'archive-lock', describeLock(archivedFile));
-    if (archivedFile.status !== 'ok') lockLine.classList.add('archive-lock-problem');
-    details.append(nameLine, metaLine, lockLine);
+    const titleRow = document.createElement('div');
+    titleRow.className = 'archive-name-line';
+    titleRow.append(buildTextNode('span', 'archive-name', entry.fileName), buildStatusBadge(entry));
 
-    // Offer restore for the selected archive item.
-    const restoreButton = createTextElement('button', 'archive-primary', 'Restore') as HTMLButtonElement;
-    restoreButton.type = 'button';
-    // Disable restore when the archive payload cannot be trusted.
-    if (archivedFile.status !== 'ok') {
-        restoreButton.disabled = true;
-        restoreButton.title = 'Copy changed or missing, so restore is blocked';
+    const reasonText = isDir
+        ? `Deleted folder · ${entry.originalPath}`
+        : (entry.reason === 'deleted' || entry.reason === 'removed by user' ? 'Deleted' : 'Renamed or moved');
+    const metaEl = buildTextNode('p', 'archive-meta', `${reasonText} · ${formatByteCount(entry.sizeBytes)} · ${formatTimestamp(new Date(entry.archivedAt))}`);
+    const lockEl = buildTextNode('p', 'archive-lock', formatRetentionNotice(entry));
+    if (entry.status !== 'ok') lockEl.classList.add('archive-lock-problem');
+    details.append(titleRow, metaEl, lockEl);
+
+    const restoreBtn = buildTextNode('button', 'archive-primary', 'Restore') as HTMLButtonElement;
+    restoreBtn.type = 'button';
+    if (entry.status !== 'ok') {
+        restoreBtn.disabled = true;
+        restoreBtn.title = 'Copy changed or missing, so restore is blocked';
     }
-    restoreButton.addEventListener('click', () => { void restoreFile(archivedFile, restoreButton); });
+    restoreBtn.addEventListener('click', () => { void handleRestore(entry, restoreBtn); });
 
-    // Label the delete action according to the retention lock.
-    const deleteButton = createTextElement('button', 'archive-delete', archivedFile.canDeletePermanently ? 'Delete' : 'Locked') as HTMLButtonElement;
-    deleteButton.type = 'button';
-    // Show the retention lock until permanent deletion is allowed.
-    if (!archivedFile.canDeletePermanently) {
-        deleteButton.disabled = true;
-        deleteButton.title = `Locked until ${new Date(archivedFile.retainUntil).toLocaleDateString()}`;
+    const deleteBtn = buildTextNode('button', 'archive-delete', entry.canDeletePermanently ? 'Delete' : 'Locked') as HTMLButtonElement;
+    deleteBtn.type = 'button';
+    if (!entry.canDeletePermanently) {
+        deleteBtn.disabled = true;
+        deleteBtn.title = `Locked until ${new Date(entry.retainUntil).toLocaleDateString()}`;
     }
-    deleteButton.addEventListener('click', () => { void deleteFile(archivedFile, deleteButton); });
+    deleteBtn.addEventListener('click', () => { void handleDelete(entry, deleteBtn); });
 
-    // Group the actions at the end of the archive row.
-    const actions = document.createElement('div');
-    actions.className = 'archive-actions';
-    actions.append(restoreButton, deleteButton);
+    const btnGroup = document.createElement('div');
+    btnGroup.className = 'archive-actions';
+    btnGroup.append(restoreBtn, deleteBtn);
 
-    row.append(typeChip, details, actions);
+    row.append(chip, details, btnGroup);
     return row;
 }
 
-// Pick the status badge that describes the saved copy.
-function buildBadge(archivedFile: main.ArchivedFile): HTMLElement {
-    // Show missing or changed data before checking whether it was verified.
-    if (archivedFile.status === 'missing') return createTextElement('span', 'archive-badge archive-badge-bad', 'Missing');
-    if (archivedFile.status === 'changed') return createTextElement('span', 'archive-badge archive-badge-warn', 'Changed');
-    if (archivedFile.matchesOriginal) return createTextElement('span', 'archive-badge archive-badge-good', 'Verified');
-    // Show the Saved badge for a retained copy without a verified hash.
-    const savedBadge = createTextElement('span', 'archive-badge archive-badge-info', 'Saved');
-    savedBadge.title = archivedFile.reason === 'folder deleted' ? 'Saved from the workspace folder' : 'Saved from the last stored copy';
-    return savedBadge;
+function buildStatusBadge(entry: main.ArchivedFile): HTMLElement {
+    switch (entry.status) {
+        case 'missing':
+            return buildTextNode('span', 'archive-badge archive-badge-bad', 'Missing');
+        case 'changed':
+            return buildTextNode('span', 'archive-badge archive-badge-warn', 'Changed');
+        default:
+            if (entry.matchesOriginal) {
+                return buildTextNode('span', 'archive-badge archive-badge-good', 'Verified');
+            }
+            const badge = buildTextNode('span', 'archive-badge archive-badge-info', 'Saved');
+            badge.title = entry.reason === 'folder deleted' ? 'Saved from the workspace folder' : 'Saved from the last stored copy';
+            return badge;
+    }
 }
 
-// Describe the item's current retention lock.
-function describeLock(archivedFile: main.ArchivedFile): string {
-    if (archivedFile.status === 'missing') return 'Archived copy was removed outside FileSync';
-    if (archivedFile.status === 'changed') return 'Archived copy was changed outside FileSync, so restore is blocked';
-    // Read how many days remain before permanent deletion is allowed.
-    const days = archivedFile.daysUntilUnlock;
-    // Use the correct singular or plural label for the remaining days.
-    const dayText = `${days} ${days === 1 ? 'day' : 'days'}`;
-    if (archivedFile.autoDelete) return days > 0 ? `Deletes automatically in ${dayText}` : 'Deletes automatically soon';
-    return days > 0 ? `Permanent delete unlocks in ${dayText}` : 'Kept until deleted';
+function formatRetentionNotice(entry: main.ArchivedFile): string {
+    if (entry.status === 'missing') return 'Archived copy was removed outside FileSync';
+    if (entry.status === 'changed') return 'Archived copy was changed outside FileSync, so restore is blocked';
+    const rem = entry.daysUntilUnlock;
+    const unit = `${rem} ${rem === 1 ? 'day' : 'days'}`;
+    if (entry.autoDelete) {
+        return rem > 0 ? `Deletes automatically in ${unit}` : 'Deletes automatically soon';
+    }
+    return rem > 0 ? `Permanent delete unlocks in ${unit}` : 'Kept until deleted';
 }
 
-// Restore one archived item and refresh the list.
-async function restoreFile(archivedFile: main.ArchivedFile, restoreButton: HTMLButtonElement) {
-    restoreButton.disabled = true;
-    restoreButton.textContent = 'Restoring…';
+async function handleRestore(entry: main.ArchivedFile, btn: HTMLButtonElement) {
+    btn.disabled = true;
+    btn.textContent = 'Restoring…';
     try {
-        // Ask Go to restore the copy and return the name it saved.
-        const restoredName = await RestoreArchivedFile(archivedFile.id);
-        setArchiveStatus(`Restored ${restoredName} to Synced Files.`, false);
-    } catch (restoreError) {
-        setArchiveStatus(`Couldn't restore ${archivedFile.fileName}: ${restoreError}`, true);
+        const restoredAs = await RestoreArchivedFile(entry.id);
+        setArchiveStatus(`Restored ${restoredAs} to Synced Files.`, false);
+    } catch (err) {
+        setArchiveStatus(`Couldn't restore ${entry.fileName}: ${err}`, true);
     }
     await renderArchiveList();
 }
 
-// Ask for confirmation before permanently removing an archive item.
-async function deleteFile(archivedFile: main.ArchivedFile, deleteButton: HTMLButtonElement) {
-    // Use the first click to show confirmation before requesting deletion.
-    if (deleteButton.dataset.confirming !== 'yes') {
-        deleteButton.dataset.confirming = 'yes';
-        deleteButton.textContent = 'Confirm delete';
-        deleteButton.classList.add('archive-delete-confirm');
+async function handleDelete(entry: main.ArchivedFile, btn: HTMLButtonElement) {
+    if (btn.dataset.confirming !== 'yes') {
+        btn.dataset.confirming = 'yes';
+        btn.textContent = 'Confirm delete';
+        btn.classList.add('archive-delete-confirm');
         return;
     }
-    deleteButton.disabled = true;
+    btn.disabled = true;
     try {
-        await DeleteArchivedFilePermanently(archivedFile.id);
-        setArchiveStatus(`Deleted ${archivedFile.fileName} from the archive. Record kept.`, false);
-    } catch (deleteError) {
-        setArchiveStatus(`Couldn't delete ${archivedFile.fileName}: ${deleteError}`, true);
+        await DeleteArchivedFilePermanently(entry.id);
+        setArchiveStatus(`Deleted ${entry.fileName} from the archive. Record kept.`, false);
+    } catch (err) {
+        setArchiveStatus(`Couldn't delete ${entry.fileName}: ${err}`, true);
     }
     await renderArchiveList();
 }
 
-// Run the integrity check and display the results.
 async function runArchiveCheck() {
-    if (!hasGoBindings()) return;
-    // Find the button used to show the check in progress.
-    const checkButton = document.querySelector<HTMLButtonElement>('#archive-check-button');
-    if (checkButton) {
-        checkButton.disabled = true;
-        checkButton.textContent = 'Checking…';
+    if (!bindingsAvailable()) return;
+    const btn = document.querySelector<HTMLButtonElement>('#archive-check-button');
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Checking…';
     }
     try {
-        // Verify the archive copies through the backend.
-        const summary = await CheckArchive();
-        lastCheckTime = new Date();
-        // Combine changed and missing entries in the problem count.
-        const problems = summary.changed + summary.missing;
-        setArchiveStatus(problems === 0
-            ? `Checked ${summary.checked} ${summary.checked === 1 ? 'file' : 'files'}. Everything matches.`
-            : `Checked ${summary.checked} files: ${summary.changed} changed, ${summary.missing} missing.`, problems > 0);
-    } catch (checkError) {
-        setArchiveStatus(`Couldn't check the archive: ${checkError}`, true);
+        const res = await CheckArchive();
+        latestCheck = new Date();
+        const issues = res.changed + res.missing;
+        setArchiveStatus(
+            issues === 0
+                ? `Checked ${res.checked} ${res.checked === 1 ? 'file' : 'files'}. Everything matches.`
+                : `Checked ${res.checked} files: ${res.changed} changed, ${res.missing} missing.`,
+            issues > 0,
+        );
+    } catch (err) {
+        setArchiveStatus(`Couldn't check the archive: ${err}`, true);
     } finally {
-        if (checkButton) {
-            checkButton.disabled = false;
-            checkButton.textContent = 'Check now';
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = 'Check now';
         }
     }
     await renderArchiveList();
 }
 
-// Replace the text for an archive label or statistic.
-function setText(elementID: string, text: string) {
-    // Look up the label by ID before updating it.
-    const element = document.getElementById(elementID);
-    if (element) element.textContent = text;
+function writeLabel(id: string, value: string) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
 }
 
-// Format the archived copy's size for its metadata line.
-function formatSize(sizeBytes: number): string {
-    // Keep small items in bytes and use larger units as they grow.
-    if (sizeBytes < 1024) return `${sizeBytes} bytes`;
-    if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`;
-    return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+function formatByteCount(bytes: number): string {
+    if (bytes < 1024) return `${bytes} bytes`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-// Format an archive timestamp in the viewing device's locale.
-function formatTime(time: Date): string {
-    // Return an empty label for an invalid date.
-    return Number.isNaN(time.getTime()) ? '' : time.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+function formatTimestamp(dt: Date): string {
+    return Number.isNaN(dt.getTime()) ? '' : dt.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
-// Build a plain-text element for use in the archive dialog.
-function createTextElement(tagName: string, className: string, text: string): HTMLElement {
-    // Create the requested element before filling in its text.
-    const element = document.createElement(tagName);
-    if (className) element.className = className;
-    element.textContent = text;
-    return element;
+function buildTextNode(tag: string, className: string, content: string): HTMLElement {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    el.textContent = content;
+    return el;
 }

@@ -58,108 +58,51 @@ func (app *App) ChunkFile(filePath string) ([]Chunk, error) {
 }
 
 // Rabindra Neupane
-// chunkFileContext stops between reads and reports the number of bytes hashed.
+// chunkFileContext splits a source file into fixed blocks while honoring context cancellation.
 func (app *App) chunkFileContext(ctx context.Context, filePath string, progress func(int64)) ([]Chunk, error) {
-	// Read the active size once so every block in this snapshot is consistent.
-	activeChunkSize := app.effectiveChunkSize()
-	// Collect the ordered chunks created from the file.
-	var fileChunks []Chunk
+	blockSize := app.effectiveChunkSize()
+	var blocks []Chunk
 
-	// Open the source file for sequential chunk reads.
-	fileToChunk, fileOpenError := os.Open(filePath)
-
-	// Stop when the source file cannot be opened.
-	if fileOpenError != nil {
-		fmt.Print("File opening error: ", fileOpenError)
-		return fileChunks, fileOpenError
+	handle, err := os.Open(filePath)
+	if err != nil {
+		fmt.Print("File opening error: ", err)
+		return blocks, err
 	}
+	defer handle.Close()
 
-	// Close the source file after chunking finishes.
-	defer fileToChunk.Close()
+	readBuf := make([]byte, blockSize)
+	var totalBytes int64
+	seq := 0
 
-	// Start chunk numbering at zero for stable storage and transfer indexes.
-	chunkIndex := 0
-	var bytesHashed int64
-
-	// Read successive blocks until the snapshot reaches the end of the file.
 	for {
-		// Stop before reading or hashing another block after cancellation.
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
 
-		// Allocate one reusable-size buffer for the next file block.
-		chunkBuffer := make(
-			[]byte,
-			activeChunkSize,
-		)
-
-		// Read up to the active chunk size from the source file.
-		totalBytesRead, fileReadingError :=
-			fileToChunk.Read(chunkBuffer)
-
-		// Hash and store every non-empty block before checking EOF.
-		if totalBytesRead > 0 {
-
-			// Copy only the bytes read so the final short chunk has no padding.
-			chunkData := make(
-				[]byte,
-				totalBytesRead,
-			)
-
-			// Preserve this block after the next read reuses its buffer.
-			copy(
-				chunkData,
-				chunkBuffer[:totalBytesRead],
-			)
-
-			// Hash the block so peers can identify changed content.
-			chunkHash :=
-				sha256.Sum256(chunkData)
-
-			// Record the block index, immutable bytes, and comparison hash.
-			newChunk := Chunk{
-				Index: chunkIndex,
-				Data:  chunkData,
-				Hash:  fmt.Sprintf("%x", chunkHash),
-			}
-
-			// Append the ordered block to the file snapshot.
-			fileChunks = append(
-				fileChunks,
-				newChunk,
-			)
-
-			// Report aggregate work instead of printing thousands of per-chunk lines.
-			bytesHashed += int64(totalBytesRead)
+		n, readErr := handle.Read(readBuf)
+		if n > 0 {
+			payload := make([]byte, n)
+			copy(payload, readBuf[:n])
+			sum := sha256.Sum256(payload)
+			blocks = append(blocks, Chunk{
+				Index: seq,
+				Data:  payload,
+				Hash:  fmt.Sprintf("%x", sum),
+			})
+			totalBytes += int64(n)
 			if progress != nil {
-				progress(bytesHashed)
+				progress(totalBytes)
 			}
-			chunkIndex++
+			seq++
 		}
 
-		// Stop after processing the final partial block at end of file.
-		if fileReadingError == io.EOF {
-			break
-		}
-
-		// Return unexpected read failures to the caller.
-		if fileReadingError != nil {
-
-			fmt.Println(
-				"File reading error:",
-				fileReadingError,
-			)
-
-			return fileChunks, fileReadingError
+		switch {
+		case readErr == io.EOF:
+			fmt.Println("Total Chunks gotten:", len(blocks))
+			return blocks, ctx.Err()
+		case readErr != nil:
+			fmt.Println("File reading error:", readErr)
+			return blocks, readErr
 		}
 	}
-
-	// Print the completed block count for diagnostics.
-	fmt.Println(
-		"Total Chunks gotten:",
-		len(fileChunks),
-	)
-
-	return fileChunks, ctx.Err()
 }

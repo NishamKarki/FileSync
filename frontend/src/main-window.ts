@@ -588,27 +588,29 @@ sidebarResizeHandle?.addEventListener('keydown', (keyEvent: KeyboardEvent) => {
 // Rabindra Neupane
 // Scans the local network for a coordinator when the user clicks Find Coordinator.
 async function findCoordinator() {
-    // Ignore repeated clicks while LAN discovery is already running.
     if (coordinatorSearchRunning) return;
     coordinatorSearchRunning = true;
     showingDiscovery = true;
     selectedDeviceAddress = null;
-    // Find where discovered coordinators and scan feedback appear.
-    const searchResultsContainer = document.getElementById('coordinator-search-results');
-    if (searchResultsContainer) searchResultsContainer.textContent = 'Searching for coordinators...';
-    // Find the discovery button so another scan cannot start during this one.
-    const searchButton = document.querySelector<HTMLButtonElement>('#find-coordinator-button');
-    if (searchButton) searchButton.disabled = true;
+
+    const resultsEl = document.getElementById('coordinator-search-results');
+    if (resultsEl) resultsEl.textContent = 'Searching for coordinators...';
+
+    const triggerBtn = document.querySelector<HTMLButtonElement>('#find-coordinator-button');
+    if (triggerBtn) triggerBtn.disabled = true;
+
     try {
-        // Ask Go to discover coordinators on the LAN.
-        const discoveredDevices = await DiscoverDevices();
-        // Keep results in discovery only if the user is still viewing them.
-        if (showingDiscovery) renderDevices((discoveredDevices || []).filter(device => device.coordinator));
-    } catch (discoveryError) {
-        if (showingDiscovery && searchResultsContainer) searchResultsContainer.textContent = `Coordinator search failed: ${discoveryError}`;
+        const peers = await DiscoverDevices();
+        if (showingDiscovery) {
+            renderDevices((peers || []).filter(item => item.coordinator));
+        }
+    } catch (err) {
+        if (showingDiscovery && resultsEl) {
+            resultsEl.textContent = `Coordinator search failed: ${err}`;
+        }
     } finally {
         coordinatorSearchRunning = false;
-        if (searchButton) searchButton.disabled = false;
+        if (triggerBtn) triggerBtn.disabled = false;
     }
 }
 document.getElementById('find-coordinator-button')?.addEventListener('click', () => { void findCoordinator(); });
@@ -842,10 +844,8 @@ document.getElementById('peer-picker-popover')?.addEventListener('toggle', toggl
 // Rabindra Neupane
 // Formats an ISO timestamp into a short readable date and time for device tooltips.
 function formatLastSeen(lastSeen: string): string {
-    // Parse the peer's last-seen timestamp.
-    const lastSeenDate = new Date(lastSeen);
-    // Keep the original value if it cannot be parsed as a date.
-    if (Number.isNaN(lastSeenDate.getTime())) return lastSeen;
+    const dt = new Date(lastSeen);
+    if (Number.isNaN(dt.getTime())) return lastSeen;
     return new Intl.DateTimeFormat(undefined, {
         year: 'numeric',
         month: 'short',
@@ -853,8 +853,8 @@ function formatLastSeen(lastSeen: string): string {
         hour: 'numeric',
         minute: '2-digit',
         second: '2-digit',
-        timeZoneName: 'short'
-    }).format(lastSeenDate);
+        timeZoneName: 'short',
+    }).format(dt);
 }
 
 // Rabindra Neupane
@@ -973,27 +973,23 @@ function renderDevices(devices: ListedDevice[]) {
 }
 
 // Rabindra Neupane
-// Appends label/value metadata rows inside a registration or device card container.
-function appendDetailRows(targetContainer: HTMLElement, detailRows: string[][]) {
-    targetContainer.replaceChildren();
-    // Give each field its own label and value so they can wrap independently.
-    for (const [detailLabel, detailValue] of detailRows) {
-        // Create a row for one registration detail.
-        const detailRow = document.createElement('div');
-        detailRow.className = 'registration-detail-row';
+// Renders label/value metadata pairs inside a device or registration card.
+function appendDetailRows(container: HTMLElement, pairs: string[][]) {
+    container.replaceChildren();
+    for (const [key, val] of pairs) {
+        const line = document.createElement('div');
+        line.className = 'registration-detail-row';
 
-        // Create a label that identifies the detail.
-        const labelElement = document.createElement('span');
-        labelElement.className = 'registration-detail-label';
-        labelElement.textContent = `${detailLabel}:`;
+        const keyEl = document.createElement('span');
+        keyEl.className = 'registration-detail-label';
+        keyEl.textContent = `${key}:`;
 
-        // Create the value beside the label.
-        const valueElement = document.createElement('span');
-        valueElement.className = 'registration-detail-value';
-        valueElement.textContent = detailValue;
+        const valEl = document.createElement('span');
+        valEl.className = 'registration-detail-value';
+        valEl.textContent = val;
 
-        detailRow.append(labelElement, valueElement);
-        targetContainer.appendChild(detailRow);
+        line.append(keyEl, valEl);
+        container.appendChild(line);
     }
 }
 
@@ -2478,78 +2474,67 @@ window.addEventListener('beforeunload', () => fileTableObserver.disconnect());
 // Rabindra Neupane
 // Synchronizes row checkboxes, the select-all checkbox, and selection counters.
 function updateFileSelection() {
-    // Find the workspace text summarizing the selected files.
-    const selectionSummaryLabel = document.getElementById('selected-files');
-    if (selectionSummaryLabel) selectionSummaryLabel.textContent = selectedFileNames.size
-        ? `${selectionSource} (${selectedFileNames.size} selected): ${[...selectedFileNames].join(', ')}`
-        : 'No files selected';
-    // Match each displayed row and drag handle to the current selection.
-    document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]').forEach(checkboxInput => {
-        checkboxInput.checked = selectedFileNames.has(checkboxInput.value);
-        // Find the row that owns this selection checkbox.
-        const row = checkboxInput.closest('tr');
-        row?.classList.toggle('selected-file', checkboxInput.checked);
-        // Find the name cell so only selected rows can be dragged.
-        const nameCell = row?.querySelector<HTMLElement>('.file-name-cell');
-        if (nameCell) nameCell.draggable = checkboxInput.checked;
-    });
-    // Find the dock label that shows the number of selected files.
-    const selectedCountPill = document.getElementById('selected-file-count');
-    if (selectedCountPill) selectedCountPill.textContent = `${selectedFileNames.size} file${selectedFileNames.size === 1 ? '' : 's'} selected`;
-    // Collect the row checkboxes currently shown in the table.
-    const rowCheckboxes = Array.from(document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]'));
-    // Find the checkbox that controls all visible rows.
-    const selectAllCheckbox = document.querySelector<HTMLInputElement>('#select-all-files');
-    if (selectAllCheckbox) {
-        selectAllCheckbox.checked = rowCheckboxes.length > 0 && rowCheckboxes.every(checkboxInput => checkboxInput.checked);
-        selectAllCheckbox.indeterminate = selectedFileNames.size > 0 && !selectAllCheckbox.checked;
+    const summaryEl = document.getElementById('selected-files');
+    if (summaryEl) {
+        summaryEl.textContent = selectedFileNames.size
+            ? `${selectionSource} (${selectedFileNames.size} selected): ${[...selectedFileNames].join(', ')}`
+            : 'No files selected';
+    }
+
+    const rowChecks = Array.from(document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]'));
+    for (const cb of rowChecks) {
+        cb.checked = selectedFileNames.has(cb.value);
+        const tr = cb.closest('tr');
+        tr?.classList.toggle('selected-file', cb.checked);
+        const nameCell = tr?.querySelector<HTMLElement>('.file-name-cell');
+        if (nameCell) nameCell.draggable = cb.checked;
+    }
+
+    const countEl = document.getElementById('selected-file-count');
+    if (countEl) {
+        countEl.textContent = `${selectedFileNames.size} file${selectedFileNames.size === 1 ? '' : 's'} selected`;
+    }
+
+    const masterCheck = document.querySelector<HTMLInputElement>('#select-all-files');
+    if (masterCheck) {
+        masterCheck.checked = rowChecks.length > 0 && rowChecks.every(cb => cb.checked);
+        masterCheck.indeterminate = selectedFileNames.size > 0 && !masterCheck.checked;
     }
     updateTransferActionAvailability();
 }
 
 // Rabindra Neupane
-// Formats a byte count into B, KB, or MB for the file table.
-function formatFileSize(sizeBytes: number): string {
-    // Choose readable units based on the file's size.
-    if (sizeBytes < 1024) return `${sizeBytes} B`;
-    if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(sizeBytes < 10 * 1024 ? 1 : 0)} KB`;
-    return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+function formatFileSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 // Rabindra Neupane
-// Converts a timestamp string to local date/time when valid.
-function formatModifiedTime(timestampValue: string): string {
-    // Parse the timestamp before formatting the modified date.
-    const modifiedDate = new Date(timestampValue);
-    return Number.isNaN(modifiedDate.getTime()) ? timestampValue : modifiedDate.toLocaleString();
+function formatModifiedTime(rawTs: string): string {
+    const dt = new Date(rawTs);
+    return Number.isNaN(dt.getTime()) ? rawTs : dt.toLocaleString();
 }
 
-// matchesModifiedDate applies the selected local-time date range to one file timestamp.
-function matchesModifiedDate(timestampValue: string): boolean {
-    // Keep every file visible when no date range is selected.
+function matchesModifiedDate(rawTs: string): boolean {
     if (fileDateFilter === 'all') return true;
-    // Exclude an invalid timestamp only when a date filter requires a valid date.
-    const modifiedDate = new Date(timestampValue);
-    if (Number.isNaN(modifiedDate.getTime())) return false;
-    // Compare inclusive local start and end dates when the user selects a custom range.
+    const dt = new Date(rawTs);
+    if (Number.isNaN(dt.getTime())) return false;
+
     if (fileDateFilter === 'custom') {
-        // Use midnight at the start of the first selected date.
-        const startDate = fileDateStartInput?.value ? new Date(`${fileDateStartInput.value}T00:00:00`) : null;
-        // Include the entire final day of the custom date range.
-        const endDate = fileDateEndInput?.value ? new Date(`${fileDateEndInput.value}T23:59:59.999`) : null;
-        return (!startDate || modifiedDate >= startDate) && (!endDate || modifiedDate <= endDate);
+        const from = fileDateStartInput?.value ? new Date(`${fileDateStartInput.value}T00:00:00`) : null;
+        const to = fileDateEndInput?.value ? new Date(`${fileDateEndInput.value}T23:59:59.999`) : null;
+        return (!from || dt >= from) && (!to || dt <= to);
     }
-    // Compare against the start of today in the current device time zone.
+
     const now = new Date();
-    // Find the start of today in the device's local time.
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    if (fileDateFilter === 'today') return modifiedDate >= startOfToday;
-    // Use rolling local-time windows for the week and month options.
-    const daysToSubtract = fileDateFilter === 'week' ? 7 : 30;
-    // Copy midnight so the range can be adjusted without changing today's value.
-    const rangeStart = new Date(startOfToday);
-    rangeStart.setDate(rangeStart.getDate() - daysToSubtract);
-    return modifiedDate >= rangeStart;
+    const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (fileDateFilter === 'today') return dt >= todayMidnight;
+
+    const lookbackDays = fileDateFilter === 'week' ? 7 : 30;
+    const cutoff = new Date(todayMidnight);
+    cutoff.setDate(cutoff.getDate() - lookbackDays);
+    return dt >= cutoff;
 }
 
 // fileCategory groups common extensions without asking the backend to infer a file's contents.
@@ -3385,23 +3370,30 @@ async function addFilesToWorkspace(clickedButton = selectFileButton) {
     }
 }
 
-// Imports files or folders dropped on the Synced Files table (or onto a specific folder row).
 async function addDroppedFilesToWorkspace(filePaths: string[], targetFolder = currentFolderPath) {
     if (filePaths.length === 0) return;
     try {
-        // Send dropped paths to the selected folder through the native backend.
-        const addResult = await AddDroppedFilesToFolder(filePaths, targetFolder);
+        const outcome = await AddDroppedFilesToFolder(filePaths, targetFolder);
         await refreshSyncedFiles();
-        if (addResult.names.length) {
+        if (outcome.names.length) {
             selectedFileNames.clear();
-            addResult.names.forEach(fileName => selectedFileNames.add(fileName));
+            for (const name of outcome.names) {
+                selectedFileNames.add(name);
+            }
             selectionSource = 'Dropped items — Synced Files';
             updateFileSelection();
-            if (recentFileActivity) recentFileActivity.textContent = `${addResult.names.length} item${addResult.names.length === 1 ? '' : 's'} added to ${targetFolder || 'Synced Files'}.`;
+            if (recentFileActivity) {
+                const suffix = outcome.names.length === 1 ? '' : 's';
+                recentFileActivity.textContent = `${outcome.names.length} item${suffix} added to ${targetFolder || 'Synced Files'}.`;
+            }
         }
-        if (addResult.errors.length && recentFileActivity) recentFileActivity.textContent = addResult.errors.join('\n');
-    } catch (dropError) {
-        if (recentFileActivity) recentFileActivity.textContent = `Cannot add dropped item: ${friendlyTransferError(dropError)}`;
+        if (outcome.errors.length && recentFileActivity) {
+            recentFileActivity.textContent = outcome.errors.join('\n');
+        }
+    } catch (err) {
+        if (recentFileActivity) {
+            recentFileActivity.textContent = `Cannot add dropped item: ${friendlyTransferError(err)}`;
+        }
     }
 }
 

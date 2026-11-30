@@ -10,99 +10,70 @@ import (
 	"path/filepath"
 )
 
-// Rabindra Neupane
-// Keep individual chunks below 16 MiB during network transfer.
 const maxTransferChunkSize = 16 << 20
 
-// Rabindra Neupane
-// readTransferJSON reads one JSON object from a transfer request.
-func readTransferJSON(responseWriter http.ResponseWriter, request *http.Request, value interface{}) error {
-	// Validate that this endpoint received the expected request method.
-	if request.Method != http.MethodPost {
-		responseWriter.Header().Set("Allow", http.MethodPost)
+// readTransferJSON validates a POST request and decodes a single strict JSON payload.
+func readTransferJSON(w http.ResponseWriter, r *http.Request, target interface{}) error {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		return fmt.Errorf("only POST requests are allowed")
 	}
 
-	// Limit the request body before decoding it into memory.
-	request.Body = http.MaxBytesReader(responseWriter, request.Body, 8<<20)
-	// Create a strict decoder that rejects fields the protocol does not define.
-	decoder := json.NewDecoder(request.Body)
-	decoder.DisallowUnknownFields()
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
 
-	// Decode the required JSON object into the caller's value.
-	if requestBodyDecodingError := decoder.Decode(value); requestBodyDecodingError != nil {
-		return requestBodyDecodingError
+	if err := dec.Decode(target); err != nil {
+		return err
 	}
-	// Reject trailing JSON so one request cannot contain multiple commands.
-	if extraRequestBodyDataError := decoder.Decode(&struct{}{}); extraRequestBodyDataError != io.EOF {
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		return fmt.Errorf("expected one JSON object")
 	}
-
-	// Return success after the complete request body is validated.
 	return nil
 }
 
-// Rabindra Neupane
-// writeTransferJSON sends a JSON response to the other FileSync device.
-func writeTransferJSON(responseWriter http.ResponseWriter, value interface{}) {
-	// Set the response type before encoding the result.
-	responseWriter.Header().Set("Content-Type", "application/json")
-	// Encode the response directly to the HTTP connection.
-	json.NewEncoder(responseWriter).Encode(value)
+// writeTransferJSON serializes payload as application/json to the response writer.
+func writeTransferJSON(w http.ResponseWriter, payload interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(payload)
 }
 
-// Rabindra Neupane
-// reportTransferFailure logs the failing stage and returns it to the sender.
-func reportTransferFailure(
-	responseWriter http.ResponseWriter,
-	transferID string,
-	fileName string,
-	stage string,
-	transferStageError error,
-	statusCode int,
-) {
-	// Log enough transfer context to diagnose the failed stage.
+// reportTransferFailure logs stage diagnostics and writes an HTTP error response.
+func reportTransferFailure(w http.ResponseWriter, transferID, fileName, stage string, err error, code int) {
 	fmt.Printf(
 		"Transfer completion failed: id=%q file=%q stage=%q error=%q\n",
-		transferID,
-		fileName,
-		stage,
-		transferStageError.Error(),
+		transferID, fileName, stage, err.Error(),
 	)
-	// Respond with the same stage and error so the sender can display it.
-	http.Error(responseWriter, fmt.Sprintf("%s: %v", stage, transferStageError), statusCode)
+	http.Error(w, fmt.Sprintf("%s: %v", stage, err), code)
 }
 
-// Rabindra Neupane
-// cacheVerifiedTransfer saves verified chunks after a transfer succeeds and updates the chunk index.
-func cacheVerifiedTransfer(root, staging string, metadata FileMetadata, chunkIndexes ...*ChunkFileIndex) error {
-	var selectedChunkIndex *ChunkFileIndex
-	if len(chunkIndexes) > 0 {
-		selectedChunkIndex = chunkIndexes[0]
-	}
-	chunkFolder := filepath.Join(root, "File Chunks", metadata.FileName)
-	if chunkFolderCreationError := os.MkdirAll(chunkFolder, 0755); chunkFolderCreationError != nil {
-		return chunkFolderCreationError
+// cacheVerifiedTransfer persists verified staged chunks into File Chunks and updates any provided index.
+func cacheVerifiedTransfer(root, staging string, meta FileMetadata, indexes ...*ChunkFileIndex) error {
+	var idxStore *ChunkFileIndex
+	if len(indexes) > 0 {
+		idxStore = indexes[0]
 	}
 
-	// Verify and copy each staged chunk into reusable local storage.
-	// Use the manifest order to name and verify each cached block.
-	for chunkIndex := range metadata.ChunkHashes {
-		chunkName := fmt.Sprintf("chunk_%d.chunk", chunkIndex)
-		stagedChunk := filepath.Join(staging, metadata.FileName, chunkName)
-		chunkData, chunkVerificationError := readVerifiedChunk(stagedChunk, metadata, chunkIndex)
-		if chunkVerificationError != nil {
-			return chunkVerificationError
-		}
-
-		storedChunk := filepath.Join(chunkFolder, chunkName)
-		if chunkWritingError := os.WriteFile(storedChunk, chunkData, 0644); chunkWritingError != nil {
-			return chunkWritingError
-		}
-		if selectedChunkIndex != nil {
-			selectedChunkIndex.Add(metadata.ChunkHashes[chunkIndex], storedChunk)
-		}
+	chunkDir := filepath.Join(root, "File Chunks", meta.FileName)
+	if err := os.MkdirAll(chunkDir, 0755); err != nil {
+		return err
 	}
 
+	for seq := range meta.ChunkHashes {
+		blkName := fmt.Sprintf("chunk_%d.chunk", seq)
+		stagedPath := filepath.Join(staging, meta.FileName, blkName)
+		payload, err := readVerifiedChunk(stagedPath, meta, seq)
+		if err != nil {
+			return err
+		}
+
+		storedPath := filepath.Join(chunkDir, blkName)
+		if err := os.WriteFile(storedPath, payload, 0644); err != nil {
+			return err
+		}
+		if idxStore != nil {
+			idxStore.Add(meta.ChunkHashes[seq], storedPath)
+		}
+	}
 	return nil
 }

@@ -9,85 +9,36 @@ import (
 	"os"
 )
 
-// CalculateFileChecksum generates a SHA-256 checksum for a complete file.
-//
-// The file is read through a SHA-256 hasher without loading the entire
-// file into memory at once. The returned checksum is a hexadecimal string.
+// CalculateFileChecksum streams a file through SHA-256 and returns the hex digest.
 func CalculateFileChecksum(filePath string) (string, error) {
+	handle, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer handle.Close()
 
-	// Open the file that needs to be hashed.
-	fileToHash, fileOpenError :=
-		os.Open(filePath)
-
-	if fileOpenError != nil {
-		return "", fileOpenError
+	digest := sha256.New()
+	if _, err := io.Copy(digest, handle); err != nil {
+		return "", err
 	}
 
-	// Close the file after checksum generation is complete.
-	defer fileToHash.Close()
-
-	// Create a SHA-256 hasher.
-	fileHasher :=
-		sha256.New()
-
-	// Read the file and send its contents into the hasher.
-	_, fileHashingError :=
-		io.Copy(
-			fileHasher,
-			fileToHash,
-		)
-
-	if fileHashingError != nil {
-		return "", fileHashingError
-	}
-
-	// Convert the SHA-256 value into hexadecimal format.
-	fileChecksum :=
-		fmt.Sprintf(
-			"%x",
-			fileHasher.Sum(nil),
-		)
-
-	// Return the digest as hexadecimal so it can be stored with file metadata.
-	return fileChecksum, nil
+	return fmt.Sprintf("%x", digest.Sum(nil)), nil
 }
 
-// VerifyFileIntegrity compares the complete SHA-256 checksum of an
-// original file with the checksum of its reconstructed copy.
-//
-// Matching hashes mean both files contain the same data.
-func VerifyFileIntegrity(
-	originalFilePath string,
-	reconstructedFilePath string,
-) (bool, error) {
-
-	// Generate checksum for the original file.
-	originalChecksum, originalChecksumError :=
-		CalculateFileChecksum(originalFilePath)
-
-	if originalChecksumError != nil {
-		return false, originalChecksumError
+// VerifyFileIntegrity checks that a reconstructed file matches the original SHA-256 digest.
+func VerifyFileIntegrity(originalPath string, rebuiltPath string) (bool, error) {
+	expectedDigest, err := CalculateFileChecksum(originalPath)
+	if err != nil {
+		return false, err
 	}
 
-	// Generate checksum for the reconstructed file.
-	reconstructedChecksum, reconstructedChecksumError :=
-		CalculateFileChecksum(reconstructedFilePath)
-
-	if reconstructedChecksumError != nil {
-		return false, reconstructedChecksumError
+	actualDigest, err := CalculateFileChecksum(rebuiltPath)
+	if err != nil {
+		return false, err
 	}
 
-	fmt.Println(
-		"Original file checksum:",
-		originalChecksum,
-	)
+	fmt.Println("Original file checksum:", expectedDigest)
+	fmt.Println("Reconstructed file checksum:", actualDigest)
 
-	fmt.Println(
-		"Reconstructed file checksum:",
-		reconstructedChecksum,
-	)
-
-	// Both checksum values must match for the reconstruction
-	// to be considered correct.
-	return originalChecksum == reconstructedChecksum, nil
+	return expectedDigest == actualDigest, nil
 }

@@ -3,33 +3,27 @@ package network
 
 import "context"
 
-// Rabindra Neupane
-// FileMetadata describes one proposed file version and its ordered chunk hashes.
-// BaseHash identifies the shared whole-file content used by conflict detection.
+// FileMetadata describes a proposed file revision along with its ordered chunk SHA-256 digests.
+// BaseHash carries the last agreed whole-file digest for three-way conflict detection (with Santosh Tripathee).
 type FileMetadata struct {
-	// Conflict contract agreed with Santosh Tripathee; base is a whole-file SHA-256.
 	BaseHash    string   `json:"baseHash"`
 	DeviceID    string   `json:"deviceId"`
 	FileID      string   `json:"fileId"`
 	FileName    string   `json:"fileName"`
 	Version     int      `json:"version"`
-	// Keep chunk size and hashes together so the receiver can check each block.
 	FileSize    int64    `json:"fileSize"`
 	ChunkSize   int64    `json:"chunkSize"`
 	ChunkHashes []string `json:"chunkHashes"`
 	FileHash    string   `json:"fileHash"`
 }
 
-// Rabindra Neupane
-// TransferPlan identifies an isolated incoming transfer and the chunks it needs.
+// TransferPlan identifies an active staged transfer and the chunk indexes the receiver still needs.
 type TransferPlan struct {
 	TransferID   string `json:"transferId"`
 	NeededChunks []int  `json:"neededChunks"`
 }
 
-// Rabindra Neupane
-// TransferCompletion is the receiver's final acknowledgement. KeepLocal and
-// ConflictFile explain valid outcomes where the incoming file was not applied.
+// TransferCompletion carries the receiver's final acknowledgement or conflict/keep-local outcome.
 type TransferCompletion struct {
 	KeepLocal    bool   `json:"keepLocal,omitempty"`
 	FileHash     string `json:"fileHash,omitempty"`
@@ -38,36 +32,28 @@ type TransferCompletion struct {
 	ConflictFile string `json:"conflictFile,omitempty"`
 }
 
-// Rabindra Neupane
-// SyncConflictError reports that the local file was kept and the incoming copy was saved.
+// SyncConflictError indicates the receiver kept its local file and archived the incoming copy.
 type SyncConflictError struct{ ConflictFile string }
 
-// Rabindra Neupane
-// KeepLocalError reports that the receiver already has a newer file version.
+// KeepLocalError indicates the receiver holds a newer revision and declined the incoming update.
 type KeepLocalError struct{}
 
-// Rabindra Neupane
-// Error describes the recovery action after the receiver keeps its local file.
+// Error returns a user-facing message explaining that the peer has a newer revision.
 func (*KeepLocalError) Error() string {
-	// Return the recovery message shown to the sender.
 	return "receiver has a newer version; pull it before syncing this older copy"
 }
 
-// Rabindra Neupane
-// Error reports where the receiver preserved the incoming conflict copy.
+// Error returns the relative path where the incoming conflict copy was saved.
 func (e *SyncConflictError) Error() string {
-	// Return the path where the incoming copy was preserved.
 	return "sync conflict: incoming copy preserved at " + e.ConflictFile
 }
 
-// Rabindra Neupane
-// Device is the public coordinator record used by discovery and the frontend.
+// Device represents a registered or discovered peer in the FileSync network.
 type Device struct {
 	DeviceID      string `json:"id"`
 	CoordinatorID string `json:"coordinatorId,omitempty"`
 	CAFingerprint string `json:"caFingerprint,omitempty"`
 	DeviceName    string `json:"name"`
-	// Keep peer connection details together for display and transfer selection.
 	DeviceIP      string `json:"ip"`
 	DevicePort    int    `json:"port"`
 	DeviceOnline  bool   `json:"online"`
@@ -75,25 +61,19 @@ type Device struct {
 	Coordinator   bool   `json:"coordinator"`
 }
 
-// Rabindra Neupane
-// ChunkLocationStore defines the database operations needed for chunk locations.
-// The persistent implementation belongs to Santosh's metadata layer.
-// ReplaceDeviceChunks atomically replaces the entire inventory, including an
-// empty inventory. DeviceIDsForChunk returns unique device IDs for that hash.
+// ChunkLocationStore abstracts persistent chunk-to-device inventory tracking (implemented in SQLite).
 type ChunkLocationStore interface {
 	ReplaceDeviceChunks(context.Context, string, []string) error
 	DeviceIDsForChunk(context.Context, string) ([]string, error)
 }
 
-// Rabindra Neupane
-// ChunkReport carries one registered installation's complete chunk inventory.
+// ChunkReport carries the full set of chunk digests currently cached by a peer.
 type ChunkReport struct {
 	DeviceID    string   `json:"deviceId"`
 	ChunkHashes []string `json:"chunkHashes"`
 }
 
-// Rabindra Neupane
-// ChunkLocations lists online registered devices that report a verified chunk.
+// ChunkLocations lists online registered peers that currently advertise a given chunk hash.
 type ChunkLocations struct {
 	ChunkHash string   `json:"chunkHash"`
 	Devices   []Device `json:"devices"`

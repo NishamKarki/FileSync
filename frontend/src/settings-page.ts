@@ -182,45 +182,42 @@ async function renderActivityHistoryPage(content: HTMLElement) {
 
 // Show diagnostic entries with severity filters.
 async function renderSystemLogsPage(content: HTMLElement) {
-    let activeFilter: 'all' | SystemLogLevel = 'all';
-    // Create the section that holds the log and its filters.
-    const shell = document.createElement('section');
-    shell.className = 'system-log-section settings-log-shell';
-    shell.innerHTML = `
-        <div class="activity-log-controls">
-            <span id="settings-system-log-count" class="activity-log-count">0 entries</span>
-            <div class="log-filter-group">
-                <button class="log-filter-btn is-active" data-level="all" type="button">All</button>
-                <button class="log-filter-btn" data-level="error" type="button">Errors</button>
-                <button class="log-filter-btn" data-level="warn" type="button">Warnings</button>
-                <button class="log-filter-btn" data-level="info" type="button">Info</button>
-            </div>
-            <button id="settings-clear-system-logs" class="settings-open-button" type="button">Clear</button>
-        </div>
-        <div id="settings-system-log-list" class="system-log-list"></div>`;
-    content.appendChild(shell);
+    let filterLevel: 'all' | SystemLogLevel = 'all';
+    const panel = document.createElement('section');
+    panel.className = 'system-log-section settings-log-shell';
+    panel.innerHTML = [
+        '<div class="activity-log-controls">',
+        '<span id="settings-system-log-count" class="activity-log-count">0 entries</span>',
+        '<div class="log-filter-group">',
+        '<button class="log-filter-btn is-active" data-level="all" type="button">All</button>',
+        '<button class="log-filter-btn" data-level="error" type="button">Errors</button>',
+        '<button class="log-filter-btn" data-level="warn" type="button">Warnings</button>',
+        '<button class="log-filter-btn" data-level="info" type="button">Info</button>',
+        '</div>',
+        '<button id="settings-clear-system-logs" class="settings-open-button" type="button">Clear</button>',
+        '</div>',
+        '<div id="settings-system-log-list" class="system-log-list"></div>',
+    ].join('');
+    content.appendChild(panel);
 
-    // Find the element that will display diagnostic rows.
-    const list = shell.querySelector<HTMLElement>('#settings-system-log-list');
-    // Find the label that shows the filtered count.
-    const countLabel = shell.querySelector<HTMLElement>('#settings-system-log-count');
-    // Redraw using the severity selected when the callback runs.
-    const render = () => renderSystemLogEntriesInto(list, countLabel, activeFilter);
+    const listEl = panel.querySelector<HTMLElement>('#settings-system-log-list');
+    const countEl = panel.querySelector<HTMLElement>('#settings-system-log-count');
+    const redraw = () => renderSystemLogEntriesInto(listEl, countEl, filterLevel);
 
-    shell.querySelector('#settings-clear-system-logs')?.addEventListener('click', clearSystemLogEntries);
-    shell.querySelectorAll<HTMLButtonElement>('.log-filter-btn').forEach(btn => {
+    panel.querySelector('#settings-clear-system-logs')?.addEventListener('click', clearSystemLogEntries);
+    const filterBtns = panel.querySelectorAll<HTMLButtonElement>('.log-filter-btn');
+    filterBtns.forEach(btn => {
         btn.addEventListener('click', () => {
-            activeFilter = (btn.dataset.level ?? 'all') as 'all' | SystemLogLevel;
-            shell.querySelectorAll<HTMLButtonElement>('.log-filter-btn').forEach(b => b.classList.toggle('is-active', b === btn));
-            render();
+            filterLevel = (btn.dataset.level ?? 'all') as 'all' | SystemLogLevel;
+            filterBtns.forEach(other => other.classList.toggle('is-active', other === btn));
+            redraw();
         });
     });
 
-    render();
-    cleanupActiveGroup = subscribeSystemLogs(render);
+    redraw();
+    cleanupActiveGroup = subscribeSystemLogs(redraw);
 }
 
-// Offer the supported chunk sizes for new sync operations.
 const chunkSizeChoices = [
     { value: 1024, label: '1 KiB' },
     { value: 4096, label: '4 KiB (Default)' },
@@ -229,13 +226,14 @@ const chunkSizeChoices = [
     { value: 262144, label: '256 KiB' },
 ];
 
-// Format folder sizes using units that fit the displayed value.
 function formatFolderBytes(bytes: number): string {
-    // Pick units based on the amount of data in the folder.
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
-    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    const kb = 1024;
+    const mb = kb * 1024;
+    const gb = mb * 1024;
+    if (bytes < kb) return `${bytes} B`;
+    if (bytes < mb) return `${(bytes / kb).toFixed(bytes < 10 * kb ? 1 : 0)} KB`;
+    if (bytes < gb) return `${(bytes / mb).toFixed(1)} MB`;
+    return `${(bytes / gb).toFixed(2)} GB`;
 }
 
 // Show the saved chunk size and automatic sync preferences.
@@ -324,77 +322,67 @@ async function renderSyncPage(content: HTMLElement) {
 // Show the active device and its coordinator status.
 async function renderDevicePage(content: HTMLElement) {
     if (!hasGoBindings()) {
-        // Show what is unavailable in a browser-only preview.
-        const emptyRow = document.createElement('div');
-        emptyRow.className = 'settings-row settings-row-info';
-        emptyRow.textContent = 'Device details are available when running the desktop app.';
-        content.appendChild(emptyRow);
+        const notice = document.createElement('div');
+        notice.className = 'settings-row settings-row-info';
+        notice.textContent = 'Device details are available when running the desktop app.';
+        content.appendChild(notice);
         return;
     }
 
     try {
-        // Read current device registration from Go.
-        const status = await GetRegistrationStatus();
-        // Build the fields used in the device summary.
-        const rows: { label: string; value: string; copyable?: boolean }[] = [
-            { label: 'Device Name', value: status.deviceName || 'Not set', copyable: true },
-            { label: 'Device ID', value: status.deviceId || 'Not registered', copyable: Boolean(status.deviceId) },
-            { label: 'Role', value: status.coordinator ? 'Coordinator' : 'Client' },
-            { label: 'Local Address', value: status.localAddress || 'Unavailable', copyable: Boolean(status.localAddress) },
-            { label: 'Coordinator Address', value: status.coordinatorAddress || 'None', copyable: Boolean(status.coordinatorAddress) },
-            { label: 'Registration State', value: status.registered ? `Connected (${status.state || 'registered'})` : (status.state || 'Not connected') },
+        const reg = await GetRegistrationStatus();
+        const fields: { label: string; value: string; copyable?: boolean }[] = [
+            { label: 'Device Name', value: reg.deviceName || 'Not set', copyable: true },
+            { label: 'Device ID', value: reg.deviceId || 'Not registered', copyable: Boolean(reg.deviceId) },
+            { label: 'Role', value: reg.coordinator ? 'Coordinator' : 'Client' },
+            { label: 'Local Address', value: reg.localAddress || 'Unavailable', copyable: Boolean(reg.localAddress) },
+            { label: 'Coordinator Address', value: reg.coordinatorAddress || 'None', copyable: Boolean(reg.coordinatorAddress) },
+            { label: 'Registration State', value: reg.registered ? `Connected (${reg.state || 'registered'})` : (reg.state || 'Not connected') },
         ];
 
-        // Render each device setting next to its label.
-        for (const item of rows) {
-            // Create a row for one device field.
+        for (const field of fields) {
             const row = document.createElement('div');
             row.className = 'settings-row';
 
-            // Group the field name and its value.
-            const textWrap = document.createElement('div');
-            textWrap.className = 'settings-row-text';
-            // Create the label for this field.
-            const title = document.createElement('p');
-            title.className = 'settings-row-title';
-            title.textContent = item.label;
-            // Show the device value next to its label.
-            const valueText = document.createElement('p');
-            valueText.className = 'settings-folder-path';
-            valueText.textContent = item.value;
-            textWrap.append(title, valueText);
-            row.appendChild(textWrap);
+            const textCol = document.createElement('div');
+            textCol.className = 'settings-row-text';
 
-            if (item.copyable) {
-                // Offer a copy action for values such as the device ID.
-                const copyButton = document.createElement('button');
-                copyButton.type = 'button';
-                copyButton.className = 'settings-open-button settings-copy-button';
-                copyButton.append(createLucideIcon(Copy, { size: 13 }), document.createTextNode('Copy'));
-                copyButton.addEventListener('click', async () => {
+            const labelEl = document.createElement('p');
+            labelEl.className = 'settings-row-title';
+            labelEl.textContent = field.label;
+
+            const valEl = document.createElement('p');
+            valEl.className = 'settings-folder-path';
+            valEl.textContent = field.value;
+            textCol.append(labelEl, valEl);
+            row.appendChild(textCol);
+
+            if (field.copyable) {
+                const copyBtn = document.createElement('button');
+                copyBtn.type = 'button';
+                copyBtn.className = 'settings-open-button settings-copy-button';
+                copyBtn.append(createLucideIcon(Copy, { size: 13 }), document.createTextNode('Copy'));
+                copyBtn.addEventListener('click', async () => {
                     try {
-                        await navigator.clipboard.writeText(item.value);
-                        // Find the copy label to show temporary confirmation.
-                        const labelNode = copyButton.lastChild;
-                        // Give immediate feedback after copying a device value.
-                        if (labelNode) labelNode.textContent = 'Copied';
+                        await navigator.clipboard.writeText(field.value);
+                        const txt = copyBtn.lastChild;
+                        if (txt) txt.textContent = 'Copied';
                         window.setTimeout(() => {
-                            if (labelNode) labelNode.textContent = 'Copy';
+                            if (txt) txt.textContent = 'Copy';
                         }, 1500);
                     } catch {
-                        // Clipboard unavailable in restricted contexts
+                        // Clipboard blocked in restricted context.
                     }
                 });
-                row.appendChild(copyButton);
+                row.appendChild(copyBtn);
             }
             content.appendChild(row);
         }
-    } catch (loadError) {
-        // Show a message when the current device information cannot be loaded.
-        const errorRow = document.createElement('div');
-        errorRow.className = 'settings-row settings-row-info';
-        errorRow.textContent = `Cannot load device details: ${loadError}`;
-        content.appendChild(errorRow);
+    } catch (err) {
+        const errRow = document.createElement('div');
+        errRow.className = 'settings-row settings-row-info';
+        errRow.textContent = `Cannot load device details: ${err}`;
+        content.appendChild(errRow);
     }
 }
 
