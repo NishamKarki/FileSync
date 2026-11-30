@@ -76,6 +76,7 @@ func GetAvailableFilePath(
 
 		// Same contents means that it is already synced
 		if sameFileOpened {
+			// Return the existing path so the import can reuse the identical copy.
 			return destinationFilePath, true
 		}
 

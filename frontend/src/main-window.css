@@ -2,22 +2,39 @@
 
 /* FileSync Desktop Utility Styles — calm obsidian-slate elevation, 1px hairlines, Lucide strokes, native popover & tactile press physics */
 :root {
+    /* Set the initial width before the saved resize preference loads. */
     --sidebar-width: 220px;
+    /* Use the darkest background for the workspace canvas. */
     --bg-base: #0c0e12;
+    /* Give the sidebar its own background. */
     --bg-rail: #101319;
+    /* Set the surface color for panels and cards. */
     --bg-surface: #13161d;
+    /* Use a lighter surface for controls that sit above panels. */
     --bg-elevated: #181c25;
+    /* Add a faint highlight on hover. */
     --bg-hover: color-mix(in srgb, #ffffff 3.5%, transparent);
+    /* Set the standard divider color. */
     --border-hairline: rgba(255, 255, 255, 0.08);
+    /* Use a softer divider for low-emphasis boundaries. */
     --border-faint: rgba(255, 255, 255, 0.06);
+    /* Keep titles and important labels readable on dark surfaces. */
     --text-primary: #f3f4f6;
+    /* Set the color for secondary labels and supporting text. */
     --text-secondary: #d1d5db;
+    /* Use a muted color for hints and metadata. */
     --text-muted: #9ca3af;
+    /* Reserve the faintest text color for low-emphasis details. */
     --text-quaternary: #6b7280;
+    /* Mark primary actions and selected controls with blue. */
     --accent-blue: #3b82f6;
+    /* Brighten primary actions when the pointer hovers. */
     --accent-blue-hover: color-mix(in srgb, #3b82f6 86%, #ffffff);
+    /* Indicate healthy or online states. */
     --accent-green: #10b981;
+    /* Highlight warnings and conflicts. */
     --accent-amber: #f59e0b;
+    /* Mark errors and destructive actions. */
     --accent-red: #ef4444;
     color-scheme: dark;
     color: var(--text-primary);
@@ -112,6 +129,7 @@ input[type="radio"]:checked::before {
 ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.24); }
 
 /* Desktop Utility Shell (100vh, 220px fixed sidebar) */
+/* Split the desktop window into the sidebar and workspace. */
 .app-shell {
     display: grid;
     grid-template-columns: var(--sidebar-width) 6px minmax(0, 1fr);
@@ -131,6 +149,7 @@ input[type="radio"]:checked::before {
     min-height: 0;
     overflow-y: auto;
 }
+/* Give the pointer a narrow handle for resizing the sidebar. */
 .sidebar-resize-handle {
     position: relative;
     z-index: 2;
@@ -206,6 +225,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     border-color: var(--border-hairline);
     background: var(--bg-surface);
 }
+/* Keep navigation icons aligned with their labels. */
 .nav-icon-slot {
     display: grid;
     place-items: center;
@@ -268,6 +288,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 }
 .local-node-card:hover { border-color: rgba(255, 255, 255, 0.2); background: var(--bg-elevated); }
 .local-node-card:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
+/* Keep the sidebar activity header above the scrolling updates. */
 .sidebar .sidebar-activity-card {
     width: 100%;
     display: flex;
@@ -283,6 +304,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar .sidebar-activity-card + .local-node-card { margin-top: 10px; }
 .sidebar .sidebar-activity-card .activity-title-group { font-size: 10.5px; }
 .sidebar .sidebar-activity-card #recent-activity { padding: 7px 8px; font-size: 11px; }
+/* Scroll the updates inside the Live Activity card. */
 .sidebar .sidebar-activity-card .activity-body {
     flex: 1;
     min-height: 0;
@@ -327,6 +349,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 }
 
 /* Main Workspace */
+/* Allow each workspace view to manage its own overflow. */
 .workspace-shell {
     min-width: 0;
     height: 100vh;
@@ -374,6 +397,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     overflow: auto;
 }
 
+/* Highlight the connection warning without shifting the navigation. */
 .connection-banner {
     display: flex;
     align-items: center;
@@ -445,6 +469,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sync-folder-hint strong { color: var(--text-muted); font-weight: 500; }
 
 .file-details {
+    /* Mark this region as a native file drop target for Wails. */
     --wails-drop-target: drop;
     position: relative;
     display: flex;
@@ -520,6 +545,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .file-filter-menu summary:hover { border-color: rgba(255, 255, 255, 0.18); color: var(--text-primary); }
 .file-filter-menu[open] summary { border-color: color-mix(in srgb, var(--accent-blue) 70%, var(--border-hairline)); color: var(--text-primary); }
 .file-filter-menu:not([open]) > .file-filter-popover { display: none; }
+/* Position filters next to their trigger in the file toolbar. */
 .file-filter-popover {
     position: absolute;
     top: calc(100% + 7px);
@@ -552,6 +578,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .file-filter-popover select:focus-visible,
 .custom-date-range input:focus-visible,
 .filter-dropdown-trigger:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
+/* Keep the native filter value available while the custom menu is shown. */
 .filter-native-select {
     position: absolute;
     width: 1px;
@@ -684,6 +711,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     max-height: none !important;
     overflow: auto;
 }
+/* Show refresh feedback over the file list without replacing the toolbar. */
 .file-refresh-overlay {
     position: absolute;
     inset: 0;
@@ -858,10 +886,25 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     border-radius: 8px;
     background: var(--bg-surface);
 }
-.transfer-progress-panel {
+/* Limit the visible transfer cards and scroll any additional cards. */
+.transfer-progress-list {
+    /* Set a shared card height for the transfer list. */
+    --transfer-card-height: 52px;
+    /* Keep consistent spacing between transfer cards. */
+    --transfer-card-gap: 6px;
     grid-column: 1 / -1;
     display: grid;
-    grid-template-columns: minmax(160px, 0.5fr) minmax(160px, 1fr) auto;
+    gap: var(--transfer-card-gap);
+    max-height: calc(3 * var(--transfer-card-height) + 2 * var(--transfer-card-gap));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+}
+.queued-transfer-cards { display: contents; }
+.transfer-progress-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 0.5fr) minmax(0, 1fr) auto;
+    height: var(--transfer-card-height);
     align-items: center;
     gap: 10px;
     padding: 8px 10px;
@@ -869,6 +912,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     border-radius: 7px;
     background: color-mix(in srgb, var(--accent-blue) 6%, var(--bg-base));
 }
+.transfer-progress-panel-queued { grid-template-columns: minmax(0, 0.5fr) minmax(0, 1fr); }
 .transfer-progress-copy { display: grid; gap: 2px; min-width: 0; }
 .transfer-progress-copy strong { overflow: hidden; color: var(--text-primary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .transfer-progress-copy span { overflow: hidden; color: var(--text-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1095,6 +1139,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 #transfer-error-details,
 #connection-help details { margin-top: 8px; min-width: 0; font-size: 12px; color: var(--text-muted); }
 #transfer-error-text,
+/* Wrap connection diagnostics inside the status card. */
 #connection-help pre {
     max-width: 100%;
     margin: 6px 0 0;
@@ -1130,6 +1175,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     flex-direction: column;
     height: 100%;
 }
+/* Keep the role choices in the same row when space allows. */
 .role-options {
     grid-column: 1 / -1;
     display: grid;
@@ -1160,6 +1206,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     background: var(--bg-base);
     cursor: pointer;
 }
+/* Use the checked input to style the selected role. */
 .role-card:has(input:checked) {
     border-color: var(--accent-blue);
     background: color-mix(in srgb, var(--accent-blue) 9%, transparent);
@@ -1238,6 +1285,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .registered-devices-section { margin-top: 12px; }
 .registered-devices-status { color: #60a5fa; font-variant-numeric: tabular-nums; }
 .refresh-button.is-refreshing .refresh-icon { animation: spinRefresh 0.7s linear infinite; }
+/* Give the registered devices list its own scroll area. */
 #connected-devices {
     max-height: 560px;
     padding-right: 6px;
@@ -1319,6 +1367,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
     font-variant-numeric: tabular-nums;
     margin-right: auto;
 }
+/* Group log severity filters and allow them to wrap. */
 .log-filter-group {
     display: inline-flex;
     align-items: center;

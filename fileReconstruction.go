@@ -134,6 +134,7 @@ func (app *App) reconstructStoredFile(fileName string, metadata *network.FileMet
 	// Store the valid chunk files found inside the folder.
 	var storedChunks []StoredChunk
 
+	// Inspect the cache entries before sorting them by chunk number.
 	for index := 0; index < len(chunkFolderContents); index++ {
 
 		chunkFolderEntry := chunkFolderContents[index]
@@ -451,6 +452,7 @@ func (app *App) recoverMissingChunksFromPeers(fileName string) error {
 		hash  string
 	}
 	var expectedChunks []expectedChunk
+	// Read the expected chunk indexes and hashes from the saved version.
 	for chunkRows.Next() {
 		var chunkRecord expectedChunk
 		if chunkScanError := chunkRows.Scan(&chunkRecord.index, &chunkRecord.hash); chunkScanError != nil {
@@ -463,6 +465,7 @@ func (app *App) recoverMissingChunksFromPeers(fileName string) error {
 	}
 
 	// Download any chunk that is missing or no longer matches its recorded hash.
+	// Recover each chunk whose local copy is missing or fails verification.
 	for _, chunkRecord := range expectedChunks {
 		chunkPath := filepath.Join(app.chunkStoragePath, fileName, fmt.Sprintf("chunk_%d.chunk", chunkRecord.index))
 		storedHash, chunkHashError := hashStoredFile(chunkPath)

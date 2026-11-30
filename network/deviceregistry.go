@@ -56,21 +56,34 @@ type RegistrationStatus struct {
 type RegistrationState string
 
 const (
+	// Show that no coordinator has been configured on this device.
 	RegistrationNotConfigured RegistrationState = "not-configured"
+	// Ask the user for a pairing code before registration can proceed.
 	RegistrationPairingNeeded RegistrationState = "pairing-required"
+	// Show that registration is currently in progress.
 	RegistrationRegistering   RegistrationState = "registering"
+	// Mark the device as registered after the coordinator accepts it.
 	RegistrationRegistered    RegistrationState = "registered"
+	// Show that an existing registration is attempting to reconnect.
 	RegistrationReconnecting  RegistrationState = "reconnecting"
+	// Show that the coordinator revoked this device's registration.
 	RegistrationRevoked       RegistrationState = "revoked"
 )
 
 const (
+	// Tell the client a pairing code is required.
 	coordinatorErrorPairingRequired = "PAIRING_REQUIRED"
+	// Tell the client the submitted code was not accepted.
 	coordinatorErrorPairingInvalid  = "PAIRING_INVALID"
+	// Tell the client its pairing attempts are temporarily blocked.
 	coordinatorErrorPairingBlocked  = "PAIRING_BLOCKED"
+	// Tell the client the coordinator has revoked its registration.
 	coordinatorErrorDeviceRevoked   = "DEVICE_REVOKED"
+	// Report a request that failed device authentication.
 	coordinatorErrorAuthentication  = "AUTHENTICATION_FAILED"
+	// Report an unreachable or unresponsive coordinator.
 	coordinatorErrorUnavailable     = "COORDINATOR_UNAVAILABLE"
+	// Ask the user to review trust when the coordinator identity changes.
 	coordinatorErrorIdentityChanged = "COORDINATOR_IDENTITY_CHANGED"
 )
 
@@ -87,12 +100,14 @@ type coordinatorError struct {
 // Rabindra Neupane
 // Error returns the readable coordinator failure message.
 func (failure *coordinatorError) Error() string {
+	// Return the user-facing explanation for the coordinator error.
 	return failure.Message
 }
 
 // Rabindra Neupane
 // writeCoordinatorError sends a bounded JSON error that clients can classify safely.
 func writeCoordinatorError(responseWriter http.ResponseWriter, failure *coordinatorError) {
+	// Send the coordinator error details as JSON with the matching HTTP status.
 	responseWriter.Header().Set("Content-Type", "application/json")
 	responseWriter.WriteHeader(failure.StatusCode)
 	_ = json.NewEncoder(responseWriter).Encode(failure)
@@ -189,6 +204,7 @@ func newDeviceToken() (string, error) {
 // Rabindra Neupane
 // OpenDeviceRegistry keeps keys and certificates in the user's private OS config directory and starts registration.
 func OpenDeviceRegistry(applicationContext context.Context, database *sql.DB, _ string, serverPort int) (*DeviceRegistry, error) {
+	// Resolve the standard configuration directory before opening the registry.
 	configDirectory, configDirectoryError := defaultSecurityConfigDir()
 	if configDirectoryError != nil {
 		return nil, configDirectoryError
@@ -209,6 +225,7 @@ func OpenDeviceRegistryWithConfigDir(applicationContext context.Context, databas
 	deviceSettings := DeviceSettings{}
 	settingsData, settingsReadingError := os.ReadFile(settingsPath)
 	if settingsReadingError == nil {
+		// Read the saved device identity and role before starting the registry.
 		if settingsDecodingError := json.Unmarshal(settingsData, &deviceSettings); settingsDecodingError != nil {
 			return nil, fmt.Errorf("read device settings: %w", settingsDecodingError)
 		}
@@ -309,6 +326,7 @@ func OpenDeviceRegistryWithConfigDir(applicationContext context.Context, databas
 
 // SetChunkFileIndex associates the registry with the application's accepted chunk index.
 func (registry *DeviceRegistry) SetChunkFileIndex(index *ChunkFileIndex) {
+	// Check that the registry exists before replacing its chunk index.
 	if registry == nil {
 		return
 	}
@@ -319,6 +337,7 @@ func (registry *DeviceRegistry) SetChunkFileIndex(index *ChunkFileIndex) {
 
 // ChunkFileIndex returns the configured chunk file index, if any.
 func (registry *DeviceRegistry) ChunkFileIndex() *ChunkFileIndex {
+	// Return no chunk index when the registry is unavailable.
 	if registry == nil {
 		return nil
 	}
@@ -330,6 +349,7 @@ func (registry *DeviceRegistry) ChunkFileIndex() *ChunkFileIndex {
 // Rabindra Neupane
 // saveSettingsLocked writes settings through a temporary file so partial writes never damage device identity.
 func (registry *DeviceRegistry) saveSettingsLocked(settings DeviceSettings) error {
+	// Copy the settings so protecting the stored key leaves the live key available.
 	diskSettings := settings
 	if diskSettings.RegistrationKey != "" {
 		protectedKey, protectError := protectLocalSecret([]byte(diskSettings.RegistrationKey))
@@ -447,6 +467,7 @@ func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress
 	// Reset registration state so the background service registers again.
 	previousRegistrationState := registry.registrationState
 	registry.settings = updatedSettings
+	// Load or create the credentials needed to serve as coordinator.
 	if isCoordinator {
 		if coordinatorPKIError := registry.ensureCoordinatorPKILocked(); coordinatorPKIError != nil {
 			return coordinatorPKIError
@@ -634,6 +655,7 @@ func (registry *DeviceRegistry) registrationHandler(responseWriter http.Response
 // Rabindra Neupane
 // loadAuthorizationSnapshotLocked reads all active and revoked device IDs so peers stay synced.
 func (registry *DeviceRegistry) loadAuthorizationSnapshotLocked() ([]string, []string) {
+	// Prepare independent lists for authorized and revoked IDs.
 	authorizedList := make([]string, 0)
 	revokedList := make([]string, 0)
 	if registry.database == nil {
@@ -669,6 +691,7 @@ func (registry *DeviceRegistry) loadAuthorizationSnapshotLocked() ([]string, []s
 // Rabindra Neupane
 // applyAuthorizationSnapshot updates this peer's local allowed and revoked device lists.
 func (registry *DeviceRegistry) applyAuthorizationSnapshot(authorizedIDs, revokedIDs []string) {
+	// Replace the authorization snapshot under the registry lock.
 	registry.mutex.Lock()
 	defer registry.mutex.Unlock()
 	if authorizedIDs != nil {
@@ -688,7 +711,9 @@ func (registry *DeviceRegistry) applyAuthorizationSnapshot(authorizedIDs, revoke
 	}
 }
 
+// onlinePeerTargetsLocked gathers reachable sync targets while the registry lock is held.
 func (registry *DeviceRegistry) onlinePeerTargetsLocked() []Device {
+	// Start with an empty destination list before querying for online peers.
 	onlinePeers := make([]Device, 0)
 	if registry.database == nil || !registry.settings.Coordinator {
 		return onlinePeers
@@ -718,6 +743,7 @@ func (registry *DeviceRegistry) onlinePeerTargetsLocked() []Device {
 // Rabindra Neupane
 // pushRevocationToPeers notifies online peers right away when a device is revoked.
 func (registry *DeviceRegistry) pushRevocationToPeers(peers []Device, authorizedIDs, revokedIDs []string) {
+	// Skip sending a revocation notice when there are no peers to receive it.
 	if len(peers) == 0 {
 		return
 	}
@@ -762,6 +788,7 @@ func (registry *DeviceRegistry) pushRevocationToPeers(peers []Device, authorized
 // Rabindra Neupane
 // revocationsHandler saves revocation updates pushed directly by our pinned coordinator.
 func (registry *DeviceRegistry) revocationsHandler(responseWriter http.ResponseWriter, httpRequest *http.Request) {
+	// Accept only POST requests for revocation updates.
 	if httpRequest.Method != http.MethodPost {
 		responseWriter.Header().Set("Allow", http.MethodPost)
 		http.Error(responseWriter, "Only POST requests are allowed", http.StatusMethodNotAllowed)

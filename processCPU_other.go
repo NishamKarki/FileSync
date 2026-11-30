@@ -14,6 +14,7 @@ func processCPUTime() time.Duration {
 	// Read the current process resource usage from the operating system.
 	var resourceUsage syscall.Rusage
 	if resourceUsageError := syscall.Getrusage(syscall.RUSAGE_SELF, &resourceUsage); resourceUsageError != nil {
+		// Use zero when the operating system cannot report process CPU time.
 		return 0
 	}
 	// Combine user-mode and system-mode CPU time.

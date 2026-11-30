@@ -22,6 +22,7 @@ func main() {
 		Title:  "FileSync",
 		Width:  920,
 		Height: 700,
+		// Serve the compiled frontend from the embedded assets.
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
@@ -32,8 +33,10 @@ func main() {
 			CSSDropProperty: "--wails-drop-target",
 			CSSDropValue:    "drop",
 		},
+		// Register the callbacks that own the app's startup and cleanup.
 		OnStartup:  app.startup,
 		OnShutdown: app.shutdown,
+		// Expose the app methods the frontend calls through Wails.
 		Bind: []interface{}{
 			app,
 		},

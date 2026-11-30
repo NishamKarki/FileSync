@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -52,6 +53,13 @@ type Chunk struct {
 
 // ChunkFile divides a file into fixed blocks and hashes each block for comparison.
 func (app *App) ChunkFile(filePath string) ([]Chunk, error) {
+	// Keep standalone chunking available for callers that do not own a transfer.
+	return app.chunkFileContext(context.Background(), filePath, nil)
+}
+
+// Rabindra Neupane
+// chunkFileContext stops between reads and reports the number of bytes hashed.
+func (app *App) chunkFileContext(ctx context.Context, filePath string, progress func(int64)) ([]Chunk, error) {
 	// Read the active size once so every block in this snapshot is consistent.
 	activeChunkSize := app.effectiveChunkSize()
 	// Collect the ordered chunks created from the file.
@@ -71,8 +79,14 @@ func (app *App) ChunkFile(filePath string) ([]Chunk, error) {
 
 	// Start chunk numbering at zero for stable storage and transfer indexes.
 	chunkIndex := 0
+	var bytesHashed int64
 
+	// Read successive blocks until the snapshot reaches the end of the file.
 	for {
+		// Stop before reading or hashing another block after cancellation.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 
 		// Allocate one reusable-size buffer for the next file block.
 		chunkBuffer := make(
@@ -116,14 +130,11 @@ func (app *App) ChunkFile(filePath string) ([]Chunk, error) {
 				newChunk,
 			)
 
-			// Print chunk details for transfer diagnostics.
-			fmt.Println(
-				"Chunk:",
-				chunkIndex,
-				"\nBytes read:",
-				totalBytesRead,
-			)
-
+			// Report aggregate work instead of printing thousands of per-chunk lines.
+			bytesHashed += int64(totalBytesRead)
+			if progress != nil {
+				progress(bytesHashed)
+			}
 			chunkIndex++
 		}
 
@@ -150,5 +161,5 @@ func (app *App) ChunkFile(filePath string) ([]Chunk, error) {
 		len(fileChunks),
 	)
 
-	return fileChunks, nil
+	return fileChunks, ctx.Err()
 }

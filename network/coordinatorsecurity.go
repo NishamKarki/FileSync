@@ -17,14 +17,23 @@ import (
 )
 
 const (
+	// Identify the device claiming to have signed a request.
 	deviceIDHeader       = "X-FileSync-Device-ID"
+	// Carry the request time used to check freshness.
 	timestampHeader      = "X-FileSync-Timestamp"
+	// Carry the unique value used to reject repeated requests.
 	nonceHeader          = "X-FileSync-Nonce"
+	// Carry the proof that a device signed the request.
 	signatureHeader      = "X-FileSync-Signature"
+	// Allow a small difference between the devices' clocks.
 	requestTimeSkew      = 30 * time.Second
+	// Keep used nonce values until they can no longer be reused.
 	nonceLifetime        = 2 * time.Minute
+	// Limit how long a coordinator pairing code stays active.
 	pairingLifetime      = 2 * time.Minute
+	// Count failures within five minutes of the first attempt.
 	pairingFailureWindow = 5 * time.Minute
+	// Block further pairing attempts for five minutes after too many failures.
 	pairingBlockDuration = 5 * time.Minute
 )
 
@@ -146,6 +155,7 @@ func (registry *DeviceRegistry) rememberRequestNonce(principal string, nonce str
 	registry.mutex.Lock()
 	defer registry.mutex.Unlock()
 	now := time.Now()
+	// Drop expired nonces before testing whether the current one was used.
 	for nonceKey, expiry := range registry.usedNonces {
 		if !expiry.After(now) {
 			delete(registry.usedNonces, nonceKey)

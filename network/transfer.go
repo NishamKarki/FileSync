@@ -86,6 +86,7 @@ func cacheVerifiedTransfer(root, staging string, metadata FileMetadata, chunkInd
 	}
 
 	// Verify and copy each staged chunk into reusable local storage.
+	// Use the manifest order to name and verify each cached block.
 	for chunkIndex := range metadata.ChunkHashes {
 		chunkName := fmt.Sprintf("chunk_%d.chunk", chunkIndex)
 		stagedChunk := filepath.Join(staging, metadata.FileName, chunkName)

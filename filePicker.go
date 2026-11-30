@@ -40,11 +40,13 @@ func (app *App) AddFiles() (*FileImportResult, error) {
 
 // AddDroppedFilesToFolder imports dropped files or folders into a target subfolder inside Synced Files.
 func (app *App) AddDroppedFilesToFolder(selectedFilePaths []string, targetFolderRelPath string) *FileImportResult {
+	// Reuse the normal import flow with the dropped paths and target folder.
 	return app.importPathsIntoFolder(selectedFilePaths, targetFolderRelPath)
 }
 
 // AddFolder opens a native folder picker and copies the selected folder into Synced Files.
 func (app *App) AddFolder() (*FileImportResult, error) {
+	// Let the user choose a source directory in the native dialog.
 	selectedFolderPath, folderDialogError := runtime.OpenDirectoryDialog(app.ctx, runtime.OpenDialogOptions{
 		Title: "Select a folder to add to FileSync",
 	})
@@ -67,6 +69,7 @@ func (app *App) CreateSyncFolder(relativeFolderPath string) error {
 		return fmt.Errorf("enter a valid folder name")
 	}
 	targetDir := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRelPath))
+	// Create the requested folder and any missing parent folders.
 	if mkdirError := os.MkdirAll(targetDir, 0755); mkdirError != nil {
 		return fmt.Errorf("create folder %s: %w", cleanRelPath, mkdirError)
 	}
@@ -176,6 +179,7 @@ func (app *App) MoveSyncedEntry(sourceRelPath string, targetFolderRelPath string
 	if _, existErr := os.Stat(destFull); existErr == nil {
 		ext := filepath.Ext(baseName)
 		stem := strings.TrimSuffix(baseName, ext)
+		// Try numbered names when the move target is already taken.
 		for index := 1; ; index++ {
 			candidate := filepath.Join(targetDirFull, fmt.Sprintf("%s (%d)%s", stem, index, ext))
 			if _, checkErr := os.Stat(candidate); os.IsNotExist(checkErr) {
@@ -245,6 +249,7 @@ func (app *App) importPathsIntoFolder(selectedPaths []string, targetFolderRelPat
 		}
 	}
 
+	// Import each selected path independently so one failure can be reported on its own.
 	for _, selectedPath := range selectedPaths {
 		info, statErr := os.Stat(selectedPath)
 		if statErr != nil {
@@ -290,9 +295,11 @@ func (app *App) importPathsIntoFolder(selectedPaths []string, targetFolderRelPat
 	return result
 }
 
+// importDirectoryTree recreates an imported folder tree and collects its file paths.
 func (app *App) importDirectoryTree(sourceDir string, destParent string) (string, []string, error) {
 	folderName := filepath.Base(sourceDir)
 	destFolder := filepath.Join(destParent, folderName)
+	// Create a matching folder before copying its contents.
 	if mkdirErr := os.MkdirAll(destFolder, 0755); mkdirErr != nil {
 		return "", nil, mkdirErr
 	}
@@ -333,7 +340,9 @@ func (app *App) importDirectoryTree(sourceDir string, destParent string) (string
 	return filepath.ToSlash(relFolder), importedFiles, walkErr
 }
 
+// addSelectedFileToDir copies a selected file into the requested workspace folder.
 func (app *App) addSelectedFileToDir(selectFilePath string, targetDir string) string {
+	// Create the destination directory before choosing a safe file name.
 	if mkdirErr := os.MkdirAll(targetDir, 0755); mkdirErr != nil {
 		return ""
 	}
@@ -470,7 +479,9 @@ type WorkspaceFolderInfo struct {
 	SizeBytes int64  `json:"sizeBytes"`
 }
 
+// calculateDirectoryBytes adds up the sizes of files under a folder.
 func calculateDirectoryBytes(dirPath string) int64 {
+	// Accumulate the sizes of files found below this directory.
 	var total int64
 	_ = filepath.WalkDir(dirPath, func(_ string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -484,7 +495,9 @@ func calculateDirectoryBytes(dirPath string) int64 {
 	return total
 }
 
+// workspaceFolderList returns the app folders and their sizes for Settings.
 func (app *App) workspaceFolderList() ([]WorkspaceFolderInfo, error) {
+	// Wait for the workspace to be initialized before resolving its folders.
 	if app.syncFolderPath == "" {
 		return nil, fmt.Errorf("Synced Files is not ready")
 	}
@@ -509,6 +522,7 @@ func (app *App) workspaceFolderList() ([]WorkspaceFolderInfo, error) {
 
 // GetWorkspaceFolders returns the 6 FileSync directories, their local paths, and disk usage.
 func (app *App) GetWorkspaceFolders() ([]WorkspaceFolderInfo, error) {
+	// Load the app folder list before calculating sizes.
 	folders, err := app.workspaceFolderList()
 	if err != nil {
 		return nil, err
@@ -521,6 +535,7 @@ func (app *App) GetWorkspaceFolders() ([]WorkspaceFolderInfo, error) {
 
 // OpenWorkspaceFolder opens one allowlisted FileSync directory in the OS file manager.
 func (app *App) OpenWorkspaceFolder(folderKey string) error {
+	// Look up the supported app folders before resolving the selected one.
 	folders, err := app.workspaceFolderList()
 	if err != nil {
 		return err
@@ -551,11 +566,13 @@ func (app *App) OpenWorkspaceFolder(folderKey string) error {
 // Rabindra Neupane
 // OpenSyncedFilesFolder opens the local FileSync working folder in the native file manager.
 func (app *App) OpenSyncedFilesFolder() error {
+	// Open the watched folder using the same action as Folder Settings.
 	return app.OpenWorkspaceFolder("synced")
 }
 
 // SaveSyncedFileToComputer copies one workspace file (or zips a workspace folder) to a location chosen by the user.
 func (app *App) SaveSyncedFileToComputer(fileName string) (string, error) {
+	// Validate the selected path before opening the native Save dialog.
 	cleanRelPath, pathError := validateSyncedRelativePath(fileName)
 	if pathError != nil {
 		return "", fmt.Errorf("select a valid file or folder name")
@@ -629,6 +646,7 @@ func (app *App) SaveSyncedFileToComputer(fileName string) (string, error) {
 // writeFolderZipToComputer writes a complete ZIP before publishing it.
 func writeFolderZipToComputer(sourceDir string, destinationZipPath string, requireAllEntries bool) error {
 	destinationDirectory := filepath.Dir(destinationZipPath)
+	// Stage the ZIP in a temporary file before exposing the download.
 	temporaryFile, temporaryFileError := os.CreateTemp(destinationDirectory, ".filesync-zip-*")
 	if temporaryFileError != nil {
 		return temporaryFileError
@@ -706,6 +724,7 @@ func writeFolderZipToComputer(sourceDir string, destinationZipPath string, requi
 	if closeFileErr != nil {
 		return closeFileErr
 	}
+	// Publish the completed export after its contents have been written.
 	return os.Rename(temporaryPath, destinationZipPath)
 }
 

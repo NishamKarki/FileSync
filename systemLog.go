@@ -30,6 +30,7 @@ func (app *App) emitSystemLog(level, source, message string) {
 	// Emit only milestone-level information; callers avoid secrets and per-chunk messages.
 	runtime.EventsEmit(app.ctx, "system-log", SystemLogEvent{
 		Level:   level,
+		// Trim the source label so the log can display it consistently.
 		Source:  strings.TrimSpace(source),
 		Message: message,
 	})

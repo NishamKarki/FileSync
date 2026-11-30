@@ -41,6 +41,7 @@ func (app *App) FileWatcher(syncFolderPath string) error {
 	// Constantly listen for file system events
 	// Checks for event changes
 	go func() {
+		// Process filesystem events until the watcher closes its event stream.
 		for fileWatcherEvent := range fileWatcher.Events {
 			app.HandleFileEvent(fileWatcherEvent)
 		}

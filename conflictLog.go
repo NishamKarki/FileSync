@@ -70,6 +70,7 @@ func ListOpenConflicts(database *sql.DB) ([]ConflictRecord, error) {
 
 	// Read every open conflict into a frontend-safe record.
 	openConflicts := make([]ConflictRecord, 0)
+	// Scan the unresolved rows in display order.
 	for conflictRows.Next() {
 		// Scan the current database row into one conflict record.
 		var conflict ConflictRecord

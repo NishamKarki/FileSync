@@ -21,8 +21,11 @@ func (app *App) GetConflicts() ([]ConflictRecord, error) {
 
 // The three choices the conflict window can send
 const (
+	// Keep the local file when the user chooses their version.
 	KeepMineChoice    = "keep-mine"
+	// Install the incoming file when the user chooses the other version.
 	UseIncomingChoice = "use-incoming"
+	// Preserve both versions as separate files.
 	KeepBothChoice    = "keep-both"
 )
 
@@ -69,6 +72,7 @@ func (app *App) ResolveConflict(conflictID int64, choice string) (ConflictResolu
 
 	// Carry out the requested file action and prepare its user message.
 	var resultMessage string
+	// Run the selected resolution before marking the conflict as handled.
 	switch choice {
 
 	case KeepMineChoice:

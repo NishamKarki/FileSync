@@ -13,6 +13,7 @@ type FileMetadata struct {
 	FileID      string   `json:"fileId"`
 	FileName    string   `json:"fileName"`
 	Version     int      `json:"version"`
+	// Keep chunk size and hashes together so the receiver can check each block.
 	FileSize    int64    `json:"fileSize"`
 	ChunkSize   int64    `json:"chunkSize"`
 	ChunkHashes []string `json:"chunkHashes"`
@@ -66,6 +67,7 @@ type Device struct {
 	CoordinatorID string `json:"coordinatorId,omitempty"`
 	CAFingerprint string `json:"caFingerprint,omitempty"`
 	DeviceName    string `json:"name"`
+	// Keep peer connection details together for display and transfer selection.
 	DeviceIP      string `json:"ip"`
 	DevicePort    int    `json:"port"`
 	DeviceOnline  bool   `json:"online"`

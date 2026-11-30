@@ -34,6 +34,7 @@ func (app *App) recordDetectedConflict(metadata network.FileMetadata, localHash 
 	}
 
 	// Tests do not have an active Wails event context.
+	// Notify the frontend when FileSync has an active event context.
 	if app.ctx != nil && app.ctx.Value("events") != nil {
 		runtime.EventsEmit(app.ctx, "conflict-detected", metadata.FileName)
 	}

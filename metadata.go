@@ -56,6 +56,7 @@ func InitDatabase(syncFolderPath string) (*sql.DB, error) {
 	}
 
 	// Santosh Tripathee's conflict metadata migrations, integrated with the registry.
+	// Apply missing columns so databases from older installs can still open.
 	for _, column := range [][2]string{{"file_versions", "content_hash"}, {"files", "last_synced_hash"}, {"files", "archived_at"}} {
 		if metadataColumnMigrationError := addColumnIfMissing(database, column[0], column[1], "TEXT"); metadataColumnMigrationError != nil {
 			database.Close()

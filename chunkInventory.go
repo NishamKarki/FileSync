@@ -30,6 +30,7 @@ func (app *App) reportLocalChunkInventory() error {
 
 	// Hash each stored chunk and keep each content identity only once.
 	uniqueHashes := make(map[string]struct{})
+	// Walk each file's cache folder to find chunks held on this device.
 	for _, fileFolder := range fileFolders {
 		// Ignore transfer staging and non-folder entries because they are not accepted chunks.
 		if !fileFolder.IsDir() || fileFolder.Name() == ".transfers" {
@@ -40,6 +41,7 @@ func (app *App) reportLocalChunkInventory() error {
 		if chunkFolderReadingError != nil {
 			return fmt.Errorf("read chunk folder %s: %w", fileFolder.Name(), chunkFolderReadingError)
 		}
+		// Read cached chunks so the inventory reflects the current bytes.
 		for _, chunkFile := range chunkFiles {
 			// Report only the normal chunk files produced by FileSync.
 			if chunkFile.IsDir() || !strings.HasSuffix(chunkFile.Name(), ".chunk") {
@@ -55,6 +57,7 @@ func (app *App) reportLocalChunkInventory() error {
 
 	// Use stable ordering so identical inventories produce predictable requests.
 	chunkHashes := make([]string, 0, len(uniqueHashes))
+	// Turn the hash set into a list without duplicate entries.
 	for chunkHash := range uniqueHashes {
 		chunkHashes = append(chunkHashes, chunkHash)
 	}
@@ -109,6 +112,7 @@ func (app *App) FetchMissingChunkFromPeers(requestContext context.Context, fileN
 
 	// Stage the verified bytes first so a partial chunk never appears in cache.
 	fileChunkDirectory := filepath.Join(app.chunkStoragePath, fileName)
+	// Create the cache folder for the file being rebuilt.
 	if directoryCreationError := os.MkdirAll(fileChunkDirectory, 0755); directoryCreationError != nil {
 		return fmt.Errorf("create missing chunk directory: %w", directoryCreationError)
 	}
@@ -128,6 +132,7 @@ func (app *App) FetchMissingChunkFromPeers(requestContext context.Context, fileN
 
 	// Move the verified chunk into place and update our local chunk index.
 	finalChunkPath := filepath.Join(fileChunkDirectory, fmt.Sprintf("chunk_%d.chunk", chunkIndex))
+	// Publish the verified chunk after the temporary write succeeds.
 	if chunkRenameError := os.Rename(temporaryChunkPath, finalChunkPath); chunkRenameError != nil {
 		return fmt.Errorf("install missing chunk: %w", chunkRenameError)
 	}

@@ -48,6 +48,7 @@ func CalculateFileChecksum(filePath string) (string, error) {
 			fileHasher.Sum(nil),
 		)
 
+	// Return the digest as hexadecimal so it can be stored with file metadata.
 	return fileChecksum, nil
 }
 

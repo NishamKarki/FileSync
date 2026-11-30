@@ -144,6 +144,7 @@ func ValidateRelativeFilePath(rawPath string) (string, error) {
 		return "", fmt.Errorf("relative file path must not start with /")
 	}
 	parts := strings.Split(rawPath, "/")
+	// Check each path segment before resolving it inside the workspace.
 	for _, part := range parts {
 		if part == "" || part == "." || part == ".." {
 			return "", fmt.Errorf("invalid relative file path segment")
@@ -220,6 +221,7 @@ func validateFileMetadata(metadata FileMetadata) error {
 // Rabindra Neupane
 // fileMetadataHandler returns metadata for one local file when an authorized peer asks to pull it.
 func fileMetadataHandler(metadataProvider func(string) (FileMetadata, error), registry *DeviceRegistry) http.HandlerFunc {
+	// Create a handler that serves metadata for a requested file.
 	return func(responseWriter http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodGet {
 			responseWriter.Header().Set("Allow", http.MethodGet)

@@ -6,9 +6,13 @@ package main
 type ConflictDecision string
 
 const (
+	// Skip resolution when the file contents already agree.
 	InSync       ConflictDecision = "in-sync"       // both devices have the same content
+	// Apply the remote version when the local copy is unchanged or missing.
 	AcceptRemote ConflictDecision = "accept-remote" // only the other device changed it
+	// Preserve a local edit when the remote version still matches the base.
 	KeepLocal    ConflictDecision = "keep-local"    // only this device changed it
+	// Keep both versions for review when their changes cannot be applied safely.
 	Conflict     ConflictDecision = "conflict"      // both changed it differently
 )
 
@@ -50,5 +54,6 @@ func DetectConflict(baseHash string, localHash string, remoteHash string) Confli
 	}
 
 	// Both devices changed the file from the same base, differently
+	// Keep both versions when each differs from the shared base.
 	return Conflict
 }

@@ -42,6 +42,7 @@ func (app *App) saveChunks(filePath string, chunks []Chunk) error {
 	}
 
 	// Process each chunk generated from the file
+	// Check whether each chunk already has a reusable copy on disk.
 	for index := 0; index < len(chunks); index++ {
 
 		chunk := chunks[index]

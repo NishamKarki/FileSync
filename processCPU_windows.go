@@ -23,6 +23,7 @@ func processCPUTime() time.Duration {
 	}
 	// Combine the two Windows FILETIME CPU counters.
 	totalSteps := filetimeSteps(kernelTime) + filetimeSteps(userTime)
+	// Convert the Windows counter from 100-nanosecond steps to a Go duration.
 	return time.Duration(totalSteps * 100)
 }
 

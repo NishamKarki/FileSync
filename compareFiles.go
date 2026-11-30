@@ -51,5 +51,6 @@ func CompareFiles(firstFilePath string, secondFilePath string) bool {
 	secondFileHash := secondFileHasher.Sum(nil)
 
 	// Return whether both complete file contents match.
+	// Compare the hashes to check byte equality regardless of file name.
 	return bytes.Equal(firstFileHash, secondFileHash)
 }

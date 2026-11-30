@@ -19,7 +19,9 @@ type groupSummary struct {
 	chunkRatio, prepare, transfer, total, cpu, storage, detection []float64
 }
 
+// main reads benchmark CSV logs and writes the summary reports.
 func main() {
+	// Read the log directory override before using the usual folder.
 	logDirectory := os.Getenv("FILESYNC_PERFORMANCE_LOG_DIR")
 	if logDirectory == "" {
 		logDirectory = "Performance Logs"
@@ -35,12 +37,14 @@ func main() {
 
 // fail prints the error to stderr and exits with a failure code.
 func fail(failureError error) {
+	// Print the error to standard error before exiting.
 	fmt.Fprintln(os.Stderr, "benchreport:", failureError)
 	os.Exit(1)
 }
 
 // loadSummaries reads sync and conflict CSV logs into grouped benchmark buckets.
 func loadSummaries(logDirectory string) (map[string]*groupSummary, error) {
+	// Collect the sync and conflict metrics in the same scenario map.
 	summaries := make(map[string]*groupSummary)
 	if syncReadError := readSyncMetrics(filepath.Join(logDirectory, "sync_metrics.csv"), summaries); syncReadError != nil && !os.IsNotExist(syncReadError) {
 		return nil, syncReadError
@@ -54,13 +58,16 @@ func loadSummaries(logDirectory string) (map[string]*groupSummary, error) {
 // mapHeaderIndexes maps CSV column names so old and new log formats both parse cleanly.
 func mapHeaderIndexes(headerRow []string) map[string]int {
 	columnIndexes := make(map[string]int, len(headerRow))
+	// Index CSV headers so the reader can find named columns.
 	for columnIndex, columnName := range headerRow {
 		columnIndexes[strings.TrimSpace(columnName)] = columnIndex
 	}
 	return columnIndexes
 }
 
+// columnValue reads the named column or falls back to its legacy position.
 func columnValue(row []string, columnIndexes map[string]int, columnName string, fallbackIndex int) string {
+	// Prefer a named field when the CSV provides one at a valid position.
 	if columnIndex, found := columnIndexes[columnName]; found && columnIndex < len(row) {
 		return row[columnIndex]
 	}
@@ -87,6 +94,7 @@ func readSyncMetrics(csvPath string, summaries map[string]*groupSummary) error {
 	}
 	columnIndexes := mapHeaderIndexes(rows[0])
 
+	// Group sync trials by their file size, edit location, chunk size, and mode.
 	for _, row := range rows[1:] {
 		if len(row) < 15 {
 			continue
@@ -138,6 +146,7 @@ func readConflictMetrics(csvPath string, summaries map[string]*groupSummary) err
 	if csvReadError != nil {
 		return csvReadError
 	}
+	// Collect conflict timings from each recorded trial.
 	for _, row := range rows[1:] {
 		if len(row) < 5 {
 			continue
@@ -162,6 +171,7 @@ func readConflictMetrics(csvPath string, summaries map[string]*groupSummary) err
 
 // parseScenarioName pulls the size and edit location out of names like bench_4MB_middle_trial1.bin.
 func parseScenarioName(fileName, fallbackSize string) (string, string) {
+	// Read the size and edit scenario from the benchmark filename.
 	nameParts := strings.Split(strings.TrimSuffix(fileName, filepath.Ext(fileName)), "_")
 	if len(nameParts) >= 3 && nameParts[0] == "bench" {
 		return nameParts[1], nameParts[2]
@@ -169,7 +179,9 @@ func parseScenarioName(fileName, fallbackSize string) (string, string) {
 	return fallbackSize, "unspecified"
 }
 
+// getSummaryGroup finds or creates the bucket for a single benchmark scenario.
 func getSummaryGroup(allGroups map[string]*groupSummary, fileSize, editLocation, chunkSize, mode string) *groupSummary {
+	// Build the grouping key from the scenario fields.
 	groupKey := strings.Join([]string{fileSize, editLocation, chunkSize, mode}, "|")
 	if allGroups[groupKey] == nil {
 		allGroups[groupKey] = &groupSummary{fileSize: fileSize, editLocation: editLocation, chunkSize: chunkSize, mode: mode}
@@ -183,6 +195,7 @@ func writeSummaries(logDirectory string, summaries map[string]*groupSummary) err
 		return folderCreationError
 	}
 	sortedGroups := make([]*groupSummary, 0, len(summaries))
+	// Build the list of groups before sorting it for both reports.
 	for _, summaryGroup := range summaries {
 		sortedGroups = append(sortedGroups, summaryGroup)
 	}
@@ -205,6 +218,7 @@ func writeSummaries(logDirectory string, summaries map[string]*groupSummary) err
 	}
 
 	markdownLines := []string{"# FileSync Benchmark Summary", "", "| File size | Edit location | Chunk size | Mode | Mean chunk bytes | Median chunk bytes | Mean metadata bytes | Mean total bytes | Mean saved | Mean chunk ratio | Mean total ms | Mean conflict detection ms |", "|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|"}
+	// Write each group in the same order in the CSV and Markdown reports.
 	for _, summaryGroup := range sortedGroups {
 		row := []string{
 			summaryGroup.fileSize, summaryGroup.editLocation, summaryGroup.chunkSize, summaryGroup.mode,
@@ -229,12 +243,14 @@ func writeSummaries(logDirectory string, summaries map[string]*groupSummary) err
 
 // parseFloatOrZero parses a numeric CSV field and treats blank/bad text as zero.
 func parseFloatOrZero(rawValue string) float64 {
+	// Parse the CSV metric as a number or use the parser's zero value.
 	parsedValue, _ := strconv.ParseFloat(rawValue, 64)
 	return parsedValue
 }
 
 // safeDivide divides two numbers without crashing on a zero denominator.
 func safeDivide(numerator, denominator float64) float64 {
+	// Return zero when there are no samples to average.
 	if denominator == 0 {
 		return 0
 	}
@@ -247,6 +263,7 @@ func mean(values []float64) float64 {
 		return 0
 	}
 	total := 0.0
+	// Add each sample before dividing by the sample count.
 	for _, value := range values {
 		total += value
 	}
@@ -255,6 +272,7 @@ func mean(values []float64) float64 {
 
 // median returns the middle value from a copy of the trial slice.
 func median(values []float64) float64 {
+	// Handle missing samples before sorting a copy to find the median.
 	if len(values) == 0 {
 		return 0
 	}
@@ -269,5 +287,6 @@ func median(values []float64) float64 {
 
 // formatMetric renders summary numbers with three decimal places.
 func formatMetric(value float64) string {
+	// Use a consistent three-decimal display in the summary.
 	return strconv.FormatFloat(value, 'f', 3, 64)
 }

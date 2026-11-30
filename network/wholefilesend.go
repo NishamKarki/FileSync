@@ -22,6 +22,7 @@ const DefaultMaxWholeFileUploadBytes int64 = 512 << 20
 // Rabindra Neupane
 // NewWholeFileSendHandler receives a complete file over mTLS for benchmark comparison.
 func NewWholeFileSendHandler(root string, apply func(FileMetadata, string) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex) http.Handler {
+	// Use the standard upload limit when the caller has no custom limit.
 	return NewWholeFileSendHandlerWithLimit(root, apply, transferAccepted, registry, chunkIndex, DefaultMaxWholeFileUploadBytes)
 }
 
@@ -139,6 +140,7 @@ func NewWholeFileSendHandlerWithLimit(root string, apply func(FileMetadata, stri
 
 		// Split, verify, and save each chunk in order.
 		for chunkIndex, expectedHash := range metadata.ChunkHashes {
+			// Trim the last block to the bytes still waiting to be read.
 			chunkSize := metadata.ChunkSize
 			if remaining < chunkSize {
 				chunkSize = remaining

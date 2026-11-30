@@ -21,6 +21,7 @@ func GetLocalIP() (string, error) {
 	if interfaceLookupError != nil {
 		return "", networkDialError
 	}
+	// Look for a LAN IPv4 address the other devices can reach.
 	for _, interfaceAddress := range interfaceAddresses {
 		if ipNetwork, isIPNetwork := interfaceAddress.(*net.IPNet); isIPNetwork && !ipNetwork.IP.IsLoopback() {
 			if ipv4Address := ipNetwork.IP.To4(); ipv4Address != nil {

@@ -217,6 +217,7 @@ func (registry *DeviceRegistry) sendHeartbeat() {
 	if registrationError == nil {
 		if registeredDevice.AuthorizedDeviceIDs != nil {
 			nextAuthorized := make(map[string]bool, len(registeredDevice.AuthorizedDeviceIDs))
+			// Build a fresh authorization set from the latest heartbeat response.
 			for _, deviceID := range registeredDevice.AuthorizedDeviceIDs {
 				nextAuthorized[deviceID] = true
 			}
@@ -224,6 +225,7 @@ func (registry *DeviceRegistry) sendHeartbeat() {
 		}
 		if registeredDevice.RevokedDeviceIDs != nil {
 			nextRevoked := make(map[string]bool, len(registeredDevice.RevokedDeviceIDs))
+			// Update the revoked set and remove those peers from the authorization set.
 			for _, deviceID := range registeredDevice.RevokedDeviceIDs {
 				nextRevoked[deviceID] = true
 				delete(registry.authorizedDevices, deviceID)
@@ -288,6 +290,7 @@ func (registry *DeviceRegistry) sendHeartbeat() {
 			}
 		}
 	}
+	// Keep automatic retries from resubmitting a rejected pairing code.
 	switch errorCode {
 	case coordinatorErrorPairingRequired, coordinatorErrorPairingInvalid, coordinatorErrorPairingBlocked:
 		registry.pendingPairingCode = ""
@@ -373,6 +376,7 @@ func (registry *DeviceRegistry) registryRequest(
 	requestData interface{},
 	result interface{},
 ) error {
+	// Use the shared coordinator client when sending an authenticated request.
 	return registry.executeCoordinatorRequest(requestContext, registry.CoordinatorHTTPClient(), coordinatorAddress, requestPath, requestData, result)
 }
 

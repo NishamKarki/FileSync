@@ -17,8 +17,11 @@ import (
 
 // How much of each file is shown in the preview
 const (
+	// Limit how much of a file is read to prepare a preview.
 	previewReadBytes = 4096
+	// Show only the first few lines in a preview.
 	previewMaxLines  = 3
+	// Shorten long lines so the comparison stays readable.
 	previewLineChars = 80
 )
 
@@ -38,6 +41,7 @@ type ConflictDetails struct {
 
 // GetConflictDetails returns size, time and a short preview of both versions.
 func (app *App) GetConflictDetails(conflictID int64) (ConflictDetails, error) {
+	// Make sure saved conflict data is available before loading the requested record.
 	var details ConflictDetails
 	if app.db == nil {
 		return details, fmt.Errorf("metadata database is unavailable")
@@ -57,6 +61,7 @@ func (app *App) GetConflictDetails(conflictID int64) (ConflictDetails, error) {
 
 // readVersionDetails reads the size, time and preview of one file.
 func readVersionDetails(filePath string) VersionDetails {
+	// Read the disk metadata before building a preview for this version.
 	var details VersionDetails
 	fileInfo, statError := os.Stat(filePath)
 	if statError != nil {
@@ -93,6 +98,7 @@ func textPreview(firstBytes []byte) string {
 	if len(lines) > previewMaxLines {
 		lines = lines[:previewMaxLines]
 	}
+	// Shorten long preview lines at character boundaries.
 	for lineIndex, line := range lines {
 		if runes := []rune(line); len(runes) > previewLineChars {
 			lines[lineIndex] = string(runes[:previewLineChars]) + "…"

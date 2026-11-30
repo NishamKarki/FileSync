@@ -31,6 +31,7 @@ func GetBaseHash(db *sql.DB, fileID string) (string, error) {
 		"SELECT last_synced_hash FROM files WHERE id = ?", fileID,
 	).Scan(&baseHash)
 
+	// Treat a file without a tracked version as having no shared base.
 	if baseHashQueryError == sql.ErrNoRows {
 		return "", nil
 	}

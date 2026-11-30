@@ -29,16 +29,24 @@ type ChunkFileIndex struct {
 // Rabindra Neupane
 // NewChunkFileIndex creates the chunk index and loads existing accepted chunks.
 func NewChunkFileIndex(acceptedChunkRoot string) *ChunkFileIndex {
-	chunkIndex := &ChunkFileIndex{
+	// Load existing paths for callers that need the cache immediately.
+	chunkIndex := NewEmptyChunkFileIndex(acceptedChunkRoot)
+	chunkIndex.Warm(context.Background())
+	return chunkIndex
+}
+
+// NewEmptyChunkFileIndex creates an index without reading the cache from disk.
+func NewEmptyChunkFileIndex(acceptedChunkRoot string) *ChunkFileIndex {
+	// Normalize the cache root so new chunks can be indexed immediately.
+	return &ChunkFileIndex{
 		root:  filepath.Clean(acceptedChunkRoot),
 		paths: make(map[string]string),
 	}
-	chunkIndex.Warm()
-	return chunkIndex
 }
 
 // isSafeAcceptedPath verifies that a path stays inside the accepted File Chunks folder and outside .transfers.
 func (chunkIndex *ChunkFileIndex) isSafeAcceptedPath(candidatePath string) (string, bool) {
+	// Reject empty candidates and indexes without a configured cache root.
 	if chunkIndex == nil || chunkIndex.root == "" || candidatePath == "" {
 		return "", false
 	}
@@ -56,8 +64,9 @@ func (chunkIndex *ChunkFileIndex) isSafeAcceptedPath(candidatePath string) (stri
 
 // Rabindra Neupane
 // Warm scans existing accepted chunk folders once at startup to populate the index.
-func (chunkIndex *ChunkFileIndex) Warm() {
-	if chunkIndex == nil || chunkIndex.root == "" {
+func (chunkIndex *ChunkFileIndex) Warm(ctx context.Context) {
+	// Avoid starting a scan after the application shuts down.
+	if chunkIndex == nil || chunkIndex.root == "" || ctx.Err() != nil {
 		return
 	}
 	fileFolders, rootReadError := os.ReadDir(chunkIndex.root)
@@ -65,6 +74,7 @@ func (chunkIndex *ChunkFileIndex) Warm() {
 		return
 	}
 	discoveredPaths := make(map[string]string)
+	// Scan published cache folders and skip temporary transfers.
 	for _, folder := range fileFolders {
 		if !folder.IsDir() || folder.Name() == ".transfers" {
 			continue
@@ -75,6 +85,10 @@ func (chunkIndex *ChunkFileIndex) Warm() {
 			continue
 		}
 		for _, entry := range chunkEntries {
+			// Stop between reads when FileSync shuts down.
+			if ctx.Err() != nil {
+				return
+			}
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".chunk") {
 				continue
 			}
@@ -88,8 +102,11 @@ func (chunkIndex *ChunkFileIndex) Warm() {
 		}
 	}
 	chunkIndex.indexMutex.Lock()
+	// Keep paths recorded by a transfer while the old cache was being scanned.
 	for chunkHash, chunkPath := range discoveredPaths {
-		chunkIndex.paths[chunkHash] = chunkPath
+		if _, exists := chunkIndex.paths[chunkHash]; !exists {
+			chunkIndex.paths[chunkHash] = chunkPath
+		}
 	}
 	chunkIndex.indexMutex.Unlock()
 }
@@ -97,6 +114,7 @@ func (chunkIndex *ChunkFileIndex) Warm() {
 // Rabindra Neupane
 // Add records the disk path for one verified chunk hash.
 func (chunkIndex *ChunkFileIndex) Add(chunkHash, filePath string) {
+	// Validate the hash before adding its path to the index.
 	if chunkIndex == nil || !validLocationHash(chunkHash) {
 		return
 	}
@@ -117,6 +135,7 @@ func (chunkIndex *ChunkFileIndex) RemovePath(filePath string) {
 	}
 	cleanTarget := filepath.Clean(filePath)
 	chunkIndex.indexMutex.Lock()
+	// Remove every hash entry that points at the file being removed.
 	for chunkHash, storedPath := range chunkIndex.paths {
 		if storedPath == cleanTarget {
 			delete(chunkIndex.paths, chunkHash)
@@ -128,6 +147,7 @@ func (chunkIndex *ChunkFileIndex) RemovePath(filePath string) {
 // Rabindra Neupane
 // RemoveDir removes all indexed chunk paths stored inside directoryPath.
 func (chunkIndex *ChunkFileIndex) RemoveDir(directoryPath string) {
+	// Skip directory removal when the index or target is unavailable.
 	if chunkIndex == nil || directoryPath == "" {
 		return
 	}
@@ -145,6 +165,7 @@ func (chunkIndex *ChunkFileIndex) RemoveDir(directoryPath string) {
 // Rabindra Neupane
 // Lookup returns the saved file path for a chunk hash if it is indexed.
 func (chunkIndex *ChunkFileIndex) Lookup(chunkHash string) (string, bool) {
+	// Check the supplied hash before looking up its cached path.
 	if chunkIndex == nil || !validLocationHash(chunkHash) {
 		return "", false
 	}

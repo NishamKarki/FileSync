@@ -12,11 +12,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// Mark Windows-encrypted secrets so old plaintext files can still be read.
 const dpapiPrefix = "DPAPIv1:"
 
 // Rabindra Neupane
 // protectLocalSecret encrypts a local key with Windows DPAPI for the signed-in user.
 func protectLocalSecret(plaintext []byte) ([]byte, error) {
+	// Skip the Windows encryption call when the secret is empty.
 	if len(plaintext) == 0 {
 		return nil, nil
 	}
@@ -41,6 +43,7 @@ func unprotectLocalSecret(storedBytes []byte) ([]byte, error) {
 	if len(storedBytes) == 0 {
 		return nil, nil
 	}
+	// Read older keys as plaintext when they have no DPAPI marker.
 	if !bytes.HasPrefix(storedBytes, []byte(dpapiPrefix)) {
 		copiedSecret := make([]byte, len(storedBytes))
 		copy(copiedSecret, storedBytes)

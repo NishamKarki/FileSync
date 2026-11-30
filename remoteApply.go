@@ -118,6 +118,7 @@ func (app *App) applyIncomingTransfer(metadata network.FileMetadata, chunkRoot s
 	// Choose whether to keep local data, preserve a conflict, or accept remote data.
 	conflictDecision := DetectConflict(metadata.BaseHash, previousHash, metadata.FileHash)
 	finishConflictCheckTimer(conflictDecision)
+	// Apply the conflict decision before publishing the verified incoming file.
 	switch conflictDecision {
 	case KeepLocal:
 		return &network.KeepLocalError{}
@@ -245,6 +246,7 @@ func (app *App) recordReceivedVersion(databaseTransaction *sql.Tx, metadata netw
 			return versionIDQueryError
 		}
 		incoming := make([]Chunk, len(metadata.ChunkHashes))
+		// Compare the incoming manifest with the version already tracked locally.
 		for index, hash := range metadata.ChunkHashes {
 			incoming[index] = Chunk{Index: index, Hash: hash}
 		}
@@ -287,6 +289,7 @@ func (app *App) recordReceivedVersion(databaseTransaction *sql.Tx, metadata netw
 	if versionIDReadingError != nil {
 		return versionIDReadingError
 	}
+	// Save the incoming chunk hashes alongside their file version.
 	for index, hash := range metadata.ChunkHashes {
 		if _, chunkSavingError := databaseTransaction.Exec("INSERT INTO chunks (file_version_id, chunk_index, chunk_hash) VALUES (?, ?, ?)", versionID, index, hash); chunkSavingError != nil {
 			return chunkSavingError

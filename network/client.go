@@ -38,6 +38,7 @@ var transferHTTPClient = &http.Client{
 // Rabindra Neupane
 // selectTransferClient uses the caller's mTLS client if given, or falls back to the shared package client.
 func selectTransferClient(clients []*http.Client) *http.Client {
+	// Prefer the supplied client when the caller provides one.
 	if len(clients) > 0 && clients[0] != nil {
 		return clients[0]
 	}
@@ -77,6 +78,7 @@ func StartChunkTransfer(requestContext context.Context, deviceAddress string, me
 	}
 	// Check every requested index once so a bad response cannot read the wrong chunk.
 	seenChunkIndexes := make(map[int]bool)
+	// Check the receiver's requested indexes before scheduling any uploads.
 	for _, chunkIndex := range transferPlan.NeededChunks {
 		// Reject an out-of-range or repeated chunk index.
 		if chunkIndex < 0 || chunkIndex >= len(metadata.ChunkHashes) || seenChunkIndexes[chunkIndex] {
@@ -95,6 +97,7 @@ type httpStatusError struct {
 	Message    string
 }
 
+// Error formats the HTTP status returned by a peer transfer request.
 func (e *httpStatusError) Error() string {
 	// Return the safe receiver message for the transfer retry logic.
 	return e.Message
@@ -374,6 +377,7 @@ func SendFile(requestContext context.Context, deviceAddress string, metadata Fil
 // Rabindra Neupane
 // FetchFileMetadata asks a peer for one file's current metadata over mTLS before pulling chunks.
 func FetchFileMetadata(requestContext context.Context, deviceAddress, fileName string, clients ...*http.Client) (FileMetadata, error) {
+	// Escape the workspace path before adding it to the metadata URL.
 	requestURL := "https://" + deviceAddress + "/files/metadata?name=" + url.QueryEscape(fileName)
 	httpRequest, requestCreationError := http.NewRequestWithContext(requestContext, http.MethodGet, requestURL, nil)
 	if requestCreationError != nil {

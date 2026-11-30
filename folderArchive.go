@@ -14,6 +14,7 @@ import (
 	"time"
 )
 
+// Identify archive entries created by removing a folder.
 const folderArchiveReason = "folder deleted"
 
 // archiveWorkspacePath resolves a workspace path without following links inside it.
@@ -23,6 +24,7 @@ func archiveWorkspacePath(workspacePath, relativePath string) (string, error) {
 	}
 	// Check each existing component before letting a delete or restore use the path.
 	path := workspacePath
+	// Reject path components that could escape the workspace.
 	for _, component := range strings.Split(relativePath, "/") {
 		path = filepath.Join(path, component)
 		info, statError := os.Lstat(path)
@@ -150,6 +152,7 @@ func (app *App) restoreFolderArchive(archiveID int64, archivePath, relativePath,
 		return "", err
 	}
 	restoredPath := filepath.Join(parent, folderName)
+	// Choose a free name before restoring the folder into the workspace.
 	for index := 1; ; index++ {
 		_, statError := os.Lstat(restoredPath)
 		if os.IsNotExist(statError) {
@@ -200,6 +203,7 @@ func extractArchivedFolder(archivePath, stagingPath, folderName string) error {
 		return err
 	}
 	defer root.Close()
+	// Extract each archived entry through the staging directory's restricted root.
 	for _, entry := range archive.File {
 		// Check the expected top-level folder and reject invalid or special entries.
 		entryName := strings.TrimSuffix(entry.Name, "/")

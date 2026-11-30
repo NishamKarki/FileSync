@@ -19,8 +19,11 @@ import (
 )
 
 const (
+	// Limit stalled or concurrent transfers from taking all receiver slots.
 	maxConcurrentTransfersPerPeer  = 4
+	// Keep abandoned staging data briefly so a retry can resume.
 	defaultTransferStagingTTL      = time.Hour
+	// Check expired transfer sessions on a regular schedule.
 	defaultTransferCleanupInterval = time.Minute
 )
 
@@ -57,6 +60,7 @@ type transferReceiver struct {
 // Rabindra Neupane
 // newTransferReceiver creates the shared state used by all transfer endpoints.
 func newTransferReceiver(root string, reconstruct func(FileMetadata, string) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex) *transferReceiver {
+	// Set up the receiver's state and callbacks before accepting transfers.
 	return &transferReceiver{
 		projectRoot:      root,
 		reconstruct:      reconstruct,
@@ -72,6 +76,7 @@ func newTransferReceiver(root string, reconstruct func(FileMetadata, string) err
 // Rabindra Neupane
 // NewTransferHandlerWithContext sets up the mTLS transfer routes and runs background staging cleanup.
 func NewTransferHandlerWithContext(cleanupContext context.Context, root string, reconstruct func(FileMetadata, string) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex) http.Handler {
+	// Create one receiver to share state across the transfer routes.
 	receiver := newTransferReceiver(root, reconstruct, transferAccepted, registry, chunkIndex)
 	if cleanupContext != nil {
 		go receiver.cleanupLoop(cleanupContext)
@@ -85,6 +90,7 @@ func NewTransferHandlerWithContext(cleanupContext context.Context, root string, 
 
 // cleanupLoop periodically clears expired or abandoned staging folders.
 func (receiver *transferReceiver) cleanupLoop(cleanupContext context.Context) {
+	// Read the configured cleanup interval and use the default when needed.
 	cleanupInterval := receiver.cleanupInterval
 	if cleanupInterval <= 0 {
 		cleanupInterval = defaultTransferCleanupInterval
@@ -111,6 +117,7 @@ func (receiver *transferReceiver) cleanupExpiredAndStaleStaging() {
 
 	receiver.mutex.Lock()
 	activeRoots := make(map[string]bool)
+	// Expire abandoned transfers and collect the roots still in use.
 	for transferID, transfer := range receiver.transfers {
 		if currentTime.After(transfer.expires) {
 			os.RemoveAll(transfer.root)
@@ -128,6 +135,7 @@ func (receiver *transferReceiver) cleanupExpiredAndStaleStaging() {
 	if folderReadError != nil {
 		return
 	}
+	// Check disk-only staging folders left behind by earlier runs.
 	for _, entry := range folderEntries {
 		if !entry.IsDir() {
 			continue
@@ -185,6 +193,7 @@ func (receiver *transferReceiver) start(responseWriter http.ResponseWriter, requ
 	defer receiver.mutex.Unlock()
 	currentTime := time.Now()
 	activeForSender := 0
+	// Count active sessions for this sender while clearing expired entries.
 	for transferID, transfer := range receiver.transfers {
 		if currentTime.After(transfer.expires) {
 			os.RemoveAll(transfer.root)
@@ -518,6 +527,7 @@ func (receiver *transferReceiver) complete(responseWriter http.ResponseWriter, h
 
 // findPriorStagingFolders returns older staging directories for the same file so transfers can resume cleanly.
 func findPriorStagingFolders(stagingRoot, prefix, currentRoot string) []string {
+	// Read the staging directory before looking for earlier transfers.
 	folderEntries, directoryReadError := os.ReadDir(stagingRoot)
 	if directoryReadError != nil {
 		return nil
@@ -535,7 +545,9 @@ func findPriorStagingFolders(stagingRoot, prefix, currentRoot string) []string {
 	return matchingFolders
 }
 
+// readResumedStagedChunk looks for a matching block in previous staging folders.
 func readResumedStagedChunk(priorFolders []string, metadata FileMetadata, chunkIndex int) ([]byte, bool) {
+	// Find the chunk filename to check across previous staging folders.
 	chunkName := fmt.Sprintf("chunk_%d.chunk", chunkIndex)
 	for _, folderPath := range priorFolders {
 		chunkPath := filepath.Join(folderPath, metadata.FileName, chunkName)
@@ -546,7 +558,9 @@ func readResumedStagedChunk(priorFolders []string, metadata FileMetadata, chunkI
 	return nil, false
 }
 
+// cleanupFileStagingFolders removes staging folders that belong to a completed file.
 func cleanupFileStagingFolders(stagingRoot, prefix string) {
+	// Read the staging folders before removing those that match this file.
 	folderEntries, directoryReadError := os.ReadDir(stagingRoot)
 	if directoryReadError != nil {
 		return

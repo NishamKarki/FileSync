@@ -31,6 +31,7 @@ func (app *App) conflictFilePaths(conflict ConflictRecord) (string, string, erro
 		return "", "", fmt.Errorf("conflict %d has an invalid copy location", conflict.ID)
 	}
 
+	// Return both checked paths for use by the resolution action.
 	return localPath, copyPath, nil
 }
 
@@ -88,10 +89,12 @@ func (app *App) keepBothVersions(conflict ConflictRecord) (string, error) {
 		// we try the next number.
 		copyingError := copyRemoteBackup(copyPath, newFilePath)
 		// Return the first file name that was created successfully.
+		// Return the workspace name once the copy is saved.
 		if copyingError == nil {
 			return newFileName, nil
 		}
 		// Stop on errors other than an already-used file name.
+		// Stop trying alternate names when the write fails for another reason.
 		if !os.IsExist(copyingError) {
 			return "", copyingError
 		}
