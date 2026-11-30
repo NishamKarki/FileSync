@@ -22,9 +22,9 @@ type StoredChunk struct {
 	FilePath string
 }
 
-// Rabindra Neupane
-// ReconstructFile assembles a local file from its chunk cache into Reconstructed Files,
-// fetching any missing blocks from peers first and validating the final SHA-256 digest.
+// Rabindra Neupane / Nisham Karki
+// ReconstructFile verifies and repairs damaged/missing chunks from local source or peers,
+// assembles the file into Reconstructed Files, and validates the final SHA-256 digest.
 func (app *App) ReconstructFile(fileName string) error {
 	cleanPath, err := validateSyncedRelativePath(fileName)
 	if err != nil {
@@ -32,11 +32,22 @@ func (app *App) ReconstructFile(fileName string) error {
 	}
 	fileName = cleanPath
 
-	if recoveryErr := app.recoverMissingChunksFromPeers(fileName); recoveryErr != nil {
+	var metadata *network.FileMetadata
+	if app.db != nil {
+		loadedMeta, wasSynced, metaErr := app.loadReconstructionMetadata(fileName)
+		if metaErr != nil {
+			return fmt.Errorf("cannot load reconstruction metadata: %w", metaErr)
+		}
+		fmt.Printf("\nRECONSTRUCTION INTEGRITY CHECK: %s version %d\n", fileName, loadedMeta.Version)
+		if repairErr := app.repairChunksBeforeReconstruction(fileName, loadedMeta, wasSynced); repairErr != nil {
+			return fmt.Errorf("reconstruction stopped because damaged chunks could not be repaired: %w", repairErr)
+		}
+		metadata = loadedMeta
+	} else if recoveryErr := app.recoverMissingChunksFromPeers(fileName); recoveryErr != nil {
 		fmt.Println("Peer chunk recovery notice:", recoveryErr)
 	}
 
-	if err := app.reconstructStoredFile(fileName, nil); err != nil {
+	if err := app.reconstructStoredFile(fileName, metadata); err != nil {
 		return err
 	}
 
@@ -269,5 +280,251 @@ func (app *App) recoverMissingChunksFromPeers(fileName string) error {
 			return fmt.Errorf("recover chunk %d of %s: %w", item.idx, fileName, fetchErr)
 		}
 	}
+	return nil
+}
+
+// Nisham Karki
+// loadReconstructionMetadata reads the current version, chunk hashes, and sync history from SQLite.
+func (app *App) loadReconstructionMetadata(fileName string) (*network.FileMetadata, bool, error) {
+	var versionID int64
+	var currentVersion int
+	var fileSize int64
+	var fileHash, lastSyncedHash string
+
+	err := app.db.QueryRow(`
+		SELECT v.id, f.current_version, f.size, COALESCE(v.content_hash, ''), COALESCE(f.last_synced_hash, '')
+		FROM files f
+		JOIN file_versions v ON v.file_id = f.id AND v.version_number = f.current_version
+		WHERE f.id = ?
+		ORDER BY v.id DESC
+		LIMIT 1`, fileName,
+	).Scan(&versionID, &currentVersion, &fileSize, &fileHash, &lastSyncedHash)
+	if err != nil {
+		return nil, false, err
+	}
+	if fileHash == "" {
+		return nil, false, fmt.Errorf("current version does not contain a complete-file SHA-256 hash")
+	}
+
+	rows, err := app.db.Query(`
+		SELECT chunk_index, chunk_hash
+		FROM chunks
+		WHERE file_version_id = ?
+		ORDER BY chunk_index`, versionID,
+	)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	var chunkHashes []string
+	for rows.Next() {
+		var idx int
+		var hash string
+		if scanErr := rows.Scan(&idx, &hash); scanErr != nil {
+			return nil, false, scanErr
+		}
+		if idx != len(chunkHashes) {
+			return nil, false, fmt.Errorf("chunk history is incomplete: expected index %d but database returned %d", len(chunkHashes), idx)
+		}
+		chunkHashes = append(chunkHashes, hash)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+
+	meta := &network.FileMetadata{
+		FileID:      fileName,
+		FileName:    fileName,
+		Version:     currentVersion,
+		FileSize:    fileSize,
+		ChunkSize:   int64(app.effectiveChunkSize()),
+		ChunkHashes: chunkHashes,
+		FileHash:    fileHash,
+	}
+	return meta, lastSyncedHash != "", nil
+}
+
+// Nisham Karki
+func expectedReconstructionChunkSize(meta *network.FileMetadata, index int) (int64, error) {
+	if index < 0 || index >= len(meta.ChunkHashes) {
+		return 0, fmt.Errorf("invalid chunk index %d", index)
+	}
+	want := meta.ChunkSize
+	if index == len(meta.ChunkHashes)-1 {
+		want = meta.FileSize - int64(index)*meta.ChunkSize
+	}
+	if want < 0 {
+		return 0, fmt.Errorf("invalid expected size for chunk %d", index)
+	}
+	return want, nil
+}
+
+// Nisham Karki
+func verifyChunkData(meta *network.FileMetadata, index int, data []byte) error {
+	wantSize, err := expectedReconstructionChunkSize(meta, index)
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) != wantSize {
+		return fmt.Errorf("SIZE_MISMATCH: expected %d bytes, found %d bytes", wantSize, len(data))
+	}
+	sum := sha256.Sum256(data)
+	gotHash := hex.EncodeToString(sum[:])
+	wantHash := meta.ChunkHashes[index]
+	if gotHash != wantHash {
+		return fmt.Errorf("HASH_MISMATCH: expected %s, found %s", wantHash, gotHash)
+	}
+	return nil
+}
+
+// Nisham Karki
+func verifyStoredChunk(chunkPath string, meta *network.FileMetadata, index int) ([]byte, error) {
+	wantSize, err := expectedReconstructionChunkSize(meta, index)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := os.Open(chunkPath)
+	if err != nil {
+		return nil, err
+	}
+	defer handle.Close()
+
+	data, err := io.ReadAll(io.LimitReader(handle, wantSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyChunkData(meta, index, data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// Nisham Karki
+func (app *App) recoverChunkFromOriginalFile(fileName string, meta *network.FileMetadata, index int) ([]byte, error) {
+	srcPath := filepath.Join(app.syncFolderPath, filepath.FromSlash(fileName))
+	handle, err := os.Open(srcPath)
+	if err != nil {
+		return nil, err
+	}
+	defer handle.Close()
+
+	wantSize, err := expectedReconstructionChunkSize(meta, index)
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, int(wantSize))
+	n, err := handle.ReadAt(buf, int64(index)*meta.ChunkSize)
+	if err != nil {
+		return nil, err
+	}
+	if n != len(buf) {
+		return nil, fmt.Errorf("original file returned only %d of %d bytes", n, len(buf))
+	}
+	if err := verifyChunkData(meta, index, buf); err != nil {
+		return nil, fmt.Errorf("local source does not contain the expected version: %w", err)
+	}
+	return buf, nil
+}
+
+// Nisham Karki
+func saveRecoveredChunk(chunkPath string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(chunkPath), 0755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(chunkPath), ".recovered-chunk-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return replaceVerifiedFile(tmpPath, chunkPath)
+}
+
+// Nisham Karki
+func (app *App) recoverChunkLocally(fileName string, meta *network.FileMetadata, index int, chunkPath string) error {
+	fmt.Printf("Attempting local recovery for chunk %d...\n", index)
+	data, err := app.recoverChunkFromOriginalFile(fileName, meta, index)
+	if err != nil {
+		return err
+	}
+	if err := saveRecoveredChunk(chunkPath, data); err != nil {
+		return err
+	}
+	fmt.Printf("RECOVERED CHUNK %d FROM VERIFIED LOCAL FILE\n", index)
+	return nil
+}
+
+// Nisham Karki / Rabindra Neupane
+func (app *App) recoverChunkFromPeers(fileName string, meta *network.FileMetadata, index int) error {
+	if app.deviceRegistry == nil {
+		return fmt.Errorf("device registry is unavailable")
+	}
+	if !app.deviceRegistry.Status().Registered {
+		return fmt.Errorf("device is not registered with FileSync coordinator")
+	}
+	fmt.Printf("Searching FileSync peers for chunk %d...\n", index)
+	if err := app.FetchMissingChunkFromPeers(app.ctx, fileName, index, meta.ChunkHashes[index]); err != nil {
+		return err
+	}
+	chunkPath := filepath.Join(app.chunkStoragePath, filepath.FromSlash(fileName), fmt.Sprintf("chunk_%d.chunk", index))
+	if _, err := verifyStoredChunk(chunkPath, meta, index); err != nil {
+		return fmt.Errorf("peer replacement failed integrity verification: %w", err)
+	}
+	fmt.Printf("RECOVERED CHUNK %d FROM VERIFIED PEER\n", index)
+	return nil
+}
+
+// Nisham Karki
+// repairChunksBeforeReconstruction verifies every stored chunk against SQLite metadata
+// and repairs missing or corrupted chunks from peers or the verified local source.
+func (app *App) repairChunksBeforeReconstruction(fileName string, meta *network.FileMetadata, wasSynced bool) error {
+	chunkFolder := filepath.Join(app.chunkStoragePath, filepath.FromSlash(fileName))
+	if err := os.MkdirAll(chunkFolder, 0755); err != nil {
+		return err
+	}
+
+	repaired := 0
+	for index := range meta.ChunkHashes {
+		chunkPath := filepath.Join(chunkFolder, fmt.Sprintf("chunk_%d.chunk", index))
+		if _, err := verifyStoredChunk(chunkPath, meta, index); err == nil {
+			fmt.Printf("CHUNK %d: VERIFIED\n", index)
+			continue
+		} else {
+			fmt.Printf("CHUNK %d: CORRUPT OR MISSING (%v)\n", index, err)
+		}
+
+		var primaryErr, fallbackErr error
+		if wasSynced {
+			primaryErr = app.recoverChunkFromPeers(fileName, meta, index)
+			if primaryErr != nil {
+				fallbackErr = app.recoverChunkLocally(fileName, meta, index, chunkPath)
+			}
+		} else {
+			primaryErr = app.recoverChunkLocally(fileName, meta, index, chunkPath)
+			if primaryErr != nil {
+				fallbackErr = app.recoverChunkFromPeers(fileName, meta, index)
+			}
+		}
+
+		if primaryErr != nil && fallbackErr != nil {
+			return fmt.Errorf("chunk %d recovery failed; primary source: %v; fallback source: %v", index, primaryErr, fallbackErr)
+		}
+		if _, err := verifyStoredChunk(chunkPath, meta, index); err != nil {
+			return fmt.Errorf("chunk %d still failed verification after recovery: %w", index, err)
+		}
+		fmt.Printf("CHUNK %d: REPAIRED AND VERIFIED\n", index)
+		repaired++
+	}
+
+	fmt.Printf("INTEGRITY CHECK COMPLETE: %d chunk(s) repaired, %d chunk(s) verified\n", repaired, len(meta.ChunkHashes))
 	return nil
 }

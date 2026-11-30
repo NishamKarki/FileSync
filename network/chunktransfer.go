@@ -4,7 +4,6 @@ package network
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -220,7 +219,7 @@ func (rx *transferReceiver) start(w http.ResponseWriter, r *http.Request) {
 		cachedPath := filepath.Join(rx.projectRoot, "File Chunks", meta.FileName, blkName)
 		_, readErr := readVerifiedChunk(cachedPath, meta, idx)
 		switch {
-		case os.IsNotExist(readErr) || readErr == errChunkMismatch:
+		case os.IsNotExist(readErr) || readErr == errChunkMismatch || errors.Is(readErr, ErrReceivedChunkIntegrity):
 			if resumed, ok := readResumedStagedChunk(priorDirs, meta, idx); ok {
 				if os.WriteFile(filepath.Join(stageDir, blkName), resumed, 0644) == nil {
 					continue
@@ -270,9 +269,8 @@ func readVerifiedChunk(path string, meta FileMetadata, idx int) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(buf)
-	if int64(len(buf)) != wantSize || hex.EncodeToString(sum[:]) != meta.ChunkHashes[idx] {
-		return nil, errChunkMismatch
+	if err := ValidateReceivedChunkIntegrity(meta, idx, buf); err != nil {
+		return nil, err
 	}
 	return buf, nil
 }
@@ -332,8 +330,7 @@ func (rx *transferReceiver) chunk(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Cannot read chunk", http.StatusBadRequest)
 		return
 	}
-	sum := sha256.Sum256(payload)
-	if int64(len(payload)) != wantSize || hex.EncodeToString(sum[:]) != session.metadata.ChunkHashes[idx] {
+	if err := ValidateReceivedChunkIntegrity(session.metadata, idx, payload); err != nil {
 		http.Error(w, "Chunk size or hash mismatch", http.StatusBadRequest)
 		return
 	}
