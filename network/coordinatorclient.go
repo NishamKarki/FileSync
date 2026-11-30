@@ -4,15 +4,35 @@ package network
 import (
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// Reuse coordinator connections for registration, heartbeats, and device queries.
+var coordinatorHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:               nil,
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     90 * time.Second,
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+	},
+	Timeout: 5 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // Rabindra Neupane
 // run keeps this device registered while FileSync is running.
@@ -45,11 +65,22 @@ func (registry *DeviceRegistry) sendHeartbeat() {
 	// Read a consistent settings snapshot without holding the lock during network work.
 	registry.mutex.Lock()
 	deviceSettings := registry.settings
+	pendingPairingCode := registry.pendingPairingCode
+	pairingRetryPaused := registry.pairingRetryPaused
+	nextAttempt := registry.nextAttempt
 	settingsGeneration := registry.generation
 	registry.mutex.Unlock()
 
 	// Stop when a client has no coordinator configured yet.
 	if !deviceSettings.Coordinator && deviceSettings.CoordinatorAddress == "" {
+		return
+	}
+	// Pause rejected pairing attempts until the user submits a new code.
+	if !deviceSettings.Coordinator && pairingRetryPaused {
+		return
+	}
+	// Wait for the current backoff period before another network attempt.
+	if nextAttempt.After(time.Now()) {
 		return
 	}
 
@@ -58,7 +89,8 @@ func (registry *DeviceRegistry) sendHeartbeat() {
 	defer cancelRequest()
 
 	localIP, registrationError := GetLocalIP()
-	var registeredDevice Device
+	var registeredDevice registrationResponse
+	var handshakeCA *x509.Certificate
 
 	// Continue registration only when the local network address is available.
 	if registrationError == nil {
@@ -68,6 +100,7 @@ func (registry *DeviceRegistry) sendHeartbeat() {
 			DeviceID:        deviceSettings.DeviceID,
 			Name:            registry.name,
 			Port:            registry.port,
+			PairingCode:     pendingPairingCode,
 		}
 
 		// Register locally in coordinator mode or contact the remote coordinator.
@@ -80,30 +113,63 @@ func (registry *DeviceRegistry) sendHeartbeat() {
 				false,
 			)
 		} else {
-			// Choose registration for a new client and heartbeat for a known client.
+			// Choose registration for a new client or an explicit re-pairing attempt.
 			requestPath := "/devices/register"
-			// Use heartbeat after this installation has an assigned ID.
-			if registration.DeviceID != "" {
+			if registration.DeviceID != "" && pendingPairingCode == "" && registry.hasValidMTLSClientCert() {
 				requestPath = "/devices/heartbeat"
+				registration.RegistrationKey = ""
+				registration.PairingCode = ""
+			}
+			if requestPath == "/devices/register" || registry.needsPeerCertRenewal() {
+				csrPEMText, csrBuildError := registry.buildCSR(registration.DeviceID, localIP)
+				if csrBuildError != nil {
+					registrationError = csrBuildError
+				} else {
+					registration.CSRPEM = csrPEMText
+				}
 			}
 
-			registrationError = registry.registryRequest(
-				requestContext,
-				deviceSettings.CoordinatorAddress,
-				requestPath,
-				registration,
-				&registeredDevice,
-			)
-
-			// Retry full registration when a heartbeat identity is no longer known.
-			if registrationError != nil && requestPath == "/devices/heartbeat" {
-				registrationError = registry.registryRequest(
-					requestContext,
-					deviceSettings.CoordinatorAddress,
-					"/devices/register",
-					registration,
-					&registeredDevice,
-				)
+			if registrationError == nil {
+				if requestPath == "/devices/register" {
+					pinnedFingerprint := ""
+					if pendingPairingCode == "" {
+						pinnedFingerprint = deviceSettings.CAFingerprint
+					}
+					registrationError = registry.bootstrapRegistryRequest(
+						requestContext,
+						deviceSettings.CoordinatorAddress,
+						"/devices/register",
+						registration,
+						pinnedFingerprint,
+						&handshakeCA,
+						&registeredDevice,
+					)
+				} else {
+					registrationError = registry.registryRequest(
+						requestContext,
+						deviceSettings.CoordinatorAddress,
+						requestPath,
+						registration,
+						&registeredDevice,
+					)
+					// Fall back to full pairing registration if the client holds a fresh pairing code.
+					if registrationError != nil && pendingPairingCode != "" {
+						registration.RegistrationKey = deviceSettings.RegistrationKey
+						registration.PairingCode = pendingPairingCode
+						if csrPEMText, csrBuildError := registry.buildCSR(registration.DeviceID, localIP); csrBuildError == nil {
+							registration.CSRPEM = csrPEMText
+						}
+						registrationError = registry.bootstrapRegistryRequest(
+							requestContext,
+							deviceSettings.CoordinatorAddress,
+							"/devices/register",
+							registration,
+							"",
+							&handshakeCA,
+							&registeredDevice,
+						)
+					}
+				}
 			}
 		}
 	}
@@ -123,12 +189,62 @@ func (registry *DeviceRegistry) sendHeartbeat() {
 	if registrationError == nil && registeredDevice.DeviceID == "" {
 		registrationError = fmt.Errorf("coordinator returned an empty device ID")
 	}
+	// Require a stable coordinator identity and CA fingerprint on every remote response.
+	if registrationError == nil && !deviceSettings.Coordinator {
+		if registeredDevice.CoordinatorID == "" {
+			registrationError = &coordinatorError{Code: coordinatorErrorIdentityChanged, Message: "coordinator did not provide a trusted identity", StatusCode: http.StatusUnauthorized}
+		} else if deviceSettings.CoordinatorID != "" && registeredDevice.CoordinatorID != deviceSettings.CoordinatorID && pendingPairingCode == "" {
+			registrationError = &coordinatorError{Code: coordinatorErrorIdentityChanged, Message: "coordinator identity changed; enter a new pairing code to trust it", StatusCode: http.StatusUnauthorized}
+		} else if deviceSettings.CAFingerprint != "" && registeredDevice.CAFingerprint != "" && registeredDevice.CAFingerprint != deviceSettings.CAFingerprint && pendingPairingCode == "" {
+			registrationError = &coordinatorError{Code: coordinatorErrorIdentityChanged, Message: "coordinator CA fingerprint changed; enter a new pairing code to trust it", StatusCode: http.StatusUnauthorized}
+		}
+	}
+	if registrationError == nil && !deviceSettings.Coordinator && handshakeCA != nil {
+		handshakeFingerprint := certFingerprintSHA256(handshakeCA)
+		if registeredDevice.CAFingerprint != "" && handshakeFingerprint != registeredDevice.CAFingerprint {
+			registrationError = &coordinatorError{Code: coordinatorErrorIdentityChanged, Message: "coordinator CA fingerprint does not match TLS handshake", StatusCode: http.StatusUnauthorized}
+		}
+	}
+	if registrationError == nil && !deviceSettings.Coordinator && registeredDevice.PeerCertPEM != "" {
+		expectedFingerprint := registeredDevice.CAFingerprint
+		if expectedFingerprint == "" && handshakeCA != nil {
+			expectedFingerprint = certFingerprintSHA256(handshakeCA)
+		}
+		if certificateApplyError := registry.applyClientCertificates(registeredDevice.CACertPEM, expectedFingerprint, registeredDevice.PeerCertPEM, registeredDevice.DeviceID); certificateApplyError != nil {
+			registrationError = certificateApplyError
+		}
+	}
+	if registrationError == nil {
+		if registeredDevice.AuthorizedDeviceIDs != nil {
+			nextAuthorized := make(map[string]bool, len(registeredDevice.AuthorizedDeviceIDs))
+			for _, deviceID := range registeredDevice.AuthorizedDeviceIDs {
+				nextAuthorized[deviceID] = true
+			}
+			registry.authorizedDevices = nextAuthorized
+		}
+		if registeredDevice.RevokedDeviceIDs != nil {
+			nextRevoked := make(map[string]bool, len(registeredDevice.RevokedDeviceIDs))
+			for _, deviceID := range registeredDevice.RevokedDeviceIDs {
+				nextRevoked[deviceID] = true
+				delete(registry.authorizedDevices, deviceID)
+			}
+			registry.revokedDevices = nextRevoked
+		}
+	}
 
-	// Save a newly assigned device ID so it survives application restarts.
-	if registrationError == nil && registeredDevice.DeviceID != registry.settings.DeviceID {
+	// Save newly assigned device and coordinator identities across application restarts.
+	if registrationError == nil && (registeredDevice.DeviceID != registry.settings.DeviceID ||
+		(registeredDevice.CoordinatorID != "" && registeredDevice.CoordinatorID != registry.settings.CoordinatorID) ||
+		(registeredDevice.CAFingerprint != "" && registeredDevice.CAFingerprint != registry.settings.CAFingerprint)) {
 		// Copy the current settings before changing the persistent ID.
 		updatedSettings := registry.settings
 		updatedSettings.DeviceID = registeredDevice.DeviceID
+		if registeredDevice.CoordinatorID != "" {
+			updatedSettings.CoordinatorID = registeredDevice.CoordinatorID
+		}
+		if registeredDevice.CAFingerprint != "" {
+			updatedSettings.CAFingerprint = registeredDevice.CAFingerprint
+		}
 
 		// Save the new identity before updating shared memory.
 		settingsSavingError := registry.saveSettingsLocked(updatedSettings)
@@ -139,19 +255,117 @@ func (registry *DeviceRegistry) sendHeartbeat() {
 			registry.settings = updatedSettings
 		}
 	}
+	if registrationError == nil && deviceSettings.Coordinator {
+		if coordinatorPKIError := registry.ensureCoordinatorPKILocked(); coordinatorPKIError != nil {
+			registrationError = coordinatorPKIError
+		}
+	}
+	// Clear a submitted pairing code after the coordinator accepts registration.
+	if registrationError == nil {
+		registry.pendingPairingCode = ""
+		registry.pairingRetryPaused = false
+		registry.registered = true
+		registry.registrationState = RegistrationRegistered
+		registry.lastError = ""
+		registry.pairingAttemptsRemaining = 5
+		registry.pairingBlockedUntil = time.Time{}
+		registry.retryDelay = 5 * time.Second
+		registry.nextAttempt = time.Now().Add(5 * time.Second)
+		return
+	}
 
-	// Update the public registration state after this heartbeat attempt.
-	registry.registered = registrationError == nil
-	registry.lastError = ""
+	// Mark this connection unavailable while preserving its saved identity for retries.
+	registry.registered = false
+	// Stop authentication failures until the user supplies a new pairing code.
+	errorCode := coordinatorErrorCode(registrationError)
+	var classifiedError *coordinatorError
+	if errors.As(registrationError, &classifiedError) {
+		// Update attempt details only when the coordinator evaluated a submitted code.
+		if classifiedError.Code == coordinatorErrorPairingInvalid || classifiedError.Code == coordinatorErrorPairingBlocked {
+			registry.pairingAttemptsRemaining = classifiedError.AttemptsRemaining
+			if classifiedError.RetryAt != "" {
+				registry.pairingBlockedUntil, _ = time.Parse(time.RFC3339, classifiedError.RetryAt)
+			}
+		}
+	}
+	switch errorCode {
+	case coordinatorErrorPairingRequired, coordinatorErrorPairingInvalid, coordinatorErrorPairingBlocked:
+		registry.pendingPairingCode = ""
+		registry.pairingRetryPaused = true
+		registry.registrationState = RegistrationPairingNeeded
+		registry.nextAttempt = time.Time{}
+	case coordinatorErrorDeviceRevoked:
+		registry.pendingPairingCode = ""
+		registry.pairingRetryPaused = true
+		registry.registrationState = RegistrationRevoked
+		registry.nextAttempt = time.Time{}
+	case coordinatorErrorIdentityChanged:
+		registry.pendingPairingCode = ""
+		registry.pairingRetryPaused = true
+		registry.registrationState = RegistrationPairingNeeded
+		registry.nextAttempt = time.Time{}
+	default:
+		// Retry temporary failures while the persistent identity remains saved.
+		if deviceSettings.DeviceID != "" {
+			registry.registrationState = RegistrationReconnecting
+		} else {
+			registry.registrationState = RegistrationRegistering
+		}
+		registry.scheduleRetryLocked()
+	}
 	// Save and log the latest registration error for the frontend.
-	if registrationError != nil {
-		registry.lastError = registrationError.Error()
-		fmt.Println("Device registration:", registrationError)
+	registry.lastError = registrationError.Error()
+	fmt.Println("Device registration:", registrationError)
+}
+
+// Rabindra Neupane
+// coordinatorErrorCode returns a stable coordinator recovery code when available.
+func coordinatorErrorCode(requestError error) string {
+	// Read typed coordinator failures without depending on their displayed message.
+	var classifiedError *coordinatorError
+	if errors.As(requestError, &classifiedError) {
+		return classifiedError.Code
+	}
+	return ""
+}
+
+// Rabindra Neupane
+// scheduleRetryLocked increases temporary retry delays up to thirty seconds.
+func (registry *DeviceRegistry) scheduleRetryLocked() {
+	// Start at five seconds and add small jitter so clients do not retry together.
+	if registry.retryDelay < 5*time.Second {
+		registry.retryDelay = 5 * time.Second
+	}
+	retryJitter := time.Duration(0)
+	if randomDelay, randomDelayError := cryptorand.Int(cryptorand.Reader, big.NewInt(2001)); randomDelayError == nil {
+		retryJitter = time.Duration(randomDelay.Int64()) * time.Millisecond
+	}
+	registry.nextAttempt = time.Now().Add(registry.retryDelay + retryJitter)
+	registry.retryDelay *= 2
+	if registry.retryDelay > 30*time.Second {
+		registry.retryDelay = 30 * time.Second
 	}
 }
 
 // Rabindra Neupane
-// registryRequest sends a request to the selected coordinator.
+// bootstrapRegistryRequest sends a first-time pairing request while pinning the coordinator certificate.
+func (registry *DeviceRegistry) bootstrapRegistryRequest(
+	requestContext context.Context,
+	coordinatorAddress string,
+	requestPath string,
+	requestData interface{},
+	expectedFingerprint string,
+	pinnedCertificateOut **x509.Certificate,
+	result interface{},
+) error {
+	// Use a short-lived bootstrap TLS client before the peer receives its own certificate.
+	bootstrapClient := bootstrapTLSHTTPClient(expectedFingerprint, 5*time.Second, pinnedCertificateOut)
+	defer bootstrapClient.CloseIdleConnections()
+	return registry.executeCoordinatorRequest(requestContext, bootstrapClient, coordinatorAddress, requestPath, requestData, result)
+}
+
+// Rabindra Neupane
+// registryRequest sends a mutually authenticated HTTPS request to the coordinator.
 func (registry *DeviceRegistry) registryRequest(
 	requestContext context.Context,
 	coordinatorAddress string,
@@ -159,13 +373,27 @@ func (registry *DeviceRegistry) registryRequest(
 	requestData interface{},
 	result interface{},
 ) error {
-	// Use GET for reads and POST when request data is present.
+	return registry.executeCoordinatorRequest(requestContext, registry.CoordinatorHTTPClient(), coordinatorAddress, requestPath, requestData, result)
+}
+
+// Rabindra Neupane
+// executeCoordinatorRequest signs, sends, and decodes one request to the coordinator.
+func (registry *DeviceRegistry) executeCoordinatorRequest(
+	requestContext context.Context,
+	httpClient *http.Client,
+	coordinatorAddress string,
+	requestPath string,
+	requestData interface{},
+	result interface{},
+) error {
+	// Use GET for reads and switch to POST when request data is provided.
 	requestMethod := http.MethodGet
 	var requestBody io.Reader
+	var encodedRequest []byte
 
-	// Encode request data and switch to POST when a body is present.
 	if requestData != nil {
-		encodedRequest, requestEncodingError := json.Marshal(requestData)
+		var requestEncodingError error
+		encodedRequest, requestEncodingError = json.Marshal(requestData)
 		if requestEncodingError != nil {
 			return requestEncodingError
 		}
@@ -173,39 +401,44 @@ func (registry *DeviceRegistry) registryRequest(
 		requestMethod = http.MethodPost
 	}
 
-	// Create the coordinator request with the caller's timeout context.
 	httpRequest, coordinatorRequestCreationError := http.NewRequestWithContext(
 		requestContext,
 		requestMethod,
-		"http://"+coordinatorAddress+requestPath,
+		"https://"+coordinatorAddress+requestPath,
 		requestBody,
 	)
 	if coordinatorRequestCreationError != nil {
 		return coordinatorRequestCreationError
 	}
-	// Mark the request body as JSON for coordinator endpoints.
 	httpRequest.Header.Set("Content-Type", "application/json")
 
-	// Create a direct client with redirects disabled.
-	httpClient := &http.Client{
-		Transport: &http.Transport{Proxy: nil},
-		Timeout:   5 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
+	// Read our identity briefly without holding the lock across the network call.
+	registry.mutex.Lock()
+	deviceID := registry.settings.DeviceID
+	registrationKey := registry.settings.RegistrationKey
+	registry.mutex.Unlock()
+	if requestSigningError := signCoordinatorRequest(httpRequest, encodedRequest, deviceID, registrationKey); requestSigningError != nil {
+		return requestSigningError
 	}
-	defer httpClient.CloseIdleConnections()
 
-	// Send the request to the selected coordinator.
 	httpResponse, coordinatorRequestError := httpClient.Do(httpRequest)
 	if coordinatorRequestError != nil {
+		var classifiedError *coordinatorError
+		if errors.As(coordinatorRequestError, &classifiedError) {
+			return classifiedError
+		}
 		return fmt.Errorf("coordinator unavailable: %w", coordinatorRequestError)
 	}
 	defer httpResponse.Body.Close()
 
-	// Return a bounded coordinator error when the request is rejected.
+	// Return a structured coordinator error when the request is rejected.
 	if httpResponse.StatusCode != http.StatusOK {
 		responseDetails, _ := io.ReadAll(io.LimitReader(httpResponse.Body, 4096))
+		var classifiedError coordinatorError
+		if json.Unmarshal(responseDetails, &classifiedError) == nil && classifiedError.Code != "" {
+			classifiedError.StatusCode = httpResponse.StatusCode
+			return &classifiedError
+		}
 		return fmt.Errorf(
 			"coordinator returned %s: %s",
 			httpResponse.Status,
@@ -213,16 +446,14 @@ func (registry *DeviceRegistry) registryRequest(
 		)
 	}
 
-	// Read the successful response with a one-megabyte safety limit.
+	// Keep coordinator replies bounded to 1 MiB.
 	responseData, coordinatorResponseReadingError := io.ReadAll(io.LimitReader(httpResponse.Body, (1<<20)+1))
 	if coordinatorResponseReadingError != nil {
 		return coordinatorResponseReadingError
 	}
-	// Reject a coordinator response that exceeds the allowed size.
 	if len(responseData) > 1<<20 {
 		return fmt.Errorf("coordinator response is too large")
 	}
 
-	// Decode the coordinator response into the caller's result.
 	return json.Unmarshal(responseData, result)
 }

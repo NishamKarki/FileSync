@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -17,11 +19,11 @@ import (
 // Rabindra Neupane
 // PingResponse describes the identity and role returned by the ping endpoint.
 type PingResponse struct {
-	Success     bool   `json:"success"`
-	Message     string `json:"message"`
-	DeviceName  string `json:"deviceName"`
-	DeviceID    string `json:"deviceId"`
-	Coordinator bool   `json:"coordinator"`
+	Success       bool   `json:"success"`
+	Message       string `json:"message"`
+	DeviceName    string `json:"deviceName"`
+	Coordinator   bool   `json:"coordinator"`
+	CAFingerprint string `json:"caFingerprint,omitempty"`
 }
 
 // Rabindra Neupane
@@ -41,10 +43,13 @@ func pingHandler(responseWriter http.ResponseWriter, _ *http.Request, registry *
 		Message:    "FileSync Client is Online",
 		DeviceName: deviceName,
 	}
-	// Add persistent identity and coordinator role when the registry is ready.
+	// Add only the coordinator role and CA fingerprint; keep private keys and device ID out.
 	if registry != nil {
 		registrationStatus := registry.Status()
-		pingResponse.DeviceID, pingResponse.Coordinator = registrationStatus.DeviceID, registrationStatus.Coordinator
+		pingResponse.Coordinator = registrationStatus.Coordinator
+		if registrationStatus.Coordinator {
+			pingResponse.CAFingerprint = registry.CAFingerprint()
+		}
 	}
 	json.NewEncoder(responseWriter).Encode(pingResponse)
 }
@@ -52,72 +57,112 @@ func pingHandler(responseWriter http.ResponseWriter, _ *http.Request, registry *
 // Rabindra Neupane
 // StartServer registers FileSync routes and runs the local HTTP server.
 // Reconstruction implementation: Nisham Karki. Network integration: Rabindra Neupane.
-func StartServer(serverContext context.Context, serverPort string, completeTransfer func(FileMetadata, string) error, registry *DeviceRegistry) {
-	// Create the server router and register the discovery endpoint.
-	serverRoutes := http.NewServeMux()
-	serverRoutes.HandleFunc("/ping", func(responseWriter http.ResponseWriter, httpRequest *http.Request) {
-		pingHandler(responseWriter, httpRequest, registry)
-	})
-	// Register coordinator and chunk-location routes when a registry is available.
-	if registry != nil {
-		// Connect chunk reporting and lookup to the active coordinator registry.
-		serverRoutes.HandleFunc("/chunks/report", registry.reportChunks)
-		serverRoutes.HandleFunc("/chunks/locations", registry.locateChunk)
-		serverRoutes.Handle("/devices", registry.Handler())
-		serverRoutes.Handle("/devices/", registry.Handler())
-	}
+func StartServer(serverContext context.Context, serverPort string, completeTransfer func(FileMetadata, string) error, registry *DeviceRegistry, transferAccepted func(), getFileMetadata ...func(string) (FileMetadata, error)) {
 	// Read the project folder used for transfer staging and chunk storage.
 	projectDirectory, projectDirectoryReadingError := os.Getwd()
 	if projectDirectoryReadingError != nil {
 		fmt.Println("Cannot locate transfer storage:", projectDirectoryReadingError)
 		return
 	}
-	// Register benchmark whole-file transfer and normal incremental transfer routes.
-	serverRoutes.Handle("/file", NewWholeFileSendHandler(projectDirectory, completeTransfer))
-	serverRoutes.Handle("/transfer/", NewTransferHandler(projectDirectory, completeTransfer))
+	// Bind the requested port before creating the serving loop.
+	listener, listenerCreationError := net.Listen("tcp", ":"+serverPort)
+	if listenerCreationError != nil {
+		fmt.Println("Network server error:", listenerCreationError)
+		return
+	}
+	StartServerAtRoot(serverContext, listener, projectDirectory, completeTransfer, registry, transferAccepted, getFileMetadata...)
+}
 
-	// Log the listening port for manual testing.
-	fmt.Println("FileSync Network Server Starting...", serverPort)
-	fmt.Println("Listening on port:", serverPort)
+// Rabindra Neupane
+// StartServerAtRoot starts the FileSync HTTPS/mTLS server on an explicit listener and folder.
+func StartServerAtRoot(serverContext context.Context, listener net.Listener, projectDirectory string, completeTransfer func(FileMetadata, string) error, registry *DeviceRegistry, transferAccepted func(), getFileMetadata ...func(string) (FileMetadata, error)) {
+	// Reuse the registry index or scan the accepted chunk folder once.
+	chunkIndex := registry.ChunkFileIndex()
+	if chunkIndex == nil {
+		chunkIndex = NewChunkFileIndex(filepath.Join(projectDirectory, "File Chunks"))
+		if registry != nil {
+			registry.SetChunkFileIndex(chunkIndex)
+		}
+	}
 
-	// Create the HTTP server with a bounded header timeout.
-	networkServer := &http.Server{Addr: ":" + serverPort, Handler: serverRoutes, ReadHeaderTimeout: 5 * time.Second}
-	// Create a signal that prevents shutdown after normal server exit.
+	// Register the public ping route, coordinator endpoints, and mTLS peer endpoints.
+	serverRoutes := http.NewServeMux()
+	serverRoutes.HandleFunc("/ping", func(responseWriter http.ResponseWriter, httpRequest *http.Request) {
+		pingHandler(responseWriter, httpRequest, registry)
+	})
+	if registry != nil {
+		serverRoutes.HandleFunc("/chunks/report", registry.reportChunks)
+		serverRoutes.HandleFunc("/chunks/locations", registry.locateChunk)
+		serverRoutes.Handle("/devices", registry.Handler())
+		serverRoutes.Handle("/devices/", registry.Handler())
+	}
+	serverRoutes.HandleFunc("/chunks/data", chunkDataHandler(projectDirectory, registry, chunkIndex))
+	var metadataProvider func(string) (FileMetadata, error)
+	if len(getFileMetadata) > 0 {
+		metadataProvider = getFileMetadata[0]
+	}
+	serverRoutes.HandleFunc("/files/metadata", fileMetadataHandler(metadataProvider, registry))
+	serverRoutes.Handle("/file", NewWholeFileSendHandler(projectDirectory, completeTransfer, transferAccepted, registry, chunkIndex))
+	serverRoutes.Handle("/transfer/", NewTransferHandlerWithContext(serverContext, projectDirectory, completeTransfer, transferAccepted, registry, chunkIndex))
+
+	fmt.Println("FileSync HTTPS/mTLS Server Starting...", listener.Addr().String())
+	fmt.Println("Listening on port:", listener.Addr().String())
+
+	networkServer := &http.Server{
+		Handler:           serverRoutes,
+		TLSConfig:         registry.ServerTLSConfig(),
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      2 * time.Minute,
+		IdleTimeout:       90 * time.Second,
+	}
 	serverStopped := make(chan struct{})
 	defer close(serverStopped)
-	// Stop the server cleanly when the application context is cancelled.
 	go func() {
-		// Wait for application shutdown or normal server completion.
 		select {
 		case <-serverContext.Done():
 		case <-serverStopped:
 			return
 		}
-		// Give active requests a short window to finish cleanly.
 		shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancelShutdown()
-		// Stop accepting new requests and close the server.
 		networkServer.Shutdown(shutdownContext)
 	}()
-	// Run the server until shutdown or an unexpected listening error.
-	networkServerError := networkServer.ListenAndServe()
-	// Report unexpected server errors but ignore normal shutdown.
+	// Serve TLS using the dynamic certificates provided by ServerTLSConfig.
+	networkServerError := networkServer.ServeTLS(listener, "", "")
 	if networkServerError != nil && !errors.Is(networkServerError, http.ErrServerClosed) {
 		fmt.Println("Network server error:", networkServerError)
 	}
+}
+
+// ValidateRelativeFilePath normalizes and validates a relative file path inside Synced Files.
+// It allows nested forward-slash paths (e.g. "docs/report.pdf") while rejecting traversal or drive prefixes.
+func ValidateRelativeFilePath(rawPath string) (string, error) {
+	if rawPath == "" || strings.ContainsAny(rawPath, ":\x00\\") {
+		return "", fmt.Errorf("invalid relative file path")
+	}
+	if strings.HasPrefix(rawPath, "/") {
+		return "", fmt.Errorf("relative file path must not start with /")
+	}
+	parts := strings.Split(rawPath, "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return "", fmt.Errorf("invalid relative file path segment")
+		}
+	}
+	return strings.Join(parts, "/"), nil
 }
 
 // Rabindra Neupane
 // validateFileMetadata rejects unsafe names, inconsistent sizes, invalid version
 // relationships, and malformed hashes before any transfer storage is touched.
 func validateFileMetadata(metadata FileMetadata) error {
-	// Validate the flat file name and reject path components on every platform.
-	if metadata.FileName == "" || metadata.FileName == "." || metadata.FileName == ".." ||
-		strings.ContainsAny(metadata.FileName, "/\\:\x00") || metadata.FileID != metadata.FileName {
-		return fmt.Errorf("Invalid file identity: expected a plain file name and matching file ID")
+	// Validate the relative file path and reject traversal or platform-unsafe characters.
+	cleanPath, pathError := ValidateRelativeFilePath(metadata.FileName)
+	if pathError != nil || cleanPath != metadata.FileName || metadata.FileID != metadata.FileName {
+		return fmt.Errorf("Invalid file identity: expected a safe relative file path and matching file ID")
 	}
-	// Validate the base-version relationship for new and existing files.
-	if metadata.Version < 1 || (metadata.BaseVersion != nil && (*metadata.BaseVersion < 1 || *metadata.BaseVersion >= metadata.Version)) {
+	// Require a positive file version counter.
+	if metadata.Version < 1 {
 		return fmt.Errorf("Invalid version metadata")
 	}
 	// Validate file and chunk sizes before calculating expected counts.
@@ -159,20 +204,6 @@ func validateFileMetadata(metadata FileMetadata) error {
 			return fmt.Errorf("Invalid chunk SHA-256 hash")
 		}
 	}
-	// Validate base chunk hashes used for incremental comparison.
-	for _, baseChunkHash := range metadata.BaseChunkHashes {
-		// Reject malformed hashes from the shared base version.
-		if !validHash(baseChunkHash) {
-			return fmt.Errorf("Invalid base chunk SHA-256 hash")
-		}
-	}
-	// Validate revision identities used to detect repeated file contents.
-	for _, baseRevision := range metadata.BaseRevisions {
-		// Reject malformed identities from the version history.
-		if !validHash(baseRevision) {
-			return fmt.Errorf("Invalid base revision identity")
-		}
-	}
 	// Verify that an empty file uses the standard SHA-256 value.
 	if metadata.FileSize == 0 {
 		// Calculate the known SHA-256 value for empty content.
@@ -184,4 +215,35 @@ func validateFileMetadata(metadata FileMetadata) error {
 	}
 	// Return success after every metadata field passes validation.
 	return nil
+}
+
+// Rabindra Neupane
+// fileMetadataHandler returns metadata for one local file when an authorized peer asks to pull it.
+func fileMetadataHandler(metadataProvider func(string) (FileMetadata, error), registry *DeviceRegistry) http.HandlerFunc {
+	return func(responseWriter http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet {
+			responseWriter.Header().Set("Allow", http.MethodGet)
+			http.Error(responseWriter, "Only GET requests are allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if _, authenticationError := authenticatePeerMTLS(registry, request, ""); authenticationError != nil {
+			http.Error(responseWriter, authenticationError.Error(), http.StatusUnauthorized)
+			return
+		}
+		if metadataProvider == nil {
+			http.Error(responseWriter, "File metadata pull unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		fileName := request.URL.Query().Get("name")
+		if fileName == "" || fileName == "." || fileName == ".." || strings.ContainsAny(fileName, "/\\:\x00") {
+			http.Error(responseWriter, "Invalid file name", http.StatusBadRequest)
+			return
+		}
+		metadata, metadataReadError := metadataProvider(fileName)
+		if metadataReadError != nil {
+			http.Error(responseWriter, metadataReadError.Error(), http.StatusNotFound)
+			return
+		}
+		writeTransferJSON(responseWriter, metadata)
+	}
 }

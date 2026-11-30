@@ -11,12 +11,13 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+// main creates the Wails desktop application and starts its event loop.
 func main() {
 
-	// Create an instance of the app structure
+	// Create the application state before Wails starts lifecycle callbacks.
 	app := NewApp()
 
-	// Create application with options
+	// Configure the desktop window, embedded assets, and Go bindings.
 	applicationRunError := wails.Run(&options.App{
 		Title:  "FileSync",
 		Width:  920,
@@ -25,13 +26,20 @@ func main() {
 			Assets: assets,
 		},
 		BackgroundColour: &options.RGBA{R: 27, G: 38, B: 54, A: 1},
-		OnStartup:        app.startup,
-		OnShutdown:       app.shutdown,
+		// Accept file drops only from frontend elements marked as a valid drop target.
+		DragAndDrop: &options.DragAndDrop{
+			EnableFileDrop:  true,
+			CSSDropProperty: "--wails-drop-target",
+			CSSDropValue:    "drop",
+		},
+		OnStartup:  app.startup,
+		OnShutdown: app.shutdown,
 		Bind: []interface{}{
 			app,
 		},
 	})
 
+	// Print the startup failure when Wails cannot run the application.
 	if applicationRunError != nil {
 		println("Error:", applicationRunError.Error())
 	}
