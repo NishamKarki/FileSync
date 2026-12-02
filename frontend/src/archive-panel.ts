@@ -11,6 +11,7 @@ import {
 import { main } from '../wailsjs/go/models';
 import { EventsOn } from '../wailsjs/runtime/runtime';
 import { Archive, X, createLucideIcon } from './icons';
+import { setupInsightsPage } from './insights-page';
 
 import './archive-panel.css';
 
@@ -24,6 +25,8 @@ let latestCheck: Date | null = null;
 export function setupArchivePanel() {
     navButton = document.querySelector<HTMLButtonElement>('#archive-button');
     navButton?.addEventListener('click', () => { void openArchiveModal(); });
+    // Sync Insights adds its sidebar button right under Archive, so start it from here
+    setupInsightsPage();
 
     modalEl = document.createElement('dialog');
     modalEl.id = 'archive-dialog';

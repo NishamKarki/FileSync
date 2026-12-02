@@ -651,6 +651,10 @@ func (app *App) startup(ctx context.Context) {
 
 	// Santosh Tripathee: check the archive and remove expired copies, now and every hour
 	go app.runArchiveMaintenance(serviceContext.Done())
+
+	// Santosh Tripathee: give files that were added while the app was closed a stored copy, so they can be archived if deleted
+	go app.prepareExistingFilesForArchive(serviceContext)
+
 	app.emitSystemLog("info", "Startup", fmt.Sprintf("FileSync ready; watching %s with %d-byte chunks", app.syncFolderPath, app.effectiveChunkSize()))
 }
 
