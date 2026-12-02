@@ -14,6 +14,7 @@
 
 /* ---------- Top Conflict Banner ---------- */
 /* Dim and blur the workspace behind the conflict surface. */
+/* blur the whole app so nothing else can be clicked until the user picks Take action or Review later */
 .conflict-backdrop {
     position: fixed;
     inset: 0;
@@ -21,6 +22,7 @@
     background: rgba(8, 10, 14, 0.72);
     backdrop-filter: blur(5px);
 }
+/* make sure hidden really hides these two */
 .conflict-backdrop[hidden],
 /* Keep inactive conflict elements out of the layout. */
 .conflict-done[hidden] {
@@ -28,6 +30,7 @@
 }
 
 /* Put the notification above the workspace so a new conflict is visible. */
+/* CONFLICT DETECTED box, sits at the top center. red line on top so it gets noticed */
 .conflict-banner {
     position: absolute;
     top: 0;
@@ -43,11 +46,13 @@
     transform: translateX(-50%);
     animation: conflict-slide-down 180ms ease-out;
 }
+/* slide the banner down a bit when it shows up */
 @keyframes conflict-slide-down {
     from { opacity: 0; transform: translate(-50%, -18px); }
     to { opacity: 1; transform: translate(-50%, 0); }
 }
 
+/* red icon above the title */
 .conflict-banner-icon {
     width: 44px;
     height: 44px;
@@ -60,6 +65,7 @@
     border-radius: 10px;
     color: #fca5a5;
 }
+/* big bold title, extra spacing between letters */
 .conflict-banner-title {
     margin: 0 0 16px;
     color: #f3f4f6;
@@ -67,6 +73,7 @@
     font-weight: 700;
     letter-spacing: 0.08em;
 }
+/* Take action and Review later next to each other */
 .conflict-banner-actions {
     display: flex;
     justify-content: center;
@@ -75,6 +82,7 @@
 
 /* ---------- Native <dialog> Modal ---------- */
 /* Keep the conflict dialog within the desktop window. */
+/* the conflict popup. native dialog like the archive one, so esc and focus just work */
 .conflict-dialog {
     width: min(820px, calc(100vw - 32px));
     max-height: min(760px, calc(100vh - 48px));
@@ -90,25 +98,30 @@
     transform: translateY(0) scale(1);
     transition: opacity 140ms ease, transform 140ms ease, display 140ms allow-discrete, overlay 140ms allow-discrete;
 }
+/* small fade in when it opens */
 @starting-style {
     .conflict-dialog[open] {
         opacity: 0;
         transform: translateY(6px) scale(0.985);
     }
 }
+/* hide it when closed */
 .conflict-dialog:not([open]) {
     display: none;
 }
+/* blur behind the popup */
 .conflict-dialog::backdrop {
     background: rgba(8, 10, 14, 0.74);
     backdrop-filter: blur(5px);
 }
 
+/* top bar fixed, body under it can scroll */
 .conflict-panel-shell {
     display: flex;
     flex-direction: column;
     max-height: min(760px, calc(100vh - 48px));
 }
+/* top bar with the title and close button */
 .conflict-panel-topbar {
     display: flex;
     align-items: center;
@@ -117,6 +130,7 @@
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     background: #101319;
 }
+/* warning icon + title in the top bar */
 .conflict-panel-heading-group {
     display: flex;
     align-items: center;
@@ -125,8 +139,10 @@
     font-size: 13px;
     font-weight: 600;
 }
+/* keep the title text white, only the icon is colored */
 #conflict-panel-topbar-label { color: #f3f4f6; }
 
+/* close (x) button */
 .conflict-close-button {
     display: grid;
     place-items: center;
@@ -144,12 +160,14 @@
 }
 
 /* Scroll the conflict body while leaving the top bar visible. */
+/* main part of the popup, scrolls if the window is small */
 .conflict-panel-body {
     overflow: auto;
     padding: 16px 18px 18px;
 }
 
 /* ---------- Buttons ---------- */
+/* same size and shape for all buttons in here */
 .conflict-button-danger,
 .conflict-button-primary,
 .conflict-button-plain {
@@ -163,6 +181,7 @@
     font-weight: 600;
     white-space: nowrap;
 }
+/* red button for Take action */
 .conflict-button-danger {
     background: #b91c1c;
     border: 1px solid #ef4444;
@@ -170,6 +189,7 @@
 }
 .conflict-button-danger:hover { background: #991b1b; }
 
+/* blue button for Keep both (the safe choice) */
 .conflict-button-primary {
     background: #3b82f6;
     border: 1px solid color-mix(in srgb, #ffffff 14%, #3b82f6);
@@ -177,6 +197,7 @@
 }
 .conflict-button-primary:hover:not(:disabled) { background: #2563eb; }
 
+/* plain buttons for Keep mine, Use incoming, Decide later */
 .conflict-button-plain {
     background: #181c25;
     border: 1px solid rgba(255, 255, 255, 0.12);
@@ -186,11 +207,13 @@
     background: rgba(255, 255, 255, 0.07);
     border-color: rgba(255, 255, 255, 0.2);
 }
+/* fade the buttons while a choice is being saved so nobody clicks twice */
 .conflict-dialog button:disabled {
     opacity: 0.45;
     cursor: default;
 }
 
+/* gray text for small details */
 .conflict-muted { color: #9ca3af; }
 .conflict-small { margin: 2px 0 0; font-size: 12px; }
 
@@ -200,6 +223,7 @@
     align-items: center;
     gap: 12px;
 }
+/* icon box next to the heading */
 .conflict-header-icon {
     flex: 0 0 38px;
     height: 38px;
@@ -211,6 +235,7 @@
     border-radius: 8px;
     color: #f59e0b;
 }
+/* heading text takes the space, long names can wrap */
 .conflict-header-text { flex: 1; min-width: 0; }
 .conflict-header-text h2 {
     margin: 0;
@@ -218,10 +243,12 @@
     font-weight: 600;
     color: #f3f4f6;
 }
+/* "File name:" line under the heading */
 .conflict-file-line {
     margin: 4px 0 0;
     font-size: 12.5px;
 }
+/* file name in monospace so it looks exactly like the real name */
 .conflict-file-name {
     padding: 1px 6px;
     background: #0c0e12;
@@ -231,6 +258,7 @@
     color: #f3f4f6;
     overflow-wrap: anywhere;
 }
+/* shows 1 of N when there is more than one conflict */
 .conflict-counter {
     height: 22px;
     padding: 0 9px;
@@ -254,6 +282,7 @@
     gap: 10px;
     margin-top: 14px;
 }
+/* card for one version. the color on top tells whose version it is */
 .conflict-version {
     overflow: hidden;
     background: #0c0e12;
@@ -261,16 +290,22 @@
     border-top-width: 3px;
     border-radius: 8px;
 }
+/* blue = this device */
 .conflict-version.owner-mine { border-top-color: #3b82f6; }
+/* other device */
 .conflict-version.owner-other { border-top-color: #f59e0b; }
 
+/* space inside the card */
 .conflict-version-body { padding: 12px 14px; }
 .conflict-version-label { margin: 0; font-size: 12px; font-weight: 600; }
+/* same blue for "This device" here and in the saved notice */
 .owner-mine .conflict-version-label,
 .conflict-saved-owner.owner-mine { color: #60a5fa; }
+/* same color for the other device in both places */
 .owner-other .conflict-version-label,
 .conflict-saved-owner.owner-other { color: #fbbf24; }
 
+/* size and time, numbers kept the same width */
 .conflict-version-meta {
     margin: 3px 0 0;
     color: #9ca3af;
@@ -278,6 +313,7 @@
     font-variant-numeric: tabular-nums;
 }
 /* Keep preview text readable without widening the version card. */
+/* first few lines of a text file. pre-wrap keeps the line breaks */
 .conflict-preview {
     margin: 10px 0 0;
     padding: 8px 10px;
@@ -291,6 +327,7 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
+/* when there is no preview (images, docx...) */
 .conflict-preview-none {
     color: #6b7280;
     font-family: inherit;
@@ -305,15 +342,18 @@
     border-radius: 8px;
     background: #0c0e12;
 }
+/* one row per choice: icon, text, button */
 .conflict-choice {
     display: flex;
     align-items: center;
     gap: 12px;
     padding: 11px 14px;
 }
+/* thin line between the rows */
 .conflict-choice + .conflict-choice {
     border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
+/* small icon box on the left of each choice */
 .conflict-choice-icon {
     flex: 0 0 32px;
     height: 32px;
@@ -322,25 +362,30 @@
     justify-content: center;
     border-radius: 7px;
 }
+/* green for Keep both */
 .tone-green {
     background: color-mix(in srgb, #10b981 16%, #13161d);
     color: #34d399;
 }
+/* blue for Keep mine */
 .tone-blue {
     background: color-mix(in srgb, #3b82f6 16%, #13161d);
     color: #60a5fa;
 }
+/* amber for Use incoming */
 .tone-amber {
     background: color-mix(in srgb, #f59e0b 16%, #13161d);
     color: #fbbf24;
 }
 .conflict-choice-text { flex: 1; min-width: 0; }
+/* choice name */
 .conflict-choice-title {
     margin: 0;
     font-size: 13px;
     font-weight: 600;
     color: #f3f4f6;
 }
+/* little green Recommended tag next to Keep both */
 .conflict-recommended {
     margin-left: 8px;
     padding: 1px 7px;
@@ -352,11 +397,13 @@
     font-weight: 600;
 }
 
+/* red error if a choice could not be saved */
 #conflict-panel-status {
     margin: 10px 0 0;
     color: #fca5a5;
     font-size: 12.5px;
 }
+/* no empty gap when there is no error */
 #conflict-panel-status:empty { display: none; }
 
 /* Footer */
@@ -367,6 +414,7 @@
     gap: 12px;
     margin-top: 14px;
 }
+/* "Nothing is deleted" + when it was detected */
 .conflict-safe {
     display: inline-flex;
     align-items: center;
@@ -384,11 +432,13 @@
     color: #9ca3af;
 }
 .conflict-empty p { margin: 4px 0; font-size: 12.5px; }
+/* "No conflicts" title */
 .conflict-empty-title {
     color: #f3f4f6;
     font-size: 14px !important;
     font-weight: 600;
 }
+/* some space above the button */
 .conflict-empty button { margin-top: 12px; }
 
 /* Saved notice after a choice */
@@ -409,10 +459,12 @@
     transform: translateX(-50%);
     animation: conflict-fade-in 160ms ease-out;
 }
+/* notice drops in a little from the top */
 @keyframes conflict-fade-in {
     from { opacity: 0; transform: translate(-50%, -8px); }
     to { opacity: 1; transform: translate(-50%, 0); }
 }
+/* green check circle */
 .conflict-done-icon {
     flex: 0 0 26px;
     height: 26px;
@@ -424,8 +476,10 @@
     color: #34d399;
 }
 .conflict-done-text { flex: 1; min-width: 0; }
+/* "Kept both versions" etc */
 .conflict-done-title { margin: 0; font-size: 13px; font-weight: 600; color: #f3f4f6; }
 
+/* Mine / Other on the left, folder path on the right */
 .conflict-saved-list {
     display: grid;
     grid-template-columns: auto 1fr;
@@ -434,7 +488,9 @@
     margin-top: 6px;
     font-size: 12px;
 }
+/* Mine / Other in bold */
 .conflict-saved-owner { font-weight: 600; }
+/* folder path in monospace so it matches the real folders */
 .conflict-saved-path {
     padding: 2px 7px;
     background: #0c0e12;
@@ -446,6 +502,7 @@
     overflow-wrap: anywhere;
 }
 
+/* small window: version cards stack and choice rows wrap */
 @media (max-width: 600px) {
     .conflict-versions { grid-template-columns: 1fr; }
     .conflict-choice { flex-wrap: wrap; }
