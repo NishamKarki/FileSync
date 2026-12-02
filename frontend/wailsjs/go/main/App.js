@@ -78,6 +78,10 @@ export function GetConflictDetails(arg1) {
   return window['go']['main']['App']['GetConflictDetails'](arg1);
 }
 
+export function GetConflictMetrics() {
+  return window['go']['main']['App']['GetConflictMetrics']();
+}
+
 export function GetConflicts() {
   return window['go']['main']['App']['GetConflicts']();
 }
@@ -96,6 +100,10 @@ export function GetRegisteredDevices() {
 
 export function GetRegistrationStatus() {
   return window['go']['main']['App']['GetRegistrationStatus']();
+}
+
+export function GetSyncMetrics() {
+  return window['go']['main']['App']['GetSyncMetrics']();
 }
 
 export function GetWorkspaceFolders() {

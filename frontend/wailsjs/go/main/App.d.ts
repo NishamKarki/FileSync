@@ -43,6 +43,8 @@ export function GetChunkSize():Promise<number>;
 
 export function GetConflictDetails(arg1:number):Promise<main.ConflictDetails>;
 
+export function GetConflictMetrics():Promise<Array<main.ConflictMetricRecord>>;
+
 export function GetConflicts():Promise<Array<main.ConflictRecord>>;
 
 export function GetCoordinatorPairingStatus():Promise<network.PairingStatus>;
@@ -52,6 +54,8 @@ export function GetFileSyncStatuses():Promise<Record<string, string>>;
 export function GetRegisteredDevices():Promise<Array<network.Device>>;
 
 export function GetRegistrationStatus():Promise<network.RegistrationStatus>;
+
+export function GetSyncMetrics():Promise<Array<main.SyncMetricRecord>>;
 
 export function GetWorkspaceFolders():Promise<Array<main.WorkspaceFolderInfo>>;
 

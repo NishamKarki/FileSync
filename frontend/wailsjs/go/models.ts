@@ -151,6 +151,26 @@ export namespace main {
 		    return a;
 		}
 	}
+	export class ConflictMetricRecord {
+	    time: string;
+	    file: string;
+	    fileSizeBytes: number;
+	    decision: string;
+	    detectionMs: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ConflictMetricRecord(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.time = source["time"];
+	        this.file = source["file"];
+	        this.fileSizeBytes = source["fileSizeBytes"];
+	        this.decision = source["decision"];
+	        this.detectionMs = source["detectionMs"];
+	    }
+	}
 	export class ConflictRecord {
 	    id: number;
 	    fileId: string;
@@ -240,6 +260,48 @@ export namespace main {
 	    }
 	}
 	
+	export class SyncMetricRecord {
+	    time: string;
+	    file: string;
+	    mode: string;
+	    fileSizeBytes: number;
+	    chunkSizeBytes: number;
+	    totalChunks: number;
+	    chunksSent: number;
+	    chunkBytesSent: number;
+	    metadataBytes: number;
+	    totalBytesSent: number;
+	    prepareMs: number;
+	    transferMs: number;
+	    totalMs: number;
+	    cpuMs: number;
+	    chunkStorageBytes: number;
+	    outcome: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncMetricRecord(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.time = source["time"];
+	        this.file = source["file"];
+	        this.mode = source["mode"];
+	        this.fileSizeBytes = source["fileSizeBytes"];
+	        this.chunkSizeBytes = source["chunkSizeBytes"];
+	        this.totalChunks = source["totalChunks"];
+	        this.chunksSent = source["chunksSent"];
+	        this.chunkBytesSent = source["chunkBytesSent"];
+	        this.metadataBytes = source["metadataBytes"];
+	        this.totalBytesSent = source["totalBytesSent"];
+	        this.prepareMs = source["prepareMs"];
+	        this.transferMs = source["transferMs"];
+	        this.totalMs = source["totalMs"];
+	        this.cpuMs = source["cpuMs"];
+	        this.chunkStorageBytes = source["chunkStorageBytes"];
+	        this.outcome = source["outcome"];
+	    }
+	}
 	export class SyncResult {
 	    keepLocal?: boolean;
 	    baseUpdated: boolean;
