@@ -9,77 +9,26 @@ import (
 	"strings"
 )
 
-// GetAvailableFilePath finds a safe destination name without overwriting files.
-// It reports whether an existing destination already contains the same data.
-func GetAvailableFilePath(
-	selectedFilePath string,
-	syncFolderPath string,
-) (string, bool) {
+// GetAvailableFilePath resolves a non-colliding path inside the target sync directory.
+// It returns true when an existing file at the candidate path already matches byte-for-byte.
+func GetAvailableFilePath(sourcePath string, targetDir string) (string, bool) {
+	baseName := filepath.Base(sourcePath)
+	ext := filepath.Ext(baseName)
+	stem := strings.TrimSuffix(baseName, ext)
 
-	// Get the original file name
-	fileName := filepath.Base(selectedFilePath)
-
-	// Get file extension
-	fileExtension := filepath.Ext(fileName)
-
-	// Get file name without extension
-	fileNameWithoutExtension := strings.TrimSuffix(
-		fileName,
-		fileExtension,
-	)
-
-	// Start with the original file name
-	fileIndex := 0
-
-	// Keep trying the original name and then numbered alternatives.
-	for {
-
-		var newFileName string
-
-		// First check original name
-		if fileIndex == 0 {
-			newFileName = fileName
-		} else {
-
-			// Give index to file names
-			// report (1).docx
-			// report (2).docx
-			newFileName = fmt.Sprintf(
-				"%s (%d)%s",
-				fileNameWithoutExtension,
-				fileIndex,
-				fileExtension,
-			)
+	for suffix := 0; ; suffix++ {
+		candidateName := baseName
+		if suffix > 0 {
+			candidateName = fmt.Sprintf("%s (%d)%s", stem, suffix, ext)
 		}
 
-		// Create full destination path
-		destinationFilePath := filepath.Join(
-			syncFolderPath,
-			newFileName,
-		)
-
-		// Check if this name already exists
-		_, destinationCheckError := os.Stat(
-			destinationFilePath,
-		)
-
-		// File does not exist, so this name is available to use
-		if os.IsNotExist(destinationCheckError) {
-			return destinationFilePath, false
+		candidatePath := filepath.Join(targetDir, candidateName)
+		if _, statErr := os.Stat(candidatePath); os.IsNotExist(statErr) {
+			return candidatePath, false
 		}
 
-		// File exists, so compare contents of the files
-		sameFileOpened := CompareFiles(
-			selectedFilePath,
-			destinationFilePath,
-		)
-
-		// Same contents means that it is already synced
-		if sameFileOpened {
-			return destinationFilePath, true
+		if CompareFiles(sourcePath, candidatePath) {
+			return candidatePath, true
 		}
-
-		// Try the next numbered name when this destination contains different data.
-		fileIndex++
 	}
 }

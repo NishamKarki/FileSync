@@ -1,4 +1,4 @@
-// Shared live activity and system log store used by both the main Monitoring panels and Settings.
+// Shared in-memory store for live activity feed and diagnostic system logs.
 
 export type SystemLogLevel = 'info' | 'warn' | 'error';
 
@@ -15,156 +15,151 @@ export interface SystemLogEntry {
 }
 
 const MAX_MONITORING_ENTRIES = 200;
-const activityFeedEntries: ActivityFeedEntry[] = [];
-const systemLogEntries: SystemLogEntry[] = [];
-const activityListeners = new Set<() => void>();
-const systemLogListeners = new Set<() => void>();
+const activityBuffer: ActivityFeedEntry[] = [];
+const logBuffer: SystemLogEntry[] = [];
+const activitySubscribers = new Set<() => void>();
+const logSubscribers = new Set<() => void>();
 
-function formatLogTimestamp(): string {
+function currentClockLabel(): string {
     return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-function notifyActivityListeners() {
-    for (const listener of activityListeners) listener();
+function broadcastActivity() {
+    for (const cb of activitySubscribers) cb();
 }
 
-function notifySystemLogListeners() {
-    for (const listener of systemLogListeners) listener();
+function broadcastLogs() {
+    for (const cb of logSubscribers) cb();
 }
 
 export function appendActivityFeedEntry(source: string, message: string) {
-    const trimmed = message.trim();
-    if (!trimmed || trimmed === 'No recent activity') return;
-    const latest = activityFeedEntries[0];
-    if (latest && latest.source === source && latest.message === trimmed) return;
-    activityFeedEntries.unshift({
-        timestamp: formatLogTimestamp(),
+    const cleanMsg = message.trim();
+    if (!cleanMsg || cleanMsg === 'No recent activity') return;
+    const head = activityBuffer[0];
+    if (head && head.source === source && head.message === cleanMsg) return;
+
+    activityBuffer.unshift({
+        timestamp: currentClockLabel(),
         source,
-        message: trimmed,
+        message: cleanMsg,
     });
-    if (activityFeedEntries.length > MAX_MONITORING_ENTRIES) {
-        activityFeedEntries.length = MAX_MONITORING_ENTRIES;
+    if (activityBuffer.length > MAX_MONITORING_ENTRIES) {
+        activityBuffer.length = MAX_MONITORING_ENTRIES;
     }
-    notifyActivityListeners();
+    broadcastActivity();
 }
 
 export function clearActivityFeedEntries() {
-    activityFeedEntries.length = 0;
-    notifyActivityListeners();
+    activityBuffer.length = 0;
+    broadcastActivity();
 }
 
 export function subscribeActivityFeed(listener: () => void): () => void {
-    activityListeners.add(listener);
+    activitySubscribers.add(listener);
     return () => {
-        activityListeners.delete(listener);
+        activitySubscribers.delete(listener);
     };
 }
 
 export function appendSystemLog(level: SystemLogLevel, message: string) {
-    const trimmed = message.trim();
-    if (!trimmed) return;
-    const latest = systemLogEntries[0];
-    if (latest && latest.level === level && latest.message === trimmed) return;
-    systemLogEntries.unshift({
-        timestamp: formatLogTimestamp(),
+    const cleanMsg = message.trim();
+    if (!cleanMsg) return;
+    const head = logBuffer[0];
+    if (head && head.level === level && head.message === cleanMsg) return;
+
+    logBuffer.unshift({
+        timestamp: currentClockLabel(),
         level,
-        message: trimmed,
+        message: cleanMsg,
     });
-    if (systemLogEntries.length > MAX_MONITORING_ENTRIES) {
-        systemLogEntries.length = MAX_MONITORING_ENTRIES;
+    if (logBuffer.length > MAX_MONITORING_ENTRIES) {
+        logBuffer.length = MAX_MONITORING_ENTRIES;
     }
-    notifySystemLogListeners();
+    broadcastLogs();
 }
 
 export function clearSystemLogEntries() {
-    systemLogEntries.length = 0;
-    notifySystemLogListeners();
+    logBuffer.length = 0;
+    broadcastLogs();
 }
 
 export function subscribeSystemLogs(listener: () => void): () => void {
-    systemLogListeners.add(listener);
+    logSubscribers.add(listener);
     return () => {
-        systemLogListeners.delete(listener);
+        logSubscribers.delete(listener);
     };
 }
 
-export function renderActivityEntriesInto(list: HTMLElement | null, countLabel: HTMLElement | null) {
-    if (countLabel) {
-        countLabel.textContent = `${activityFeedEntries.length} ${activityFeedEntries.length === 1 ? 'event' : 'events'}`;
+function buildEmptyPlaceholder(text: string): HTMLDivElement {
+    const box = document.createElement('div');
+    box.className = 'activity-log-empty';
+    const label = document.createElement('p');
+    label.textContent = text;
+    box.appendChild(label);
+    return box;
+}
+
+function buildLogSpan(className: string, text: string): HTMLSpanElement {
+    const el = document.createElement('span');
+    el.className = className;
+    el.textContent = text;
+    return el;
+}
+
+export function renderActivityEntriesInto(container: HTMLElement | null, counter: HTMLElement | null) {
+    if (counter) {
+        const unit = activityBuffer.length === 1 ? 'event' : 'events';
+        counter.textContent = `${activityBuffer.length} ${unit}`;
     }
-    if (!list) return;
-    list.replaceChildren();
-    if (activityFeedEntries.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'activity-log-empty';
-        const emptyText = document.createElement('p');
-        emptyText.textContent = 'No activity yet. File changes, sync transfers, and conflict detections will appear here in real time.';
-        empty.appendChild(emptyText);
-        list.appendChild(empty);
+    if (!container) return;
+    container.replaceChildren();
+    if (activityBuffer.length === 0) {
+        container.appendChild(buildEmptyPlaceholder('No activity yet. File changes, sync transfers, and conflict detections will appear here in real time.'));
         return;
     }
-    for (const entry of activityFeedEntries) {
+
+    for (const item of activityBuffer) {
         const row = document.createElement('div');
         row.className = 'activity-log-row';
-
-        const timeElement = document.createElement('span');
-        timeElement.className = 'log-timestamp';
-        timeElement.textContent = entry.timestamp;
-
-        const sourceBadge = document.createElement('span');
-        sourceBadge.className = 'activity-source-badge';
-        sourceBadge.textContent = entry.source;
-
-        const messageElement = document.createElement('span');
-        messageElement.className = 'log-message';
-        messageElement.textContent = entry.message;
-
-        row.append(timeElement, sourceBadge, messageElement);
-        list.appendChild(row);
+        row.append(
+            buildLogSpan('log-timestamp', item.timestamp),
+            buildLogSpan('activity-source-badge', item.source),
+            buildLogSpan('log-message', item.message),
+        );
+        container.appendChild(row);
     }
 }
 
 export function renderSystemLogEntriesInto(
-    list: HTMLElement | null,
-    countLabel: HTMLElement | null,
+    container: HTMLElement | null,
+    counter: HTMLElement | null,
     activeFilter: 'all' | SystemLogLevel,
 ) {
-    const visibleEntries = activeFilter === 'all'
-        ? systemLogEntries
-        : systemLogEntries.filter(entry => entry.level === activeFilter);
-    if (countLabel) {
-        countLabel.textContent = `${visibleEntries.length} ${visibleEntries.length === 1 ? 'entry' : 'entries'}`;
+    const filtered = activeFilter === 'all'
+        ? logBuffer
+        : logBuffer.filter(item => item.level === activeFilter);
+    if (counter) {
+        const unit = filtered.length === 1 ? 'entry' : 'entries';
+        counter.textContent = `${filtered.length} ${unit}`;
     }
-    if (!list) return;
-    list.replaceChildren();
-    if (visibleEntries.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'activity-log-empty';
-        const emptyText = document.createElement('p');
-        emptyText.textContent = activeFilter === 'all'
+    if (!container) return;
+    container.replaceChildren();
+    if (filtered.length === 0) {
+        const emptyMsg = activeFilter === 'all'
             ? 'No system logs yet. Errors, warnings, and diagnostic messages will appear here.'
             : `No ${activeFilter} logs recorded.`;
-        empty.appendChild(emptyText);
-        list.appendChild(empty);
+        container.appendChild(buildEmptyPlaceholder(emptyMsg));
         return;
     }
-    for (const entry of visibleEntries) {
+
+    for (const item of filtered) {
         const row = document.createElement('div');
-        row.className = `system-log-row log-level-${entry.level}`;
-
-        const timeElement = document.createElement('span');
-        timeElement.className = 'log-timestamp';
-        timeElement.textContent = entry.timestamp;
-
-        const levelBadge = document.createElement('span');
-        levelBadge.className = `log-level-badge level-${entry.level}`;
-        levelBadge.textContent = entry.level.toUpperCase();
-
-        const messageElement = document.createElement('span');
-        messageElement.className = 'log-message';
-        messageElement.textContent = entry.message;
-
-        row.append(timeElement, levelBadge, messageElement);
-        list.appendChild(row);
+        row.className = `system-log-row log-level-${item.level}`;
+        row.append(
+            buildLogSpan('log-timestamp', item.timestamp),
+            buildLogSpan(`log-level-badge level-${item.level}`, item.level.toUpperCase()),
+            buildLogSpan('log-message', item.message),
+        );
+        container.appendChild(row);
     }
 }

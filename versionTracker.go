@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -12,131 +13,131 @@ import (
 	"time"
 )
 
-// Chunks a file, hashes it and records it as a new version in the database.
-// If the file is new, its added to the files table with version 1.
-// If it already exists, a new version is recoreded, linked back to the version it came
-// from (this is what let us detect conflicts later).
 // Rabindra Neupane
-// Version management: Santosh Tripathee. Atomic recording and unchanged-content
-// deduplication: Rabindra Neupane. Watcher events alone do not create revisions.
+// RecordFileVersion records a file's chunks and metadata as a new revision when its content changes.
+// Version management: Santosh Tripathee.
 func RecordFileVersion(db *sql.DB, syncFolderPath, filePath, deviceID string, chunks []Chunk) error {
-	// Wait for applications such as Word to finish writing the file.
-	if fileReadyError := waitForFileReady(filePath); fileReadyError != nil {
-		return fileReadyError
+	return recordFileVersionContext(context.Background(), db, syncFolderPath, filePath, deviceID, chunks)
+}
+
+// Rabindra Neupane
+// recordFileVersionContext executes version deduplication and persistence within a cancelable transaction.
+func recordFileVersionContext(ctx context.Context, db *sql.DB, syncFolderPath, filePath, deviceID string, chunks []Chunk) error {
+	if err := waitForFileReadyContext(ctx, filePath); err != nil {
+		return err
 	}
-	relativePath, relativePathCalculationError := filepath.Rel(syncFolderPath, filePath)
-	if relativePathCalculationError != nil {
-		return relativePathCalculationError
+	rel, err := filepath.Rel(syncFolderPath, filePath)
+	if err != nil {
+		return err
 	}
-	relativePath = filepath.ToSlash(relativePath)
-	fileInformation, fileStatError := os.Stat(filePath)
-	if fileStatError != nil {
-		return fileStatError
+	relSlash := filepath.ToSlash(rel)
+	stat, err := os.Stat(filePath)
+	if err != nil {
+		return err
 	}
-	databaseTransaction, transactionStartError := db.Begin()
-	if transactionStartError != nil {
-		return transactionStartError
+
+	wholeDigest, err := hashChunksWithContext(ctx, chunks)
+	if err != nil {
+		return err
 	}
-	defer databaseTransaction.Rollback()
-	var current int
-	currentVersionQueryError := databaseTransaction.QueryRow("SELECT current_version FROM files WHERE id = ?", relativePath).Scan(&current)
-	if currentVersionQueryError != nil && currentVersionQueryError != sql.ErrNoRows {
-		return currentVersionQueryError
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	known := currentVersionQueryError == nil
-	if known {
-		var id int64
-		if versionIDQueryError := databaseTransaction.QueryRow("SELECT id FROM file_versions WHERE file_id = ? AND version_number = ? ORDER BY id DESC LIMIT 1", relativePath, current).Scan(&id); versionIDQueryError != nil {
-			return versionIDQueryError
+	defer tx.Rollback()
+
+	var activeVer int
+	verErr := tx.QueryRowContext(ctx, "SELECT current_version FROM files WHERE id = ?", relSlash).Scan(&activeVer)
+	if verErr != nil && verErr != sql.ErrNoRows {
+		return verErr
+	}
+	exists := verErr == nil
+	if exists {
+		var verRowID int64
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM file_versions WHERE file_id = ? AND version_number = ? ORDER BY id DESC LIMIT 1", relSlash, activeVer).Scan(&verRowID); err != nil {
+			return err
 		}
-		comparison := compareRecordedChunks(databaseTransaction, id, chunks)
-		if comparison == nil {
-			// Backfill Santosh's whole-file hash for pre-migration versions.
-			if _, contentHashUpdateError := databaseTransaction.Exec("UPDATE file_versions SET content_hash=? WHERE id=?", computeContentHash(chunks), id); contentHashUpdateError != nil {
-				return contentHashUpdateError
+		cmpErr := compareRecordedChunks(tx, verRowID, chunks)
+		if cmpErr == nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE file_versions SET content_hash=? WHERE id=?", wholeDigest, verRowID); err != nil {
+				return err
 			}
-			return databaseTransaction.Commit()
+			return tx.Commit()
 		}
-		if !errors.Is(comparison, errVersionChunksDiffer) {
-			return comparison
+		if !errors.Is(cmpErr, errVersionChunksDiffer) {
+			return cmpErr
 		}
 	}
-	var maximum sql.NullInt64
-	if maximumVersionQueryError := databaseTransaction.QueryRow("SELECT MAX(version_number) FROM file_versions WHERE file_id = ?", relativePath).Scan(&maximum); maximumVersionQueryError != nil {
-		return maximumVersionQueryError
+
+	var maxVer sql.NullInt64
+	if err := tx.QueryRowContext(ctx, "SELECT MAX(version_number) FROM file_versions WHERE file_id = ?", relSlash).Scan(&maxVer); err != nil {
+		return err
 	}
-	next := current + 1
-	if maximum.Valid && int64(next) <= maximum.Int64 {
-		next = int(maximum.Int64) + 1
+	nextVer := activeVer + 1
+	if maxVer.Valid && int64(nextVer) <= maxVer.Int64 {
+		nextVer = int(maxVer.Int64) + 1
 	}
-	_, fileRecordSavingError := databaseTransaction.Exec(`INSERT INTO files (id,path,name,current_version,size,modified_by)
+
+	if _, err := tx.ExecContext(ctx, `INSERT INTO files (id,path,name,current_version,size,modified_by)
         VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
         current_version=excluded.current_version,size=excluded.size,
-        modified_by=excluded.modified_by,updated_at=CURRENT_TIMESTAMP`, relativePath, relativePath, filepath.Base(filePath), next, fileInformation.Size(), deviceID)
-	if fileRecordSavingError != nil {
-		return fileRecordSavingError
+        modified_by=excluded.modified_by,updated_at=CURRENT_TIMESTAMP`,
+		relSlash, relSlash, filepath.Base(filePath), nextVer, stat.Size(), deviceID); err != nil {
+		return err
 	}
-	var parent interface{}
-	if known {
-		parent = current
+
+	var basedOn interface{}
+	if exists {
+		basedOn = activeVer
 	}
-	// Santosh's content hash joins the existing atomic version/chunk transaction.
-	versionInsertResult, versionSavingError := databaseTransaction.Exec("INSERT INTO file_versions (file_id, version_number, based_on_version, device_id, content_hash) VALUES (?,?,?,?,?)", relativePath, next, parent, deviceID, computeContentHash(chunks))
-	if versionSavingError != nil {
-		return versionSavingError
+	res, err := tx.ExecContext(ctx, "INSERT INTO file_versions (file_id, version_number, based_on_version, device_id, content_hash) VALUES (?,?,?,?,?)",
+		relSlash, nextVer, basedOn, deviceID, wholeDigest)
+	if err != nil {
+		return err
 	}
-	versionID, versionIDReadingError := versionInsertResult.LastInsertId()
-	if versionIDReadingError != nil {
-		return versionIDReadingError
+	newVerID, err := res.LastInsertId()
+	if err != nil {
+		return err
 	}
-	for _, chunk := range chunks {
-		if _, chunkSavingError := databaseTransaction.Exec("INSERT INTO chunks (file_version_id, chunk_index, chunk_hash) VALUES (?,?,?)", versionID, chunk.Index, chunk.Hash); chunkSavingError != nil {
-			return chunkSavingError
+	for _, blk := range chunks {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO chunks (file_version_id, chunk_index, chunk_hash) VALUES (?,?,?)", newVerID, blk.Index, blk.Hash); err != nil {
+			return err
 		}
 	}
-	return databaseTransaction.Commit()
+	return tx.Commit()
 }
 
-// Some apps (like Word, or Windows during a large copy) briefly lock a file
-// while writing it. Instead of failing immediately, wait a moment and retry
-// a few times before giving up.
-func waitForFileReady(filePath string) error {
-	// Keep the last opening error so it can be returned after all retries fail.
-	var lastError error
+func hashChunksWithContext(ctx context.Context, chunks []Chunk) (string, error) {
+	digest := sha256.New()
+	for _, blk := range chunks {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		digest.Write(blk.Data)
+	}
+	return fmt.Sprintf("%x", digest.Sum(nil)), nil
+}
 
-	// Retry briefly because another program may release the file after finishing a write.
-	for attempt := 0; attempt < 5; attempt++ {
-		// Open the file to check whether it is ready to be read.
-		file, fileOpeningError := os.Open(filePath)
-		// Return as soon as the file can be opened successfully.
-		if fileOpeningError == nil {
-			file.Close()
+// Rabindra Neupane
+// waitForFileReadyContext retries opening a file briefly to let external editors release locks.
+func waitForFileReadyContext(ctx context.Context, filePath string) error {
+	var lastOpenErr error
+	for try := 0; try < 5; try++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		handle, err := os.Open(filePath)
+		if err == nil {
+			handle.Close()
 			return nil
 		}
-		// Save the error and wait before trying again.
-		lastError = fileOpeningError
-		time.Sleep(300 * time.Millisecond)
+		lastOpenErr = err
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
 	}
-
-	// Return the final error after every retry has failed.
-	return lastError
-}
-
-// Author: Santosh Tripathee. Integration: Rabindra Neupane.
-// Rabindra Neupane
-// computeContentHash calculates one SHA-256 hash for the whole file from its chunks.
-// The chunks are fed in order, so the result is the same as hashing the
-// complete file at once. The same content always gives the same hash, on any
-// device and with any chunk size. Conflict detection compares these hashes
-// instead of version numbers, because each device counts its own versions.
-func computeContentHash(chunks []Chunk) string {
-	// Create one hasher for the complete ordered file contents.
-	contentHasher := sha256.New()
-
-	// ChunkFile returns the chunks in order (index 0, 1, 2, ...)
-	for _, chunk := range chunks {
-		contentHasher.Write(chunk.Data)
-	}
-
-	return fmt.Sprintf("%x", contentHasher.Sum(nil))
+	return lastOpenErr
 }

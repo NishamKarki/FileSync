@@ -17,348 +17,362 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// Rabindra Neupane
-// Multi-file selection extends Nisham Karki's picker and copy workflow.
+// FileImportResult reports successfully imported workspace paths and per-item failures.
+// Rabindra Neupane (multi-file selection extends Nisham Karki's picker workflow).
 type FileImportResult struct {
 	Names  []string `json:"names"`
 	Errors []string `json:"errors"`
 }
 
 // Rabindra Neupane
-// AddFiles opens multi-file selection and imports each chosen file into Synced Files.
+// AddFiles prompts for one or more local files and imports them into Synced Files.
 func (app *App) AddFiles() (*FileImportResult, error) {
-	// Open the system dialog and allow more than one selected file.
-	selectedFilePaths, fileDialogError := runtime.OpenMultipleFilesDialog(app.ctx, runtime.OpenDialogOptions{
+	paths, err := runtime.OpenMultipleFilesDialog(app.ctx, runtime.OpenDialogOptions{
 		Title: "Select files to add to FileSync",
 	})
-	if fileDialogError != nil {
-		return nil, fileDialogError
+	if err != nil {
+		return nil, err
 	}
-	// Import every path chosen in the system dialog.
-	return app.importPathsIntoFolder(selectedFilePaths, ""), nil
+	return app.importPathsIntoFolder(paths, ""), nil
 }
 
-// AddDroppedFilesToFolder imports dropped files or folders into a target subfolder inside Synced Files.
+// AddDroppedFilesToFolder imports drag-and-dropped files or directories into a workspace subfolder.
 func (app *App) AddDroppedFilesToFolder(selectedFilePaths []string, targetFolderRelPath string) *FileImportResult {
 	return app.importPathsIntoFolder(selectedFilePaths, targetFolderRelPath)
 }
 
-// AddFolder opens a native folder picker and copies the selected folder into Synced Files.
+// AddFolder prompts for a directory and copies its contents into Synced Files.
 func (app *App) AddFolder() (*FileImportResult, error) {
-	selectedFolderPath, folderDialogError := runtime.OpenDirectoryDialog(app.ctx, runtime.OpenDialogOptions{
+	chosenDir, err := runtime.OpenDirectoryDialog(app.ctx, runtime.OpenDialogOptions{
 		Title: "Select a folder to add to FileSync",
 	})
-	if folderDialogError != nil {
-		return nil, folderDialogError
+	if err != nil {
+		return nil, err
 	}
-	if selectedFolderPath == "" {
-		return &FileImportResult{Names: make([]string, 0), Errors: make([]string, 0)}, nil
+	if chosenDir == "" {
+		return &FileImportResult{Names: []string{}, Errors: []string{}}, nil
 	}
-	return app.importPathsIntoFolder([]string{selectedFolderPath}, ""), nil
+	return app.importPathsIntoFolder([]string{chosenDir}, ""), nil
 }
 
-// CreateSyncFolder creates a new subfolder inside Synced Files and registers it with the watcher.
+// CreateSyncFolder creates a subfolder inside Synced Files and attaches a filesystem watch.
 func (app *App) CreateSyncFolder(relativeFolderPath string) error {
 	if app.syncFolderPath == "" {
 		return fmt.Errorf("Synced Files is not ready")
 	}
-	cleanRelPath, pathError := validateSyncedRelativePath(relativeFolderPath)
-	if pathError != nil {
+	cleanRel, err := validateSyncedRelativePath(relativeFolderPath)
+	if err != nil {
 		return fmt.Errorf("enter a valid folder name")
 	}
-	targetDir := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRelPath))
-	if mkdirError := os.MkdirAll(targetDir, 0755); mkdirError != nil {
-		return fmt.Errorf("create folder %s: %w", cleanRelPath, mkdirError)
+	fullDir := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRel))
+	if err := os.MkdirAll(fullDir, 0755); err != nil {
+		return fmt.Errorf("create folder %s: %w", cleanRel, err)
 	}
 	if app.fileWatcher != nil {
-		_ = app.fileWatcher.Add(targetDir)
+		_ = app.fileWatcher.Add(fullDir)
 	}
 	if app.ctx != nil && app.ctx.Value("events") != nil {
-		runtime.EventsEmit(app.ctx, "file-change", "Created folder: "+cleanRelPath)
+		runtime.EventsEmit(app.ctx, "file-change", "Created folder: "+cleanRel)
 	}
-	app.emitSystemLog("info", "Workspace", "Created folder "+cleanRelPath)
+	app.emitSystemLog("info", "Workspace", "Created folder "+cleanRel)
 	return nil
 }
 
-// DeleteSyncedFolder removes a subfolder (and any contents inside it) from Synced Files.
+// DeleteSyncedFolder snapshots a workspace directory into Archive before removing it from Synced Files.
 func (app *App) DeleteSyncedFolder(folderRelPath string) error {
 	if app.syncFolderPath == "" {
 		return fmt.Errorf("Synced Files is not ready")
 	}
-	cleanRelPath, pathError := validateSyncedRelativePath(folderRelPath)
-	if pathError != nil {
+	cleanRel, err := validateSyncedRelativePath(folderRelPath)
+	if err != nil {
 		return fmt.Errorf("select a valid folder name")
-	}
-	folderPath := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRelPath))
-	folderInfo, statErr := os.Stat(folderPath)
-	if statErr != nil {
-		if os.IsNotExist(statErr) {
-			return fmt.Errorf("%s is no longer in Synced Files", cleanRelPath)
-		}
-		return statErr
-	}
-	if !folderInfo.IsDir() {
-		return fmt.Errorf("%s is not a folder", cleanRelPath)
 	}
 
 	app.fileProcessingMutex.Lock()
 	defer app.fileProcessingMutex.Unlock()
 
-	_ = filepath.WalkDir(folderPath, func(walkPath string, entry os.DirEntry, walkErr error) error {
+	dirPath, err := archiveWorkspacePath(app.syncFolderPath, cleanRel)
+	if err != nil {
+		return err
+	}
+	stat, err := os.Stat(dirPath)
+	switch {
+	case os.IsNotExist(err):
+		return fmt.Errorf("%s is no longer in Synced Files", cleanRel)
+	case err != nil:
+		return err
+	case !stat.IsDir():
+		return fmt.Errorf("%s is not a folder", cleanRel)
+	}
+
+	if err := app.saveFolderArchive(cleanRel, dirPath); err != nil {
+		return fmt.Errorf("archive folder %s: %w", cleanRel, err)
+	}
+
+	_ = filepath.WalkDir(dirPath, func(p string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
-		suppressArchiveForPath(walkPath)
-		if app.fileWatcher != nil && entry.IsDir() {
-			_ = app.fileWatcher.Remove(walkPath)
+		suppressArchiveForPath(p)
+		if app.fileWatcher != nil && d.IsDir() {
+			_ = app.fileWatcher.Remove(p)
 		}
 		return nil
 	})
-	if removeErr := os.RemoveAll(folderPath); removeErr != nil {
-		return fmt.Errorf("delete folder %s: %w", cleanRelPath, removeErr)
+	if err := os.RemoveAll(dirPath); err != nil {
+		app.notifyArchiveChange("")
+		return fmt.Errorf("folder %s was archived but could not be fully removed: %w", cleanRel, err)
 	}
-	if app.ctx != nil && app.ctx.Value("events") != nil {
-		runtime.EventsEmit(app.ctx, "file-change", "Deleted folder: "+cleanRelPath)
-	}
-	app.emitSystemLog("info", "Workspace", "Deleted folder "+cleanRelPath)
+	app.notifyArchiveChange("Archived folder: " + cleanRel)
+	app.emitSystemLog("info", "Archive", "Archived folder "+cleanRel)
 	return nil
 }
 
-// MoveSyncedEntry moves an existing file or folder inside Synced Files into targetFolderRelPath ("" = root).
+// MoveSyncedEntry relocates a workspace file or directory into targetFolderRelPath ("" for root).
 func (app *App) MoveSyncedEntry(sourceRelPath string, targetFolderRelPath string) (string, error) {
 	if app.syncFolderPath == "" {
 		return "", fmt.Errorf("Synced Files is not ready")
 	}
-	cleanSource, sourceErr := validateSyncedRelativePath(sourceRelPath)
-	if sourceErr != nil {
+	srcRel, err := validateSyncedRelativePath(sourceRelPath)
+	if err != nil {
 		return "", fmt.Errorf("invalid source path")
 	}
-	cleanTarget := ""
+	dstRel := ""
 	if strings.TrimSpace(targetFolderRelPath) != "" {
-		var targetErr error
-		cleanTarget, targetErr = validateSyncedRelativePath(targetFolderRelPath)
-		if targetErr != nil {
+		dstRel, err = validateSyncedRelativePath(targetFolderRelPath)
+		if err != nil {
 			return "", fmt.Errorf("invalid target folder")
 		}
 	}
 
-	sourceFull := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanSource))
-	sourceInfo, statErr := os.Stat(sourceFull)
-	if statErr != nil {
-		return "", fmt.Errorf("source not found: %w", statErr)
+	srcFull := filepath.Join(app.syncFolderPath, filepath.FromSlash(srcRel))
+	srcStat, err := os.Stat(srcFull)
+	if err != nil {
+		return "", fmt.Errorf("source not found: %w", err)
 	}
-	if sourceInfo.IsDir() && (cleanTarget == cleanSource || strings.HasPrefix(cleanTarget, cleanSource+"/")) {
+	if srcStat.IsDir() && (dstRel == srcRel || strings.HasPrefix(dstRel, srcRel+"/")) {
 		return "", fmt.Errorf("cannot move a folder into itself")
 	}
 
-	baseName := filepath.Base(filepath.FromSlash(cleanSource))
-	targetDirFull := app.syncFolderPath
-	if cleanTarget != "" {
-		targetDirFull = filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanTarget))
-		if mkdirErr := os.MkdirAll(targetDirFull, 0755); mkdirErr != nil {
-			return "", fmt.Errorf("prepare target folder: %w", mkdirErr)
+	base := filepath.Base(filepath.FromSlash(srcRel))
+	dstParentFull := app.syncFolderPath
+	if dstRel != "" {
+		dstParentFull = filepath.Join(app.syncFolderPath, filepath.FromSlash(dstRel))
+		if err := os.MkdirAll(dstParentFull, 0755); err != nil {
+			return "", fmt.Errorf("prepare target folder: %w", err)
 		}
 	}
 
-	destFull := filepath.Join(targetDirFull, baseName)
-	if filepath.Clean(sourceFull) == filepath.Clean(destFull) {
-		return cleanSource, nil
+	dstFull := filepath.Join(dstParentFull, base)
+	if filepath.Clean(srcFull) == filepath.Clean(dstFull) {
+		return srcRel, nil
 	}
+	dstFull = resolveUniqueMoveTarget(dstParentFull, base, dstFull)
 
-	if _, existErr := os.Stat(destFull); existErr == nil {
-		ext := filepath.Ext(baseName)
-		stem := strings.TrimSuffix(baseName, ext)
-		for index := 1; ; index++ {
-			candidate := filepath.Join(targetDirFull, fmt.Sprintf("%s (%d)%s", stem, index, ext))
-			if _, checkErr := os.Stat(candidate); os.IsNotExist(checkErr) {
-				destFull = candidate
-				break
-			}
-		}
-	}
-
-	if sourceInfo.IsDir() {
-		_ = filepath.WalkDir(sourceFull, func(walkPath string, entry os.DirEntry, walkErr error) error {
+	if srcStat.IsDir() {
+		_ = filepath.WalkDir(srcFull, func(p string, _ os.DirEntry, walkErr error) error {
 			if walkErr == nil {
-				suppressArchiveForPath(walkPath)
+				suppressArchiveForPath(p)
 			}
 			return nil
 		})
 	} else {
-		suppressArchiveForPath(sourceFull)
+		suppressArchiveForPath(srcFull)
 	}
 
-	if renameErr := os.Rename(sourceFull, destFull); renameErr != nil {
-		return "", fmt.Errorf("move %s: %w", cleanSource, renameErr)
+	if err := os.Rename(srcFull, dstFull); err != nil {
+		return "", fmt.Errorf("move %s: %w", srcRel, err)
 	}
-	newRel, relErr := filepath.Rel(app.syncFolderPath, destFull)
-	if relErr != nil {
-		return "", relErr
+	movedRel, err := filepath.Rel(app.syncFolderPath, dstFull)
+	if err != nil {
+		return "", err
 	}
-	newRelSlash := filepath.ToSlash(newRel)
-	if sourceInfo.IsDir() {
-		_ = filepath.WalkDir(destFull, func(walkPath string, entry os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return nil
-			}
-			if entry.IsDir() && app.fileWatcher != nil {
-				_ = app.fileWatcher.Add(walkPath)
-			} else if entry.Type().IsRegular() {
-				app.ScheduleFileProcessing(walkPath)
-			}
-			return nil
-		})
-	} else {
-		app.ScheduleFileProcessing(destFull)
-	}
+	movedSlash := filepath.ToSlash(movedRel)
+	app.rescheduleMovedEntry(dstFull, srcStat.IsDir())
+
 	if app.ctx != nil && app.ctx.Value("events") != nil {
-		runtime.EventsEmit(app.ctx, "file-change", fmt.Sprintf("Moved %s to %s", cleanSource, newRelSlash))
+		runtime.EventsEmit(app.ctx, "file-change", fmt.Sprintf("Moved %s to %s", srcRel, movedSlash))
 	}
-	app.emitSystemLog("info", "Workspace", fmt.Sprintf("Moved %s -> %s", cleanSource, newRelSlash))
-	return newRelSlash, nil
+	app.emitSystemLog("info", "Workspace", fmt.Sprintf("Moved %s -> %s", srcRel, movedSlash))
+	return movedSlash, nil
 }
 
-// importPathsIntoFolder copies files and folders into targetFolderRelPath inside Synced Files.
+func resolveUniqueMoveTarget(parentDir, baseName, initialDest string) string {
+	if _, err := os.Stat(initialDest); err != nil {
+		return initialDest
+	}
+	ext := filepath.Ext(baseName)
+	stem := strings.TrimSuffix(baseName, ext)
+	for seq := 1; ; seq++ {
+		candidate := filepath.Join(parentDir, fmt.Sprintf("%s (%d)%s", stem, seq, ext))
+		if _, err := os.Stat(candidate); os.IsNotExist(err) {
+			return candidate
+		}
+	}
+}
+
+func (app *App) rescheduleMovedEntry(destFull string, isDir bool) {
+	if !isDir {
+		app.ScheduleFileProcessing(destFull)
+		return
+	}
+	_ = filepath.WalkDir(destFull, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		switch {
+		case d.IsDir() && app.fileWatcher != nil:
+			_ = app.fileWatcher.Add(p)
+		case d.Type().IsRegular():
+			app.ScheduleFileProcessing(p)
+		}
+		return nil
+	})
+}
+
+// importPathsIntoFolder copies external files and folders into targetFolderRelPath inside Synced Files.
 func (app *App) importPathsIntoFolder(selectedPaths []string, targetFolderRelPath string) *FileImportResult {
-	result := &FileImportResult{Names: make([]string, 0), Errors: make([]string, 0)}
-	seen := make(map[string]bool)
+	outcome := &FileImportResult{Names: []string{}, Errors: []string{}}
+	visited := make(map[string]bool)
 
 	destRoot := app.syncFolderPath
 	if strings.TrimSpace(targetFolderRelPath) != "" {
-		cleanTarget, targetErr := validateSyncedRelativePath(targetFolderRelPath)
-		if targetErr != nil {
-			result.Errors = append(result.Errors, "Invalid target folder")
-			return result
+		cleanTarget, err := validateSyncedRelativePath(targetFolderRelPath)
+		if err != nil {
+			outcome.Errors = append(outcome.Errors, "Invalid target folder")
+			return outcome
 		}
 		destRoot = filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanTarget))
-		if mkdirErr := os.MkdirAll(destRoot, 0755); mkdirErr != nil {
-			result.Errors = append(result.Errors, "Could not prepare target folder")
-			return result
+		if err := os.MkdirAll(destRoot, 0755); err != nil {
+			outcome.Errors = append(outcome.Errors, "Could not prepare target folder")
+			return outcome
 		}
 	}
 
-	for _, selectedPath := range selectedPaths {
-		info, statErr := os.Stat(selectedPath)
-		if statErr != nil {
-			result.Errors = append(result.Errors, "Could not import "+filepath.Base(selectedPath))
+	for _, srcPath := range selectedPaths {
+		stat, err := os.Stat(srcPath)
+		if err != nil {
+			outcome.Errors = append(outcome.Errors, "Could not import "+filepath.Base(srcPath))
 			continue
 		}
-		if info.IsDir() {
-			importedFolderRel, importedFiles, folderErr := app.importDirectoryTree(selectedPath, destRoot)
-			if folderErr != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("Could not import folder %s: %v", filepath.Base(selectedPath), folderErr))
+		if stat.IsDir() {
+			dirRel, files, dirErr := app.importDirectoryTree(srcPath, destRoot)
+			if dirErr != nil {
+				outcome.Errors = append(outcome.Errors, fmt.Sprintf("Could not import folder %s: %v", filepath.Base(srcPath), dirErr))
 			}
-			if importedFolderRel != "" && !seen[importedFolderRel] {
-				result.Names = append(result.Names, importedFolderRel)
-				seen[importedFolderRel] = true
+			if dirRel != "" && !visited[dirRel] {
+				outcome.Names = append(outcome.Names, dirRel)
+				visited[dirRel] = true
 			}
-			for _, f := range importedFiles {
-				if !seen[f] {
-					seen[f] = true
-				}
+			for _, f := range files {
+				visited[f] = true
 			}
 			continue
 		}
-		if !info.Mode().IsRegular() {
-			result.Errors = append(result.Errors, "Could not import "+filepath.Base(selectedPath))
+		if !stat.Mode().IsRegular() {
+			outcome.Errors = append(outcome.Errors, "Could not import "+filepath.Base(srcPath))
 			continue
 		}
-		relName := app.addSelectedFileToDir(selectedPath, destRoot)
-		if relName == "" {
-			result.Errors = append(result.Errors, "Could not import "+filepath.Base(selectedPath))
-		} else if !seen[relName] {
-			result.Names = append(result.Names, relName)
-			seen[relName] = true
+		rel := app.addSelectedFileToDir(srcPath, destRoot)
+		if rel == "" {
+			outcome.Errors = append(outcome.Errors, "Could not import "+filepath.Base(srcPath))
+		} else if !visited[rel] {
+			outcome.Names = append(outcome.Names, rel)
+			visited[rel] = true
 		}
 	}
 
 	if len(selectedPaths) > 0 {
-		level := "info"
-		if len(result.Errors) > 0 {
-			level = "warn"
+		severity := "info"
+		if len(outcome.Errors) > 0 {
+			severity = "warn"
 		}
-		app.emitSystemLog(level, "Workspace", fmt.Sprintf("Imported %d item(s) into Synced Files", len(result.Names)))
+		app.emitSystemLog(severity, "Workspace", fmt.Sprintf("Imported %d item(s) into Synced Files", len(outcome.Names)))
 	}
-	return result
+	return outcome
 }
 
+// importDirectoryTree mirrors an external directory hierarchy into destParent.
 func (app *App) importDirectoryTree(sourceDir string, destParent string) (string, []string, error) {
-	folderName := filepath.Base(sourceDir)
-	destFolder := filepath.Join(destParent, folderName)
-	if mkdirErr := os.MkdirAll(destFolder, 0755); mkdirErr != nil {
-		return "", nil, mkdirErr
+	dirName := filepath.Base(sourceDir)
+	destDir := filepath.Join(destParent, dirName)
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return "", nil, err
 	}
 	if app.fileWatcher != nil {
-		_ = app.fileWatcher.Add(destFolder)
+		_ = app.fileWatcher.Add(destDir)
 	}
-	importedFiles := make([]string, 0)
-	walkErr := filepath.WalkDir(sourceDir, func(walkPath string, entry os.DirEntry, err error) error {
+
+	copied := make([]string, 0)
+	walkErr := filepath.WalkDir(sourceDir, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		relFromSource, relErr := filepath.Rel(sourceDir, walkPath)
-		if relErr != nil || relFromSource == "." {
+		rel, relErr := filepath.Rel(sourceDir, p)
+		if relErr != nil || rel == "." {
 			return relErr
 		}
-		destPath := filepath.Join(destFolder, relFromSource)
-		if entry.IsDir() {
-			if mkErr := os.MkdirAll(destPath, 0755); mkErr != nil {
+		target := filepath.Join(destDir, rel)
+		if d.IsDir() {
+			if mkErr := os.MkdirAll(target, 0755); mkErr != nil {
 				return mkErr
 			}
 			if app.fileWatcher != nil {
-				_ = app.fileWatcher.Add(destPath)
+				_ = app.fileWatcher.Add(target)
 			}
 			return nil
 		}
-		if !entry.Type().IsRegular() {
+		if !d.Type().IsRegular() {
 			return nil
 		}
-		if copiedRel := app.addSelectedFileToDir(walkPath, filepath.Dir(destPath)); copiedRel != "" {
-			importedFiles = append(importedFiles, copiedRel)
+		if relPath := app.addSelectedFileToDir(p, filepath.Dir(target)); relPath != "" {
+			copied = append(copied, relPath)
 		}
 		return nil
 	})
-	relFolder, relErr := filepath.Rel(app.syncFolderPath, destFolder)
+
+	relDir, relErr := filepath.Rel(app.syncFolderPath, destDir)
 	if relErr != nil {
-		return folderName, importedFiles, walkErr
+		return dirName, copied, walkErr
 	}
-	return filepath.ToSlash(relFolder), importedFiles, walkErr
+	return filepath.ToSlash(relDir), copied, walkErr
 }
 
-func (app *App) addSelectedFileToDir(selectFilePath string, targetDir string) string {
-	if mkdirErr := os.MkdirAll(targetDir, 0755); mkdirErr != nil {
+// addSelectedFileToDir copies a single file into targetDir using a non-colliding filename.
+func (app *App) addSelectedFileToDir(sourcePath string, targetDir string) string {
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		return ""
 	}
-	destinationFilePath, ifFileAlreadyExists := GetAvailableFilePath(selectFilePath, targetDir)
-	if !ifFileAlreadyExists {
-		sourceFile, sourceFileOpenError := os.Open(selectFilePath)
-		if sourceFileOpenError != nil {
+	destPath, alreadySynced := GetAvailableFilePath(sourcePath, targetDir)
+	if !alreadySynced {
+		src, err := os.Open(sourcePath)
+		if err != nil {
 			return ""
 		}
-		defer sourceFile.Close()
+		defer src.Close()
 
-		destinationFile, destinationFileCreationError := os.Create(destinationFilePath)
-		if destinationFileCreationError != nil {
+		dst, err := os.Create(destPath)
+		if err != nil {
 			return ""
 		}
-		defer destinationFile.Close()
+		defer dst.Close()
 
-		_, fileCopyingError := io.Copy(destinationFile, sourceFile)
-		destinationFileClosingError := destinationFile.Close()
-		if fileCopyingError != nil || destinationFileClosingError != nil {
-			os.Remove(destinationFilePath)
+		_, copyErr := io.Copy(dst, src)
+		closeErr := dst.Close()
+		if copyErr != nil || closeErr != nil {
+			os.Remove(destPath)
 			return ""
 		}
 	}
-	relPath, relErr := filepath.Rel(app.syncFolderPath, destinationFilePath)
-	if relErr != nil {
-		return filepath.Base(destinationFilePath)
+	rel, err := filepath.Rel(app.syncFolderPath, destPath)
+	if err != nil {
+		return filepath.Base(destPath)
 	}
-	return filepath.ToSlash(relPath)
+	return filepath.ToSlash(rel)
 }
 
 // Rabindra Neupane
-// SyncedFile describes a working file or folder inside Synced Files.
+// SyncedFile describes an entry inside Synced Files.
 type SyncedFile struct {
 	Name     string `json:"name"`
 	Size     int64  `json:"size"`
@@ -367,82 +381,78 @@ type SyncedFile struct {
 }
 
 // Rabindra Neupane
-// ListSyncedFiles walks Synced Files and returns folders and regular files with forward-slash relative paths.
+// ListSyncedFiles enumerates directories and regular files under Synced Files with rolled-up folder sizes.
 func (app *App) ListSyncedFiles() ([]SyncedFile, error) {
 	if app.syncFolderPath == "" {
 		return nil, fmt.Errorf("Synced Files is not ready")
 	}
-	files := make([]SyncedFile, 0)
-	folderSizes := make(map[string]int64)
-	walkError := filepath.WalkDir(app.syncFolderPath, func(walkPath string, entry os.DirEntry, err error) error {
+	entries := make([]SyncedFile, 0)
+	dirBytes := make(map[string]int64)
+
+	walkErr := filepath.WalkDir(app.syncFolderPath, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
 			}
 			return err
 		}
-		if walkPath == app.syncFolderPath {
+		if p == app.syncFolderPath || (!d.IsDir() && !d.Type().IsRegular()) {
 			return nil
 		}
-		if !entry.IsDir() && !entry.Type().IsRegular() {
-			return nil
-		}
-		relPath, relErr := filepath.Rel(app.syncFolderPath, walkPath)
-		if relErr != nil || relPath == "." {
+		rel, relErr := filepath.Rel(app.syncFolderPath, p)
+		if relErr != nil || rel == "." {
 			return relErr
 		}
-		info, infoErr := entry.Info()
-		if os.IsNotExist(infoErr) {
+		stat, statErr := d.Info()
+		if os.IsNotExist(statErr) {
 			return nil
 		}
-		if infoErr != nil {
-			return infoErr
+		if statErr != nil {
+			return statErr
 		}
-		relSlash := filepath.ToSlash(relPath)
-		size := info.Size()
-		if entry.IsDir() {
+		relSlash := filepath.ToSlash(rel)
+		size := stat.Size()
+		if d.IsDir() {
 			size = 0
 		} else {
-			// Accumulate file bytes into every ancestor folder.
-			for parent := relSlash; ; {
-				slashIdx := strings.LastIndex(parent, "/")
-				if slashIdx <= 0 {
+			for anc := relSlash; ; {
+				pos := strings.LastIndex(anc, "/")
+				if pos <= 0 {
 					break
 				}
-				parent = parent[:slashIdx]
-				folderSizes[parent] += size
+				anc = anc[:pos]
+				dirBytes[anc] += size
 			}
 		}
-		files = append(files, SyncedFile{
+		entries = append(entries, SyncedFile{
 			Name:     relSlash,
 			Size:     size,
-			Modified: info.ModTime().UTC().Format(time.RFC3339Nano),
-			IsDir:    entry.IsDir(),
+			Modified: stat.ModTime().UTC().Format(time.RFC3339Nano),
+			IsDir:    d.IsDir(),
 		})
 		return nil
 	})
-	if walkError != nil {
-		return nil, fmt.Errorf("read Synced Files: %w", walkError)
+	if walkErr != nil {
+		return nil, fmt.Errorf("read Synced Files: %w", walkErr)
 	}
-	for i := range files {
-		if files[i].IsDir {
-			files[i].Size = folderSizes[files[i].Name]
+	for idx := range entries {
+		if entries[idx].IsDir {
+			entries[idx].Size = dirBytes[entries[idx].Name]
 		}
 	}
-	sort.Slice(files, func(i, j int) bool {
-		if files[i].IsDir != files[j].IsDir {
-			return files[i].IsDir
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
 		}
-		return strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name)
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 	})
-	return files, nil
+	return entries, nil
 }
 
 // Rabindra Neupane
-// folderLaunchCommand selects the native file-manager command for one supported desktop system.
-func folderLaunchCommand(operatingSystem string, folderPath string) (string, []string, error) {
-	// Use File Explorer on Windows so folders never open in a web browser.
-	switch operatingSystem {
+// folderLaunchCommand resolves the platform file explorer executable and arguments.
+func folderLaunchCommand(goos string, folderPath string) (string, []string, error) {
+	switch goos {
 	case "windows":
 		return "explorer.exe", []string{folderPath}, nil
 	case "darwin":
@@ -450,11 +460,11 @@ func folderLaunchCommand(operatingSystem string, folderPath string) (string, []s
 	case "linux":
 		return "xdg-open", []string{folderPath}, nil
 	default:
-		return "", nil, fmt.Errorf("opening folders is not supported on %s", operatingSystem)
+		return "", nil, fmt.Errorf("opening folders is not supported on %s", goos)
 	}
 }
 
-// WorkspaceFolderInfo describes one managed FileSync directory for the Settings page.
+// WorkspaceFolderInfo describes a managed FileSync workspace directory for Settings.
 type WorkspaceFolderInfo struct {
 	Key       string `json:"key"`
 	Label     string `json:"label"`
@@ -463,163 +473,165 @@ type WorkspaceFolderInfo struct {
 }
 
 func calculateDirectoryBytes(dirPath string) int64 {
-	var total int64
-	_ = filepath.WalkDir(dirPath, func(_ string, entry os.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
+	var sum int64
+	_ = filepath.WalkDir(dirPath, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
 			return nil
 		}
-		if info, infoErr := entry.Info(); infoErr == nil {
-			total += info.Size()
+		if stat, statErr := d.Info(); statErr == nil {
+			sum += stat.Size()
 		}
 		return nil
 	})
-	return total
+	return sum
 }
 
 func (app *App) workspaceFolderList() ([]WorkspaceFolderInfo, error) {
 	if app.syncFolderPath == "" {
 		return nil, fmt.Errorf("Synced Files is not ready")
 	}
-	projectRoot := filepath.Dir(app.syncFolderPath)
-	reconstructed := app.reconstructedFilesPath
-	if reconstructed == "" {
-		reconstructed = filepath.Join(projectRoot, "Reconstructed Files")
+	root := filepath.Dir(app.syncFolderPath)
+	rebuilt := app.reconstructedFilesPath
+	if rebuilt == "" {
+		rebuilt = filepath.Join(root, "Reconstructed Files")
 	}
 	chunks := app.chunkStoragePath
 	if chunks == "" {
-		chunks = filepath.Join(projectRoot, "File Chunks")
+		chunks = filepath.Join(root, "File Chunks")
 	}
 	return []WorkspaceFolderInfo{
 		{Key: "synced", Label: "Synced Files", Path: app.syncFolderPath},
-		{Key: "reconstructed", Label: "Reconstructed Files", Path: reconstructed},
-		{Key: "conflict", Label: "Synced Files Conflict", Path: filepath.Join(projectRoot, "Synced Files Conflict")},
-		{Key: "logs", Label: "Performance Logs", Path: filepath.Join(projectRoot, "Performance Logs")},
+		{Key: "reconstructed", Label: "Reconstructed Files", Path: rebuilt},
+		{Key: "conflict", Label: "Synced Files Conflict", Path: filepath.Join(root, "Synced Files Conflict")},
+		{Key: "logs", Label: "Performance Logs", Path: filepath.Join(root, "Performance Logs")},
 		{Key: "archive", Label: "Archive", Path: app.archiveFolderPath()},
 		{Key: "chunks", Label: "File Chunks", Path: chunks},
 	}, nil
 }
 
-// GetWorkspaceFolders returns the 6 FileSync directories, their local paths, and disk usage.
+// GetWorkspaceFolders returns all six managed directories with their current byte totals.
 func (app *App) GetWorkspaceFolders() ([]WorkspaceFolderInfo, error) {
-	folders, err := app.workspaceFolderList()
+	list, err := app.workspaceFolderList()
 	if err != nil {
 		return nil, err
 	}
-	for i := range folders {
-		folders[i].SizeBytes = calculateDirectoryBytes(folders[i].Path)
+	for idx := range list {
+		list[idx].SizeBytes = calculateDirectoryBytes(list[idx].Path)
 	}
-	return folders, nil
+	return list, nil
 }
 
-// OpenWorkspaceFolder opens one allowlisted FileSync directory in the OS file manager.
+// OpenWorkspaceFolder opens a known FileSync directory in the host file browser.
 func (app *App) OpenWorkspaceFolder(folderKey string) error {
-	folders, err := app.workspaceFolderList()
+	list, err := app.workspaceFolderList()
 	if err != nil {
 		return err
 	}
-	var target *WorkspaceFolderInfo
-	for i := range folders {
-		if folders[i].Key == folderKey {
-			target = &folders[i]
+	var chosen *WorkspaceFolderInfo
+	for idx := range list {
+		if list[idx].Key == folderKey {
+			chosen = &list[idx]
 			break
 		}
 	}
-	if target == nil {
+	if chosen == nil {
 		return fmt.Errorf("unknown folder key: %s", folderKey)
 	}
-	if mkdirErr := os.MkdirAll(target.Path, 0755); mkdirErr != nil {
-		return fmt.Errorf("prepare %s folder: %w", target.Label, mkdirErr)
+	if err := os.MkdirAll(chosen.Path, 0755); err != nil {
+		return fmt.Errorf("prepare %s folder: %w", chosen.Label, err)
 	}
-	program, arguments, commandSelectionError := folderLaunchCommand(goruntime.GOOS, target.Path)
-	if commandSelectionError != nil {
-		return commandSelectionError
+	bin, args, err := folderLaunchCommand(goruntime.GOOS, chosen.Path)
+	if err != nil {
+		return err
 	}
-	if folderOpeningError := exec.Command(program, arguments...).Start(); folderOpeningError != nil {
-		return fmt.Errorf("open %s folder: %w", target.Label, folderOpeningError)
+	if err := exec.Command(bin, args...).Start(); err != nil {
+		return fmt.Errorf("open %s folder: %w", chosen.Label, err)
 	}
 	return nil
 }
 
 // Rabindra Neupane
-// OpenSyncedFilesFolder opens the local FileSync working folder in the native file manager.
+// OpenSyncedFilesFolder opens Synced Files in the native file manager.
 func (app *App) OpenSyncedFilesFolder() error {
 	return app.OpenWorkspaceFolder("synced")
 }
 
-// SaveSyncedFileToComputer copies one workspace file (or zips a workspace folder) to a location chosen by the user.
+// SaveSyncedFileToComputer exports a workspace file or zipped folder to a user-selected path.
 func (app *App) SaveSyncedFileToComputer(fileName string) (string, error) {
-	cleanRelPath, pathError := validateSyncedRelativePath(fileName)
-	if pathError != nil {
+	cleanRel, err := validateSyncedRelativePath(fileName)
+	if err != nil {
 		return "", fmt.Errorf("select a valid file or folder name")
 	}
 	if app.syncFolderPath == "" || app.ctx == nil {
 		return "", fmt.Errorf("Synced Files is not ready")
 	}
-	sourcePath := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRelPath))
-	sourceInformation, sourceStatError := os.Stat(sourcePath)
-	if sourceStatError != nil {
-		return "", fmt.Errorf("read synced item: %w", sourceStatError)
+	srcPath := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRel))
+	srcStat, err := os.Stat(srcPath)
+	if err != nil {
+		return "", fmt.Errorf("read synced item: %w", err)
 	}
-	isDir := sourceInformation.IsDir()
-	if !isDir && !sourceInformation.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file or folder", cleanRelPath)
+	isDir := srcStat.IsDir()
+	if !isDir && !srcStat.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file or folder", cleanRel)
 	}
 
-	defaultDirectory := ""
-	if homeDirectory, homeDirectoryError := os.UserHomeDir(); homeDirectoryError == nil {
-		downloadsDirectory := filepath.Join(homeDirectory, "Downloads")
-		if downloadsInformation, downloadsStatError := os.Stat(downloadsDirectory); downloadsStatError == nil && downloadsInformation.IsDir() {
-			defaultDirectory = downloadsDirectory
+	defaultDir := ""
+	if home, homeErr := os.UserHomeDir(); homeErr == nil {
+		dl := filepath.Join(home, "Downloads")
+		if dlStat, dlErr := os.Stat(dl); dlErr == nil && dlStat.IsDir() {
+			defaultDir = dl
 		}
 	}
 
-	baseName := filepath.Base(sourcePath)
-	dialogOptions := runtime.SaveDialogOptions{
+	base := filepath.Base(srcPath)
+	opts := runtime.SaveDialogOptions{
 		Title:            "Save FileSync file to computer",
-		DefaultDirectory: defaultDirectory,
-		DefaultFilename:  baseName,
+		DefaultDirectory: defaultDir,
+		DefaultFilename:  base,
 	}
 	if isDir {
-		dialogOptions.Title = "Save FileSync folder as ZIP"
-		dialogOptions.DefaultFilename = baseName + ".zip"
-		dialogOptions.Filters = []runtime.FileFilter{{DisplayName: "ZIP Archive (*.zip)", Pattern: "*.zip"}}
+		opts.Title = "Save FileSync folder as ZIP"
+		opts.DefaultFilename = base + ".zip"
+		opts.Filters = []runtime.FileFilter{{DisplayName: "ZIP Archive (*.zip)", Pattern: "*.zip"}}
 	}
 
-	destinationPath, saveDialogError := runtime.SaveFileDialog(app.ctx, dialogOptions)
-	if saveDialogError != nil {
-		return "", fmt.Errorf("choose save location: %w", saveDialogError)
+	destPath, err := runtime.SaveFileDialog(app.ctx, opts)
+	if err != nil {
+		return "", fmt.Errorf("choose save location: %w", err)
 	}
-	if destinationPath == "" {
+	if destPath == "" {
 		return "", nil
 	}
-	if isDir && !strings.EqualFold(filepath.Ext(destinationPath), ".zip") {
-		destinationPath += ".zip"
+	if isDir && !strings.EqualFold(filepath.Ext(destPath), ".zip") {
+		destPath += ".zip"
 	}
 
-	absSourcePath, sourcePathError := filepath.Abs(sourcePath)
-	absDestinationPath, destinationPathError := filepath.Abs(destinationPath)
-	if sourcePathError == nil && destinationPathError == nil && filepath.Clean(absSourcePath) == filepath.Clean(absDestinationPath) {
+	absSrc, srcAbsErr := filepath.Abs(srcPath)
+	absDst, dstAbsErr := filepath.Abs(destPath)
+	if srcAbsErr == nil && dstAbsErr == nil && filepath.Clean(absSrc) == filepath.Clean(absDst) {
 		return "", fmt.Errorf("choose a folder outside Synced Files")
 	}
 
 	app.fileProcessingMutex.Lock()
 	defer app.fileProcessingMutex.Unlock()
 	if isDir {
-		if zipError := writeFolderZipToComputer(sourcePath, destinationPath); zipError != nil {
-			return "", zipError
+		if err := writeFolderZipToComputer(srcPath, destPath, false); err != nil {
+			return "", err
 		}
-		app.emitSystemLog("info", "Workspace", "Downloaded folder "+cleanRelPath+" as ZIP")
-		return destinationPath, nil
+		app.emitSystemLog("info", "Workspace", "Downloaded folder "+cleanRel+" as ZIP")
+		return destPath, nil
 	}
-	if fileSavingError := copyFileToComputer(sourcePath, destinationPath, sourceInformation.Mode()); fileSavingError != nil {
-		return "", fileSavingError
+	if err := copyFileToComputer(srcPath, destPath, srcStat.Mode()); err != nil {
+		return "", err
 	}
-	app.emitSystemLog("info", "Workspace", "Downloaded "+cleanRelPath+" to the computer")
-	return destinationPath, nil
+	app.emitSystemLog("info", "Workspace", "Downloaded "+cleanRel+" to the computer")
+	return destPath, nil
 }
 
-func writeFolderZipToComputer(sourceDir string, destinationZipPath string) error {
+// writeFolderZipToComputer writes a complete ZIP before publishing it.
+func writeFolderZipToComputer(sourceDir string, destinationZipPath string, requireAllEntries bool) error {
 	destinationDirectory := filepath.Dir(destinationZipPath)
+	// Stage the ZIP in a temporary file before exposing the download.
 	temporaryFile, temporaryFileError := os.CreateTemp(destinationDirectory, ".filesync-zip-*")
 	if temporaryFileError != nil {
 		return temporaryFileError
@@ -646,6 +658,10 @@ func writeFolderZipToComputer(sourceDir string, destinationZipPath string) error
 			return headerErr
 		}
 		if !entry.Type().IsRegular() {
+			// Reject entries the archive cannot restore before removing the folder.
+			if requireAllEntries {
+				return fmt.Errorf("unsupported folder entry %s", relPath)
+			}
 			return nil
 		}
 		info, infoErr := entry.Info()
@@ -666,11 +682,23 @@ func writeFolderZipToComputer(sourceDir string, destinationZipPath string) error
 		if openErr != nil {
 			return openErr
 		}
-		_, copyErr := io.Copy(entryWriter, sourceFile)
+		copiedBytes, copyErr := io.Copy(entryWriter, sourceFile)
+		if copyErr == nil && requireAllEntries {
+			// Keep the original folder if a file changed while the ZIP was being written.
+			latestInfo, statErr := sourceFile.Stat()
+			if statErr != nil {
+				copyErr = statErr
+			} else if copiedBytes != info.Size() || latestInfo.Size() != info.Size() || !latestInfo.ModTime().Equal(info.ModTime()) {
+				copyErr = fmt.Errorf("%s changed during archiving; try again", relPath)
+			}
+		}
 		sourceFile.Close()
 		return copyErr
 	})
 	closeZipErr := zipWriter.Close()
+	if walkErr == nil && closeZipErr == nil && requireAllEntries {
+		closeZipErr = temporaryFile.Sync()
+	}
 	closeFileErr := temporaryFile.Close()
 	if walkErr != nil {
 		return walkErr
@@ -681,69 +709,68 @@ func writeFolderZipToComputer(sourceDir string, destinationZipPath string) error
 	if closeFileErr != nil {
 		return closeFileErr
 	}
+	// Publish the completed export after its contents have been written.
 	return os.Rename(temporaryPath, destinationZipPath)
 }
 
 // Rabindra Neupane
-// copyFileToComputer writes a complete temporary copy before atomically replacing the chosen destination.
+// copyFileToComputer writes to a sibling temporary file before atomically swapping it into place.
 func copyFileToComputer(sourcePath string, destinationPath string, sourceMode os.FileMode) error {
-	// Open the source only after the caller holds the workspace processing lock.
-	sourceFile, sourceOpeningError := os.Open(sourcePath)
-	if sourceOpeningError != nil {
-		return sourceOpeningError
+	src, err := os.Open(sourcePath)
+	if err != nil {
+		return err
 	}
-	defer sourceFile.Close()
-	// Create the temporary output beside the requested destination for an atomic rename.
-	destinationDirectory := filepath.Dir(destinationPath)
-	temporaryFile, temporaryFileError := os.CreateTemp(destinationDirectory, ".filesync-download-*")
-	if temporaryFileError != nil {
-		return temporaryFileError
+	defer src.Close()
+
+	dstDir := filepath.Dir(destinationPath)
+	tmpFile, err := os.CreateTemp(dstDir, ".filesync-download-*")
+	if err != nil {
+		return err
 	}
-	temporaryPath := temporaryFile.Name()
-	defer os.Remove(temporaryPath)
-	// Stream source bytes to disk and preserve the source permission mode when possible.
-	if _, copyError := io.Copy(temporaryFile, sourceFile); copyError != nil {
-		temporaryFile.Close()
-		return copyError
+	tmpPath := tmpFile.Name()
+	defer os.Remove(tmpPath)
+
+	if _, err := io.Copy(tmpFile, src); err != nil {
+		tmpFile.Close()
+		return err
 	}
-	if permissionError := temporaryFile.Chmod(sourceMode.Perm()); permissionError != nil {
-		temporaryFile.Close()
-		return permissionError
+	if err := tmpFile.Chmod(sourceMode.Perm()); err != nil {
+		tmpFile.Close()
+		return err
 	}
-	if closeError := temporaryFile.Close(); closeError != nil {
-		return closeError
+	if err := tmpFile.Close(); err != nil {
+		return err
 	}
-	// Move any existing destination aside only after the replacement copy is complete.
-	backupPath := ""
-	if destinationInformation, destinationStatError := os.Stat(destinationPath); destinationStatError == nil {
-		// Reject a folder selection because only a file can be replaced safely.
-		if destinationInformation.IsDir() {
+
+	priorBackup := ""
+	if dstStat, statErr := os.Stat(destinationPath); statErr == nil {
+		if dstStat.IsDir() {
 			return fmt.Errorf("choose a file name, not a folder")
 		}
-		backupFile, backupCreationError := os.CreateTemp(destinationDirectory, ".filesync-backup-*")
-		if backupCreationError != nil {
-			return backupCreationError
+		backupTmp, err := os.CreateTemp(dstDir, ".filesync-backup-*")
+		if err != nil {
+			return err
 		}
-		backupPath = backupFile.Name()
-		if closeError := backupFile.Close(); closeError != nil {
-			return closeError
+		priorBackup = backupTmp.Name()
+		if err := backupTmp.Close(); err != nil {
+			return err
 		}
-		if removeError := os.Remove(backupPath); removeError != nil {
-			return removeError
+		if err := os.Remove(priorBackup); err != nil {
+			return err
 		}
-		if backupMoveError := os.Rename(destinationPath, backupPath); backupMoveError != nil {
-			return backupMoveError
+		if err := os.Rename(destinationPath, priorBackup); err != nil {
+			return err
 		}
-		defer os.Remove(backupPath)
-	} else if !os.IsNotExist(destinationStatError) {
-		return destinationStatError
+		defer os.Remove(priorBackup)
+	} else if !os.IsNotExist(statErr) {
+		return statErr
 	}
-	// Publish the completed copy and restore the prior file if publishing fails.
-	if replaceError := os.Rename(temporaryPath, destinationPath); replaceError != nil {
-		if backupPath != "" {
-			_ = os.Rename(backupPath, destinationPath)
+
+	if err := os.Rename(tmpPath, destinationPath); err != nil {
+		if priorBackup != "" {
+			_ = os.Rename(priorBackup, destinationPath)
 		}
-		return replaceError
+		return err
 	}
 	return nil
 }

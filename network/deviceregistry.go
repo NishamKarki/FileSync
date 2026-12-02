@@ -56,21 +56,34 @@ type RegistrationStatus struct {
 type RegistrationState string
 
 const (
+	// Show that no coordinator has been configured on this device.
 	RegistrationNotConfigured RegistrationState = "not-configured"
+	// Ask the user for a pairing code before registration can proceed.
 	RegistrationPairingNeeded RegistrationState = "pairing-required"
+	// Show that registration is currently in progress.
 	RegistrationRegistering   RegistrationState = "registering"
+	// Mark the device as registered after the coordinator accepts it.
 	RegistrationRegistered    RegistrationState = "registered"
+	// Show that an existing registration is attempting to reconnect.
 	RegistrationReconnecting  RegistrationState = "reconnecting"
+	// Show that the coordinator revoked this device's registration.
 	RegistrationRevoked       RegistrationState = "revoked"
 )
 
 const (
+	// Tell the client a pairing code is required.
 	coordinatorErrorPairingRequired = "PAIRING_REQUIRED"
+	// Tell the client the submitted code was not accepted.
 	coordinatorErrorPairingInvalid  = "PAIRING_INVALID"
+	// Tell the client its pairing attempts are temporarily blocked.
 	coordinatorErrorPairingBlocked  = "PAIRING_BLOCKED"
+	// Tell the client the coordinator has revoked its registration.
 	coordinatorErrorDeviceRevoked   = "DEVICE_REVOKED"
+	// Report a request that failed device authentication.
 	coordinatorErrorAuthentication  = "AUTHENTICATION_FAILED"
+	// Report an unreachable or unresponsive coordinator.
 	coordinatorErrorUnavailable     = "COORDINATOR_UNAVAILABLE"
+	// Ask the user to review trust when the coordinator identity changes.
 	coordinatorErrorIdentityChanged = "COORDINATOR_IDENTITY_CHANGED"
 )
 
@@ -87,12 +100,14 @@ type coordinatorError struct {
 // Rabindra Neupane
 // Error returns the readable coordinator failure message.
 func (failure *coordinatorError) Error() string {
+	// Return the user-facing explanation for the coordinator error.
 	return failure.Message
 }
 
 // Rabindra Neupane
 // writeCoordinatorError sends a bounded JSON error that clients can classify safely.
 func writeCoordinatorError(responseWriter http.ResponseWriter, failure *coordinatorError) {
+	// Send the coordinator error details as JSON with the matching HTTP status.
 	responseWriter.Header().Set("Content-Type", "application/json")
 	responseWriter.WriteHeader(failure.StatusCode)
 	_ = json.NewEncoder(responseWriter).Encode(failure)
@@ -189,6 +204,7 @@ func newDeviceToken() (string, error) {
 // Rabindra Neupane
 // OpenDeviceRegistry keeps keys and certificates in the user's private OS config directory and starts registration.
 func OpenDeviceRegistry(applicationContext context.Context, database *sql.DB, _ string, serverPort int) (*DeviceRegistry, error) {
+	// Resolve the standard configuration directory before opening the registry.
 	configDirectory, configDirectoryError := defaultSecurityConfigDir()
 	if configDirectoryError != nil {
 		return nil, configDirectoryError
@@ -209,6 +225,7 @@ func OpenDeviceRegistryWithConfigDir(applicationContext context.Context, databas
 	deviceSettings := DeviceSettings{}
 	settingsData, settingsReadingError := os.ReadFile(settingsPath)
 	if settingsReadingError == nil {
+		// Read the saved device identity and role before starting the registry.
 		if settingsDecodingError := json.Unmarshal(settingsData, &deviceSettings); settingsDecodingError != nil {
 			return nil, fmt.Errorf("read device settings: %w", settingsDecodingError)
 		}
@@ -309,6 +326,7 @@ func OpenDeviceRegistryWithConfigDir(applicationContext context.Context, databas
 
 // SetChunkFileIndex associates the registry with the application's accepted chunk index.
 func (registry *DeviceRegistry) SetChunkFileIndex(index *ChunkFileIndex) {
+	// Check that the registry exists before replacing its chunk index.
 	if registry == nil {
 		return
 	}
@@ -319,6 +337,7 @@ func (registry *DeviceRegistry) SetChunkFileIndex(index *ChunkFileIndex) {
 
 // ChunkFileIndex returns the configured chunk file index, if any.
 func (registry *DeviceRegistry) ChunkFileIndex() *ChunkFileIndex {
+	// Return no chunk index when the registry is unavailable.
 	if registry == nil {
 		return nil
 	}
@@ -328,93 +347,80 @@ func (registry *DeviceRegistry) ChunkFileIndex() *ChunkFileIndex {
 }
 
 // Rabindra Neupane
-// saveSettingsLocked writes settings through a temporary file so partial writes never damage device identity.
 func (registry *DeviceRegistry) saveSettingsLocked(settings DeviceSettings) error {
-	diskSettings := settings
-	if diskSettings.RegistrationKey != "" {
-		protectedKey, protectError := protectLocalSecret([]byte(diskSettings.RegistrationKey))
-		if protectError != nil {
-			return fmt.Errorf("protect registration key: %w", protectError)
+	persisted := settings
+	if persisted.RegistrationKey != "" {
+		sealed, err := protectLocalSecret([]byte(persisted.RegistrationKey))
+		if err != nil {
+			return fmt.Errorf("protect registration key: %w", err)
 		}
-		diskSettings.RegistrationKey = string(protectedKey)
+		persisted.RegistrationKey = string(sealed)
 	}
-	settingsData, settingsEncodingError := json.MarshalIndent(diskSettings, "", "  ")
-	if settingsEncodingError != nil {
-		return settingsEncodingError
+	encoded, err := json.MarshalIndent(persisted, "", "  ")
+	if err != nil {
+		return err
 	}
-	if folderCreationError := os.MkdirAll(filepath.Dir(registry.settingsPath), 0700); folderCreationError != nil {
-		return folderCreationError
+	if err := os.MkdirAll(filepath.Dir(registry.settingsPath), 0700); err != nil {
+		return err
 	}
-	temporaryFile, settingsTemporaryFileCreationError := os.CreateTemp(filepath.Dir(registry.settingsPath), ".filesync-device-*.tmp")
-	if settingsTemporaryFileCreationError != nil {
-		return settingsTemporaryFileCreationError
+	tmp, err := os.CreateTemp(filepath.Dir(registry.settingsPath), ".filesync-device-*.tmp")
+	if err != nil {
+		return err
 	}
-	defer os.Remove(temporaryFile.Name())
-	if settingsPermissionError := temporaryFile.Chmod(0600); settingsPermissionError != nil {
-		temporaryFile.Close()
-		return settingsPermissionError
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return err
 	}
-	_, settingsWritingError := temporaryFile.Write(settingsData)
-	temporaryFileClosingError := temporaryFile.Close()
-	if settingsWritingError != nil {
-		return settingsWritingError
+	_, writeErr := tmp.Write(encoded)
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		return writeErr
 	}
-	if temporaryFileClosingError != nil {
-		return temporaryFileClosingError
+	if closeErr != nil {
+		return closeErr
 	}
-	if renameError := os.Rename(temporaryFile.Name(), registry.settingsPath); renameError != nil {
-		return renameError
+	if err := os.Rename(tmp.Name(), registry.settingsPath); err != nil {
+		return err
 	}
 	_ = os.Chmod(registry.settingsPath, 0600)
 	return nil
 }
 
 // Rabindra Neupane
-// validateCoordinatorAddress accepts one host and TCP port and rejects paths,
-// credentials, whitespace, and invalid port numbers.
-func validateCoordinatorAddress(coordinatorAddress string) error {
-	// Split the address and reject unsafe host text or missing values.
-	hostName, portText, coordinatorAddressParsingError := net.SplitHostPort(coordinatorAddress)
-	if coordinatorAddressParsingError != nil || hostName == "" || strings.ContainsAny(hostName, "/\\?#@ \t\r\n") {
+// validateCoordinatorAddress ensures the coordinator endpoint is a valid host:port string.
+func validateCoordinatorAddress(addr string) error {
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || strings.ContainsAny(host, "/\\?#@ \t\r\n") {
 		return fmt.Errorf("enter a coordinator address as IP:port, for example 192.168.1.10:8080")
 	}
-	// Convert the port text and check the valid TCP port range.
-	portNumber, coordinatorPortParsingError := strconv.Atoi(portText)
-	if coordinatorPortParsingError != nil || portNumber < 1 || portNumber > 65535 {
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
 		return fmt.Errorf("invalid coordinator port")
 	}
-	// Return success after both host and port pass validation.
 	return nil
 }
 
 // Rabindra Neupane
-// Configure switches coordinator mode or selects a remote coordinator. Changing
-// coordinators clears the old assigned ID so the new coordinator can register it.
+// Configure transitions the node between coordinator and client modes or updates its coordinator address.
 func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress string, pairingCode string) error {
-	// Normalize the value entered by the user.
 	coordinatorAddress = strings.TrimSpace(coordinatorAddress)
 	pairingCode = strings.TrimSpace(pairingCode)
-	// Clear the address in coordinator mode or validate an optional remote address.
+
 	if isCoordinator {
 		coordinatorAddress = ""
 	} else if coordinatorAddress != "" {
-		if coordinatorAddressValidationError := validateCoordinatorAddress(coordinatorAddress); coordinatorAddressValidationError != nil {
-			return coordinatorAddressValidationError
+		if err := validateCoordinatorAddress(coordinatorAddress); err != nil {
+			return err
 		}
 	}
-	// Require a coordinator address whenever a client submits a pairing code.
-	if !isCoordinator && pairingCode != "" && coordinatorAddress == "" {
-		return fmt.Errorf("enter a coordinator address before using a pairing code")
-	}
-	// Validate the optional code before saving client configuration.
+
 	if !isCoordinator && pairingCode != "" {
-		if len(pairingCode) != 6 {
-			return fmt.Errorf("pairing code must contain six digits")
+		if coordinatorAddress == "" {
+			return fmt.Errorf("enter a coordinator address before using a pairing code")
 		}
-		for _, digit := range pairingCode {
-			if digit < '0' || digit > '9' {
-				return fmt.Errorf("pairing code must contain six digits")
-			}
+		if len(pairingCode) != 6 || strings.Trim(pairingCode, "0123456789") != "" {
+			return fmt.Errorf("pairing code must contain six digits")
 		}
 	}
 	// Lock the registry while changing and saving its configuration.
@@ -447,6 +453,7 @@ func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress
 	// Reset registration state so the background service registers again.
 	previousRegistrationState := registry.registrationState
 	registry.settings = updatedSettings
+	// Load or create the credentials needed to serve as coordinator.
 	if isCoordinator {
 		if coordinatorPKIError := registry.ensureCoordinatorPKILocked(); coordinatorPKIError != nil {
 			return coordinatorPKIError
@@ -634,6 +641,7 @@ func (registry *DeviceRegistry) registrationHandler(responseWriter http.Response
 // Rabindra Neupane
 // loadAuthorizationSnapshotLocked reads all active and revoked device IDs so peers stay synced.
 func (registry *DeviceRegistry) loadAuthorizationSnapshotLocked() ([]string, []string) {
+	// Prepare independent lists for authorized and revoked IDs.
 	authorizedList := make([]string, 0)
 	revokedList := make([]string, 0)
 	if registry.database == nil {
@@ -669,6 +677,7 @@ func (registry *DeviceRegistry) loadAuthorizationSnapshotLocked() ([]string, []s
 // Rabindra Neupane
 // applyAuthorizationSnapshot updates this peer's local allowed and revoked device lists.
 func (registry *DeviceRegistry) applyAuthorizationSnapshot(authorizedIDs, revokedIDs []string) {
+	// Replace the authorization snapshot under the registry lock.
 	registry.mutex.Lock()
 	defer registry.mutex.Unlock()
 	if authorizedIDs != nil {
@@ -688,7 +697,9 @@ func (registry *DeviceRegistry) applyAuthorizationSnapshot(authorizedIDs, revoke
 	}
 }
 
+// onlinePeerTargetsLocked gathers reachable sync targets while the registry lock is held.
 func (registry *DeviceRegistry) onlinePeerTargetsLocked() []Device {
+	// Start with an empty destination list before querying for online peers.
 	onlinePeers := make([]Device, 0)
 	if registry.database == nil || !registry.settings.Coordinator {
 		return onlinePeers
@@ -718,6 +729,7 @@ func (registry *DeviceRegistry) onlinePeerTargetsLocked() []Device {
 // Rabindra Neupane
 // pushRevocationToPeers notifies online peers right away when a device is revoked.
 func (registry *DeviceRegistry) pushRevocationToPeers(peers []Device, authorizedIDs, revokedIDs []string) {
+	// Skip sending a revocation notice when there are no peers to receive it.
 	if len(peers) == 0 {
 		return
 	}
@@ -762,6 +774,7 @@ func (registry *DeviceRegistry) pushRevocationToPeers(peers []Device, authorized
 // Rabindra Neupane
 // revocationsHandler saves revocation updates pushed directly by our pinned coordinator.
 func (registry *DeviceRegistry) revocationsHandler(responseWriter http.ResponseWriter, httpRequest *http.Request) {
+	// Accept only POST requests for revocation updates.
 	if httpRequest.Method != http.MethodPost {
 		responseWriter.Header().Set("Allow", http.MethodPost)
 		http.Error(responseWriter, "Only POST requests are allowed", http.StatusMethodNotAllowed)

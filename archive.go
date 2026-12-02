@@ -37,6 +37,7 @@ const minimumArchiveLockDays = 15
 // Settings key and the choices offered in the Settings dropdown.
 // "off" keeps archived files until the user deletes them.
 const archiveAutoDeleteSettingKey = "archive_auto_delete_days"
+// Keep automatic deletion off until the user chooses a retention period.
 const archiveAutoDeleteDefault = "off"
 
 var archiveAutoDeleteChoices = map[string]int{"off": 0, "15": 15, "30": 30, "45": 45}
@@ -48,10 +49,15 @@ const archiveCheckDelay = 1500 * time.Millisecond
 
 // Integrity states of an archived copy.
 const (
+	// Allow the original copy to be restored after verification.
 	archiveStatusOK       = "ok"       // copy is on disk and unchanged
+	// Flag an archive copy whose bytes no longer match its saved hash.
 	archiveStatusChanged  = "changed"  // copy was edited outside FileSync
+	// Flag an entry whose archive payload can no longer be found.
 	archiveStatusMissing  = "missing"  // copy was removed outside FileSync
+	// Keep a record of copies that were restored to the workspace.
 	archiveStatusRestored = "restored" // copy was put back into Synced Files
+	// Keep a record of copies permanently removed after retention.
 	archiveStatusDeleted  = "deleted"  // copy was deleted after the lock ended
 )
 
@@ -101,6 +107,7 @@ var (
 
 // wasJustRestored reports (once) whether this path was put back by Restore.
 func wasJustRestored(filePath string) bool {
+	// Consume the restore marker while holding the lock so only one watcher event uses it.
 	restoredPathsMutex.Lock()
 	defer restoredPathsMutex.Unlock()
 	if restoredPaths[filePath] {
@@ -117,7 +124,9 @@ var (
 	suppressedArchivePaths = map[string]time.Time{}
 )
 
+// normalizeArchiveKey creates a consistent key for watcher and archive paths.
 func normalizeArchiveKey(filePath string) string {
+	// Clean the path before normalizing its case on Windows.
 	cleaned := filepath.Clean(filePath)
 	if goruntime.GOOS == "windows" {
 		return strings.ToLower(cleaned)
@@ -125,6 +134,7 @@ func normalizeArchiveKey(filePath string) string {
 	return cleaned
 }
 
+// suppressArchiveForPath cancels queued archive work for the path and its children.
 func suppressArchiveForPath(filePath string) {
 	key := normalizeArchiveKey(filePath)
 	suppressedArchiveMutex.Lock()
@@ -132,6 +142,7 @@ func suppressArchiveForPath(filePath string) {
 	suppressedArchiveMutex.Unlock()
 
 	archiveTimerMutex.Lock()
+	// Stop pending archive timers for this path and its children.
 	for timerPath, existingTimer := range archiveTimers {
 		if normalizeArchiveKey(timerPath) == key {
 			existingTimer.Stop()
@@ -141,7 +152,9 @@ func suppressArchiveForPath(filePath string) {
 	archiveTimerMutex.Unlock()
 }
 
+// isArchiveSuppressed checks whether a workspace operation is handling this path.
 func isArchiveSuppressed(filePath string) bool {
+	// Normalize the key so this check uses the same path as the suppression entry.
 	key := normalizeArchiveKey(filePath)
 	now := time.Now()
 	suppressedArchiveMutex.Lock()
@@ -198,6 +211,7 @@ func createArchiveTables(database *sql.DB) error {
 		value TEXT NOT NULL
 	);`
 
+	// Create the archive tables before opening the workspace.
 	for _, tableQuery := range []string{archivedFilesTable, archiveEventsTable, appSettingsTable} {
 		if tableError := executeTableCreation(database, tableQuery); tableError != nil {
 			return tableError
@@ -209,10 +223,11 @@ func createArchiveTables(database *sql.DB) error {
 
 // archiveFolderPath is the Archive folder next to Synced Files.
 func (app *App) archiveFolderPath() string {
+	// Keep retained copies in a separate folder beside Synced Files.
 	return filepath.Join(filepath.Dir(app.syncFolderPath), "Archive")
 }
 
-// localDeviceID returns this device's ID, or "" before registration.
+// localDeviceID retrieves the registered device ID or "" prior to pairing.
 func (app *App) localDeviceID() string {
 	if app.deviceRegistry == nil {
 		return ""
@@ -241,13 +256,12 @@ func (app *App) scheduleArchiveCheck(filePath string, reason string) {
 			return
 		}
 
-		// The file is back (a normal save), so there is nothing to archive.
-		if _, fileStatError := os.Stat(filePath); fileStatError == nil {
-			return
-		}
-
 		app.fileProcessingMutex.Lock()
 		defer app.fileProcessingMutex.Unlock()
+		// Recheck after taking the lock in case a save or restore put the file back.
+		if _, fileStatError := os.Lstat(filePath); !os.IsNotExist(fileStatError) {
+			return
+		}
 		if archiveError := app.archiveRemovedFile(filePath, reason); archiveError != nil {
 			fmt.Println("Archive error:", archiveError)
 			app.notifyArchiveChange("Removed: " + filepath.Base(filePath) + " (couldn't archive)")
@@ -255,119 +269,146 @@ func (app *App) scheduleArchiveCheck(filePath string, reason string) {
 	})
 }
 
-// archiveRemovedFile rebuilds the removed file from its chunks into the
-// Archive folder, verifies it and records it in the database.
+// Record when a file was removed explicitly from the workspace.
+const archiveRemovedByUser = "removed by user"
+
+// archiveRemovedFile captures a removed file from Synced Files or reconstructs it from chunks.
 func (app *App) archiveRemovedFile(filePath string, reason string) error {
-	if isArchiveSuppressed(filePath) {
+	captureLive := reason == archiveRemovedByUser
+	if !captureLive && isArchiveSuppressed(filePath) {
 		return nil
 	}
 	if app.db == nil {
 		return fmt.Errorf("database is not ready")
 	}
 	fileName := filepath.Base(filePath)
-	relativePath, relativePathError := filepath.Rel(app.syncFolderPath, filePath)
-	if relativePathError != nil {
-		return relativePathError
+	relPath, relErr := filepath.Rel(app.syncFolderPath, filePath)
+	if relErr != nil {
+		return relErr
 	}
+	relPath, relErr = validateSyncedRelativePath(filepath.ToSlash(relPath))
+	if relErr != nil {
+		return relErr
+	}
+	localRel := filepath.FromSlash(relPath)
 
-	// Hash of the last version recorded for this file, used to verify the copy.
 	var recordedHash sql.NullString
-	hashQueryError := app.db.QueryRow(`SELECT v.content_hash FROM files f
+	hashErr := app.db.QueryRow(`SELECT v.content_hash FROM files f
 		JOIN file_versions v ON v.file_id = f.id AND v.version_number = f.current_version
-		WHERE f.id = ? AND f.archived_at IS NULL ORDER BY v.id DESC LIMIT 1`, relativePath).Scan(&recordedHash)
-	if hashQueryError == sql.ErrNoRows {
-		// Either never processed, or already archived by an earlier event.
+		WHERE f.id = ? AND f.archived_at IS NULL ORDER BY v.id DESC LIMIT 1`, relPath).Scan(&recordedHash)
+	switch {
+	case hashErr == sql.ErrNoRows:
 		var archivedAt sql.NullString
-		app.db.QueryRow("SELECT archived_at FROM files WHERE id = ?", relativePath).Scan(&archivedAt)
-		if archivedAt.Valid {
+		app.db.QueryRow("SELECT archived_at FROM files WHERE id = ?", relPath).Scan(&archivedAt)
+		if archivedAt.Valid && !captureLive {
 			return nil
 		}
-	} else if hashQueryError != nil {
-		return fmt.Errorf("read recorded hash: %w", hashQueryError)
+	case hashErr != nil:
+		return fmt.Errorf("read recorded hash: %w", hashErr)
 	}
 
-	// Build the archive copy from the stored chunks.
-	if folderCreationError := os.MkdirAll(app.archiveFolderPath(), 0755); folderCreationError != nil {
-		return folderCreationError
+	if err := os.MkdirAll(app.archiveFolderPath(), 0755); err != nil {
+		return err
 	}
-	chunkFolder := filepath.Join(app.chunkStoragePath, fileName)
-	temporaryFile, temporaryFileError := os.CreateTemp(app.archiveFolderPath(), "archiving-*")
-	if temporaryFileError != nil {
-		return temporaryFileError
+	chunkDir := filepath.Join(app.chunkStoragePath, localRel)
+	rebuiltPath := filepath.Join(app.reconstructedFilesPath, localRel)
+	stagedOut, err := os.CreateTemp(app.archiveFolderPath(), "archiving-*")
+	if err != nil {
+		return err
 	}
-	temporaryPath := temporaryFile.Name()
-	defer os.Remove(temporaryPath) // only matters if something below fails
+	stagedPath := stagedOut.Name()
+	defer os.Remove(stagedPath)
 
-	copySize, copyHash, rebuildError := writeChunksInOrder(chunkFolder, temporaryFile)
-	temporaryFile.Close()
-	if rebuildError != nil {
-		// No usable chunks: fall back to the reconstructed copy, if there is one.
-		copySize, copyHash, rebuildError = copyFileWithHash(filepath.Join(app.reconstructedFilesPath, fileName), temporaryPath)
-		if rebuildError != nil {
-			return fmt.Errorf("no stored copy of %s to archive: %w", fileName, rebuildError)
+	var copySize int64
+	var copyHash string
+	if captureLive {
+		if closeErr := stagedOut.Close(); closeErr != nil {
+			return closeErr
+		}
+		var copyErr error
+		copySize, copyHash, copyErr = copyFileWithHash(filePath, stagedPath)
+		if copyErr != nil {
+			return fmt.Errorf("copy %s to Archive: %w", relPath, copyErr)
+		}
+	} else {
+		var rebuildErr error
+		copySize, copyHash, rebuildErr = writeChunksInOrder(chunkDir, stagedOut)
+		if closeErr := stagedOut.Close(); closeErr != nil {
+			return closeErr
+		}
+		if rebuildErr != nil {
+			copySize, copyHash, rebuildErr = copyFileWithHash(rebuiltPath, stagedPath)
+			if rebuildErr != nil {
+				return fmt.Errorf("no stored copy of %s to archive: %w", relPath, rebuildErr)
+			}
 		}
 	}
 	matchesOriginal := recordedHash.Valid && recordedHash.String == copyHash
 
-	// Give the copy a readable, unique name and make it read-only.
 	archivedAt := time.Now()
 	archivePath := uniquePath(app.archiveFolderPath(), archivedAt.Format("2006-01-02 15-04-05")+" "+fileName)
-	if renameError := os.Rename(temporaryPath, archivePath); renameError != nil {
-		return renameError
+	if renameErr := os.Rename(stagedPath, archivePath); renameErr != nil {
+		return renameErr
 	}
 	os.Chmod(archivePath, 0444)
+	saved := false
+	defer func() {
+		if !saved {
+			_ = os.Chmod(archivePath, 0644)
+			_ = os.Remove(archivePath)
+		}
+	}()
 
-	// Record the archive and mark the file as archived (never delete the row).
 	deviceID := app.localDeviceID()
-	// Read the setting before the transaction starts. The database allows only one
-	// connection, so a read through app.db inside the transaction would wait forever.
-	// The lock lasts for the chosen period, or the 15-day minimum when auto-delete is off.
 	autoDeleteDays := archiveAutoDeleteChoices[app.getAppSetting(archiveAutoDeleteSettingKey, archiveAutoDeleteDefault)]
-	lockDays := autoDeleteDays
-	if lockDays < minimumArchiveLockDays {
-		lockDays = minimumArchiveLockDays
+	lockDays := max(autoDeleteDays, minimumArchiveLockDays)
+	tx, err := app.db.Begin()
+	if err != nil {
+		return err
 	}
-	databaseTransaction, transactionError := app.db.Begin()
-	if transactionError != nil {
-		return transactionError
-	}
-	defer databaseTransaction.Rollback()
+	defer tx.Rollback()
 	archivedAtText := archivedAt.UTC().Format(time.RFC3339)
 	retainUntilText := archivedAt.Add(time.Duration(lockDays) * 24 * time.Hour).UTC().Format(time.RFC3339)
-	insertResult, insertError := databaseTransaction.Exec(`INSERT INTO archived_files
+	res, err := tx.Exec(`INSERT INTO archived_files
 		(file_id, file_name, archive_path, size, content_hash, matches_original, reason, device_id, archived_at, retain_until, status, auto_delete)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-		relativePath, fileName, archivePath, copySize, copyHash, boolToInt(matchesOriginal), reason, deviceID, archivedAtText, retainUntilText, archiveStatusOK, boolToInt(autoDeleteDays > 0))
-	if insertError != nil {
-		return insertError
+		relPath, fileName, archivePath, copySize, copyHash, boolToInt(matchesOriginal), reason, deviceID, archivedAtText, retainUntilText, archiveStatusOK, boolToInt(autoDeleteDays > 0))
+	if err != nil {
+		return err
 	}
-	archiveID, _ := insertResult.LastInsertId()
-	if _, markError := databaseTransaction.Exec("UPDATE files SET archived_at = ? WHERE id = ?", archivedAtText, relativePath); markError != nil {
-		return markError
+	archiveID, _ := res.LastInsertId()
+	if _, err := tx.Exec("UPDATE files SET archived_at = ? WHERE id = ?", archivedAtText, relPath); err != nil {
+		return err
 	}
 	details := "Verified against the recorded version"
 	if !matchesOriginal {
 		details = "Saved from the last stored copy"
+		if captureLive {
+			details = "Saved from the current workspace file"
+		}
 	}
-	if eventError := logArchiveEvent(databaseTransaction, archiveID, "archived", details, deviceID); eventError != nil {
-		return eventError
+	if err := logArchiveEvent(tx, archiveID, "archived", details, deviceID); err != nil {
+		return err
 	}
-	if commitError := databaseTransaction.Commit(); commitError != nil {
-		return commitError
+	if err := tx.Commit(); err != nil {
+		return err
 	}
+	saved = true
 
-	// The archive now holds the full copy, so the working chunks can go.
-	os.RemoveAll(chunkFolder)
+	os.RemoveAll(chunkDir)
 	if app.chunkIndex != nil {
-		app.chunkIndex.RemoveDir(chunkFolder)
+		app.chunkIndex.RemoveDir(chunkDir)
 	}
 	if app.remoteFileHashes != nil {
 		delete(app.remoteFileHashes, filepath.Clean(filePath))
 	}
-	os.Remove(filepath.Join(app.reconstructedFilesPath, fileName))
+	os.Remove(rebuiltPath)
 	app.scheduleLocalChunkInventoryReport()
 
 	fmt.Println("ARCHIVED:", fileName, "->", archivePath)
+	if captureLive {
+		return nil
+	}
 	if reason == "deleted" {
 		app.notifyArchiveChange("Deleted: " + fileName + " (archived)")
 	} else {
@@ -379,29 +420,48 @@ func (app *App) archiveRemovedFile(filePath string, reason string) error {
 // Rabindra Neupane
 // ArchiveSyncedFile preserves a verified copy before removing one file from Synced Files.
 func (app *App) ArchiveSyncedFile(fileName string) error {
-	// Reject paths so the action can archive only direct files in the workspace.
-	if fileName == "" || fileName == "." || fileName == ".." || filepath.Base(fileName) != fileName {
+	// Validate the selected path and lock the workspace before reading the file.
+	cleanPath, pathError := validateSyncedRelativePath(fileName)
+	if app.syncFolderPath == "" || pathError != nil {
 		return fmt.Errorf("select a valid file name")
 	}
-	filePath := filepath.Join(app.syncFolderPath, fileName)
+	if _, pathError := filepath.Localize(cleanPath); pathError != nil {
+		return fmt.Errorf("select a valid file name: %w", pathError)
+	}
+	app.fileProcessingMutex.Lock()
+	defer app.fileProcessingMutex.Unlock()
+	parent, parentError := archiveWorkspacePath(app.syncFolderPath, filepath.ToSlash(filepath.Dir(cleanPath)))
+	if parentError != nil {
+		return parentError
+	}
+	filePath := filepath.Join(parent, filepath.Base(cleanPath))
 	// Confirm that the selected working file still exists before changing metadata.
-	if _, fileInfoError := os.Stat(filePath); fileInfoError != nil {
+	fileInfo, fileInfoError := os.Lstat(filePath)
+	if fileInfoError != nil {
 		if os.IsNotExist(fileInfoError) {
 			return fmt.Errorf("%s is no longer in Synced Files", fileName)
 		}
 		return fileInfoError
+	} else if !fileInfo.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", cleanPath)
 	}
-	// Serialize with watcher and transfer work so the archive matches a stable local version.
-	app.fileProcessingMutex.Lock()
-	defer app.fileProcessingMutex.Unlock()
 	// Save the verified archive first so a failed archive never removes the working file.
-	if archiveError := app.archiveRemovedFile(filePath, "removed by user"); archiveError != nil {
+	if archiveError := app.archiveRemovedFile(filePath, archiveRemovedByUser); archiveError != nil {
 		return archiveError
 	}
-	// Remove the workspace copy only after the archive transaction succeeded.
-	if removeError := os.Remove(filePath); removeError != nil && !os.IsNotExist(removeError) {
-		return removeError
+	// Keep the workspace file if another program changed it during archiving.
+	currentInfo, statError := os.Lstat(filePath)
+	if statError != nil || !os.SameFile(fileInfo, currentInfo) || fileInfo.Size() != currentInfo.Size() || !fileInfo.ModTime().Equal(currentInfo.ModTime()) {
+		app.notifyArchiveChange("")
+		return fmt.Errorf("%s was archived but changed before removal; check the workspace copy", cleanPath)
 	}
+	// Remove the workspace copy only after the archive transaction succeeded.
+	suppressArchiveForPath(filePath)
+	if removeError := os.Remove(filePath); removeError != nil && !os.IsNotExist(removeError) {
+		app.notifyArchiveChange("")
+		return fmt.Errorf("file was archived but could not be removed: %w", removeError)
+	}
+	app.notifyArchiveChange("Deleted: " + cleanPath + " (archived)")
 	app.emitSystemLog("info", "Archive", "Archived "+fileName+" before removing it from the workspace")
 	return nil
 }
@@ -409,6 +469,7 @@ func (app *App) ArchiveSyncedFile(fileName string) error {
 // clearArchivedMark is called when a file shows up again under the same name,
 // so its record counts as active again. Past archive copies are kept.
 func (app *App) clearArchivedMark(fileName string) {
+	// Skip the update when the metadata database is unavailable.
 	if app.db == nil {
 		return
 	}
@@ -431,6 +492,7 @@ func (app *App) GetArchivedFiles() ([]ArchivedFile, error) {
 
 	archivedFiles := []ArchivedFile{}
 	now := time.Now()
+	// Read each archived entry for the restore list.
 	for rows.Next() {
 		var archivedFile ArchivedFile
 		var matchesOriginal, autoDelete int
@@ -455,12 +517,26 @@ func (app *App) GetArchivedFiles() ([]ArchivedFile, error) {
 // It never overwrites a file: if the name is taken, it restores as
 // "name (restored).ext". It returns the name the file was restored as.
 func (app *App) RestoreArchivedFile(archiveID int64) (string, error) {
-	archivePath, fileName, fileID, storedHash, status, loadError := app.loadArchiveRow(archiveID)
+	archivePath, _, fileID, storedHash, status, reason, loadError := app.loadArchiveRow(archiveID)
 	if loadError != nil {
 		return "", loadError
 	}
 	if status != archiveStatusOK {
 		return "", fmt.Errorf("this copy is %s, so it can't be restored safely", status)
+	}
+	// Restore a folder as one tree using its saved workspace path.
+	if reason == folderArchiveReason {
+		return app.restoreFolderArchive(archiveID, archivePath, fileID, storedHash)
+	}
+
+	// Use the saved relative path so a nested file goes back into its original folder.
+	originalPath, pathError := validateSyncedRelativePath(fileID)
+	if pathError != nil {
+		return "", pathError
+	}
+	parent, parentError := archiveWorkspacePath(app.syncFolderPath, filepath.ToSlash(filepath.Dir(originalPath)))
+	if parentError != nil {
+		return "", parentError
 	}
 
 	// Check the copy one more time right before restoring it.
@@ -472,7 +548,15 @@ func (app *App) RestoreArchivedFile(archiveID int64) (string, error) {
 
 	// Copy to a temporary file first, then move it in with one rename,
 	// so the file watcher only sees the complete file.
-	restoredPath := uniquePath(app.syncFolderPath, fileName, " (restored)")
+	if folderError := os.MkdirAll(parent, 0755); folderError != nil {
+		return "", folderError
+	}
+	restoredPath := uniquePath(parent, filepath.Base(originalPath), " (restored)")
+	restoredRelativePath, relativeError := filepath.Rel(app.syncFolderPath, restoredPath)
+	if relativeError != nil {
+		return "", relativeError
+	}
+	restoredName := filepath.ToSlash(restoredRelativePath)
 	temporaryPath := filepath.Join(app.archiveFolderPath(), "restoring-"+strconv.FormatInt(archiveID, 10))
 	if _, _, copyError := copyFileWithHash(archivePath, temporaryPath); copyError != nil {
 		os.Remove(temporaryPath)
@@ -482,6 +566,7 @@ func (app *App) RestoreArchivedFile(archiveID int64) (string, error) {
 	restoredPathsMutex.Lock()
 	restoredPaths[restoredPath] = true
 	restoredPathsMutex.Unlock()
+	// Move the staged copy into the workspace once it is ready.
 	if renameError := os.Rename(temporaryPath, restoredPath); renameError != nil {
 		wasJustRestored(restoredPath)
 		os.Remove(temporaryPath)
@@ -491,11 +576,10 @@ func (app *App) RestoreArchivedFile(archiveID int64) (string, error) {
 	// The file is back in Synced Files, so the archive copy is no longer needed.
 	os.Chmod(archivePath, 0644)
 	os.Remove(archivePath)
-	restoredName := filepath.Base(restoredPath)
 	app.db.Exec("UPDATE archived_files SET status = ?, restored_as = ?, finished_at = ? WHERE id = ?",
 		archiveStatusRestored, restoredName, time.Now().UTC().Format(time.RFC3339), archiveID)
-	if restoredName == fileName {
-		app.clearArchivedMark(fileID)
+	if restoredName == originalPath {
+		app.clearArchivedMark(originalPath)
 	}
 	app.logArchiveEventNow(archiveID, "restored", "Restored as "+restoredName)
 	app.notifyArchiveChange("Restored: " + restoredName)
@@ -506,7 +590,8 @@ func (app *App) RestoreArchivedFile(archiveID int64) (string, error) {
 // DeleteArchivedFilePermanently deletes an archived copy, but only after
 // the retention period has ended. The database record is kept.
 func (app *App) DeleteArchivedFilePermanently(archiveID int64) error {
-	archivePath, fileName, _, _, status, loadError := app.loadArchiveRow(archiveID)
+	// Load the archive copy and its retention status before removing it.
+	archivePath, fileName, _, _, status, _, loadError := app.loadArchiveRow(archiveID)
 	if loadError != nil {
 		return loadError
 	}
@@ -525,6 +610,7 @@ func (app *App) DeleteArchivedFilePermanently(archiveID int64) error {
 // removeArchivedCopy deletes the copy on disk and marks the record as deleted.
 // The database row and its history are kept.
 func (app *App) removeArchivedCopy(archiveID int64, archivePath string, fileName string, event string, details string) error {
+	// Restore write permission before removing the protected copy.
 	os.Chmod(archivePath, 0644)
 	if removeError := os.Remove(archivePath); removeError != nil && !os.IsNotExist(removeError) {
 		return removeError
@@ -539,6 +625,7 @@ func (app *App) removeArchivedCopy(archiveID int64, archivePath string, fileName
 
 // GetArchiveSettings returns the auto-delete choice for the Settings window.
 func (app *App) GetArchiveSettings() ArchiveSettings {
+	// Read the stored retention preference or fall back to its default.
 	return ArchiveSettings{AutoDeleteDays: app.getAppSetting(archiveAutoDeleteSettingKey, archiveAutoDeleteDefault)}
 }
 
@@ -547,91 +634,88 @@ func (app *App) GetArchiveSettings() ArchiveSettings {
 // A shorter period only applies to files archived from now on, so nothing
 // is ever deleted earlier than the user was told.
 func (app *App) SaveArchiveSettings(autoDeleteDays string) error {
-	newDays, validChoice := archiveAutoDeleteChoices[autoDeleteDays]
-	if !validChoice {
+	days, ok := archiveAutoDeleteChoices[autoDeleteDays]
+	if !ok {
 		return fmt.Errorf("unknown archive setting %q", autoDeleteDays)
 	}
 	if app.db == nil {
 		return fmt.Errorf("database is not ready")
 	}
-	if _, saveError := app.db.Exec(`INSERT INTO app_settings (key, value) VALUES (?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, archiveAutoDeleteSettingKey, autoDeleteDays); saveError != nil {
-		return saveError
+	if _, err := app.db.Exec(`INSERT INTO app_settings (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, archiveAutoDeleteSettingKey, autoDeleteDays); err != nil {
+		return err
 	}
 
-	if newDays == 0 {
-		// Off: nothing in the archive is deleted automatically any more.
+	if days == 0 {
 		app.db.Exec("UPDATE archived_files SET auto_delete = 0 WHERE status IN (?, ?, ?)",
 			archiveStatusOK, archiveStatusChanged, archiveStatusMissing)
 	} else {
-		// Push auto-delete dates later when the new period is longer. Files that
-		// were kept with Off stay kept, because switching from Off is shorter.
-		rows, queryError := app.db.Query("SELECT id, archived_at, retain_until FROM archived_files WHERE auto_delete = 1 AND status IN (?, ?, ?)",
+		rows, err := app.db.Query("SELECT id, archived_at, retain_until FROM archived_files WHERE auto_delete = 1 AND status IN (?, ?, ?)",
 			archiveStatusOK, archiveStatusChanged, archiveStatusMissing)
-		if queryError != nil {
-			return queryError
+		if err != nil {
+			return err
 		}
-		type extension struct {
-			id          int64
+		type retentionBump struct {
+			rowID       int64
 			retainUntil string
 		}
-		var extensions []extension
+		var bumps []retentionBump
 		for rows.Next() {
-			var archiveID int64
-			var archivedAtText, retainUntilText string
-			if rows.Scan(&archiveID, &archivedAtText, &retainUntilText) != nil {
+			var rowID int64
+			var archivedStr, retainStr string
+			if rows.Scan(&rowID, &archivedStr, &retainStr) != nil {
 				continue
 			}
-			archivedAt, _ := time.Parse(time.RFC3339, archivedAtText)
-			currentUntil, _ := time.Parse(time.RFC3339, retainUntilText)
-			if newUntil := archivedAt.Add(time.Duration(newDays) * 24 * time.Hour); newUntil.After(currentUntil) {
-				extensions = append(extensions, extension{archiveID, newUntil.UTC().Format(time.RFC3339)})
+			archivedAt, _ := time.Parse(time.RFC3339, archivedStr)
+			prevUntil, _ := time.Parse(time.RFC3339, retainStr)
+			if extended := archivedAt.Add(time.Duration(days) * 24 * time.Hour); extended.After(prevUntil) {
+				bumps = append(bumps, retentionBump{rowID, extended.UTC().Format(time.RFC3339)})
 			}
 		}
-		if rowIterationError := rows.Err(); rowIterationError != nil {
+		if iterErr := rows.Err(); iterErr != nil {
 			rows.Close()
-			return rowIterationError
+			return iterErr
 		}
 		rows.Close()
-		for _, longer := range extensions {
-			app.db.Exec("UPDATE archived_files SET retain_until = ? WHERE id = ?", longer.retainUntil, longer.id)
+		for _, item := range bumps {
+			app.db.Exec("UPDATE archived_files SET retain_until = ? WHERE id = ?", item.retainUntil, item.rowID)
 		}
 	}
 	app.notifyArchiveChange("")
 	return nil
 }
 
-// cleanUpExpiredArchives deletes copies whose auto-delete date has passed.
+// cleanUpExpiredArchives purges archived copies past their auto-delete deadline.
 func (app *App) cleanUpExpiredArchives() {
 	if app.db == nil {
 		return
 	}
-	rows, queryError := app.db.Query(`SELECT id, archive_path, file_name FROM archived_files
+	rows, err := app.db.Query(`SELECT id, archive_path, file_name FROM archived_files
 		WHERE auto_delete = 1 AND status IN (?, ?, ?) AND retain_until <= ?`,
 		archiveStatusOK, archiveStatusChanged, archiveStatusMissing, time.Now().UTC().Format(time.RFC3339))
-	if queryError != nil {
-		fmt.Println("Archive cleanup error:", queryError)
+	if err != nil {
+		fmt.Println("Archive cleanup error:", err)
 		return
 	}
-	type expiredCopy struct {
-		id                    int64
-		archivePath, fileName string
+	type staleArchive struct {
+		rowID     int64
+		path, name string
 	}
-	var expiredCopies []expiredCopy
+	var stale []staleArchive
 	for rows.Next() {
-		var copyRow expiredCopy
-		if rows.Scan(&copyRow.id, &copyRow.archivePath, &copyRow.fileName) == nil {
-			expiredCopies = append(expiredCopies, copyRow)
+		var entry staleArchive
+		if rows.Scan(&entry.rowID, &entry.path, &entry.name) == nil {
+			stale = append(stale, entry)
 		}
 	}
-	if rowIterationError := rows.Err(); rowIterationError != nil {
-		fmt.Println("Archive cleanup error:", rowIterationError)
+	if iterErr := rows.Err(); iterErr != nil {
+		fmt.Println("Archive cleanup error:", iterErr)
 		rows.Close()
 		return
 	}
 	rows.Close()
-	for _, copyRow := range expiredCopies {
-		app.removeArchivedCopy(copyRow.id, copyRow.archivePath, copyRow.fileName, "auto-deleted", "Deleted automatically after the archive period")
+	for _, entry := range stale {
+		app.removeArchivedCopy(entry.rowID, entry.path, entry.name, "auto-deleted", "Deleted automatically after the archive period")
 	}
 }
 
@@ -661,6 +745,7 @@ func (app *App) runArchiveMaintenance(stopSignal <-chan struct{}) {
 
 // getAppSetting reads one saved setting, or returns the default.
 func (app *App) getAppSetting(key string, defaultValue string) string {
+	// Use the default if the settings database is unavailable.
 	if app.db == nil {
 		return defaultValue
 	}
@@ -700,6 +785,7 @@ func (app *App) CheckArchive() (ArchiveCheckSummary, error) {
 	}
 	rows.Close()
 
+	// Check the stored bytes for each archive entry.
 	for _, row := range archiveRows {
 		newStatus := archiveStatusOK
 		currentHash, hashError := hashStoredFile(row.archivePath)
@@ -729,12 +815,13 @@ func (app *App) CheckArchive() (ArchiveCheckSummary, error) {
 }
 
 // loadArchiveRow reads the fields needed to restore or delete a copy.
-func (app *App) loadArchiveRow(archiveID int64) (archivePath, fileName, fileID, contentHash, status string, loadError error) {
+func (app *App) loadArchiveRow(archiveID int64) (archivePath, fileName, fileID, contentHash, status, reason string, loadError error) {
+	// Check for an open database before reading a saved archive entry.
 	if app.db == nil {
-		return "", "", "", "", "", fmt.Errorf("database is not ready")
+		return "", "", "", "", "", "", fmt.Errorf("database is not ready")
 	}
-	loadError = app.db.QueryRow("SELECT archive_path, file_name, file_id, content_hash, status FROM archived_files WHERE id = ?",
-		archiveID).Scan(&archivePath, &fileName, &fileID, &contentHash, &status)
+	loadError = app.db.QueryRow("SELECT archive_path, file_name, file_id, content_hash, status, reason FROM archived_files WHERE id = ?",
+		archiveID).Scan(&archivePath, &fileName, &fileID, &contentHash, &status, &reason)
 	if loadError == sql.ErrNoRows {
 		loadError = fmt.Errorf("archived file not found")
 	}
@@ -743,18 +830,21 @@ func (app *App) loadArchiveRow(archiveID int64) (archivePath, fileName, fileID, 
 
 // updateArchiveStatus saves a new integrity status and logs it.
 func (app *App) updateArchiveStatus(archiveID int64, status string, details string) {
+	// Save the new status and record why it changed.
 	app.db.Exec("UPDATE archived_files SET status = ? WHERE id = ?", status, archiveID)
 	app.logArchiveEventNow(archiveID, status, details)
 }
 
 // logArchiveEventNow writes one history row outside a transaction.
 func (app *App) logArchiveEventNow(archiveID int64, event string, details string) {
+	// Record an archive event immediately for this device.
 	app.db.Exec("INSERT INTO archive_events (archived_file_id, event, details, device_id, created_at) VALUES (?,?,?,?,?)",
 		archiveID, event, details, app.localDeviceID(), time.Now().UTC().Format(time.RFC3339))
 }
 
 // logArchiveEvent writes one history row inside an open transaction.
 func logArchiveEvent(databaseTransaction *sql.Tx, archiveID int64, event string, details string, deviceID string) error {
+	// Add the event to the caller's transaction so it commits with the archive change.
 	_, insertError := databaseTransaction.Exec("INSERT INTO archive_events (archived_file_id, event, details, device_id, created_at) VALUES (?,?,?,?,?)",
 		archiveID, event, details, deviceID, time.Now().UTC().Format(time.RFC3339))
 	return insertError
@@ -763,6 +853,7 @@ func logArchiveEvent(databaseTransaction *sql.Tx, archiveID int64, event string,
 // notifyArchiveChange tells the frontend to refresh the archive, and adds one
 // line to Recent Activity when there is a message.
 func (app *App) notifyArchiveChange(message string) {
+	// Emit updates only when the app has a runtime context.
 	if app.ctx == nil {
 		return
 	}
@@ -820,6 +911,7 @@ func writeChunksInOrder(chunkFolder string, output io.Writer) (int64, string, er
 
 // copyFileWithHash copies a file and returns its size and SHA-256.
 func copyFileWithHash(sourcePath string, destinationPath string) (int64, string, error) {
+	// Open the source before creating the copy and hashing its bytes.
 	sourceFile, openError := os.Open(sourcePath)
 	if openError != nil {
 		return 0, "", openError
@@ -874,6 +966,7 @@ func uniquePath(folder string, fileName string, label ...string) string {
 
 // boolToInt stores a true/false value in SQLite.
 func boolToInt(value bool) int {
+	// Map the boolean to the integer stored in SQLite.
 	if value {
 		return 1
 	}

@@ -17,14 +17,23 @@ import (
 )
 
 const (
+	// Identify the device claiming to have signed a request.
 	deviceIDHeader       = "X-FileSync-Device-ID"
+	// Carry the request time used to check freshness.
 	timestampHeader      = "X-FileSync-Timestamp"
+	// Carry the unique value used to reject repeated requests.
 	nonceHeader          = "X-FileSync-Nonce"
+	// Carry the proof that a device signed the request.
 	signatureHeader      = "X-FileSync-Signature"
+	// Allow a small difference between the devices' clocks.
 	requestTimeSkew      = 30 * time.Second
+	// Keep used nonce values until they can no longer be reused.
 	nonceLifetime        = 2 * time.Minute
+	// Limit how long a coordinator pairing code stays active.
 	pairingLifetime      = 2 * time.Minute
+	// Count failures within five minutes of the first attempt.
 	pairingFailureWindow = 5 * time.Minute
+	// Block further pairing attempts for five minutes after too many failures.
 	pairingBlockDuration = 5 * time.Minute
 )
 
@@ -83,118 +92,109 @@ func requestSignaturePayload(method string, requestURI string, timestamp string,
 }
 
 // Rabindra Neupane
-// signCoordinatorRequest proves that a request came from a device holding its secret.
-func signCoordinatorRequest(request *http.Request, body []byte, deviceID string, registrationKey string) error {
-	// Decode the saved secret before using it as the HMAC key.
-	secret, secretDecodingError := hex.DecodeString(registrationKey)
-	if secretDecodingError != nil || len(secret) != 16 {
+// signCoordinatorRequest attaches HMAC-SHA256 authentication headers using the node's registration secret.
+func signCoordinatorRequest(req *http.Request, body []byte, deviceID string, regKey string) error {
+	secretBytes, err := hex.DecodeString(regKey)
+	if err != nil || len(secretBytes) != 16 {
 		return fmt.Errorf("invalid local registration secret")
 	}
-	// Create a fresh timestamp and nonce for replay protection.
-	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
-	nonce, nonceGenerationError := newDeviceToken()
-	if nonceGenerationError != nil {
-		return nonceGenerationError
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	nonce, err := newDeviceToken()
+	if err != nil {
+		return err
 	}
-	// Sign the request method, path, time, nonce, and body hash.
-	signature := hmac.New(sha256.New, secret)
-	signature.Write(requestSignaturePayload(request.Method, request.URL.RequestURI(), timestamp, nonce, body))
-	request.Header.Set(deviceIDHeader, deviceID)
-	request.Header.Set(timestampHeader, timestamp)
-	request.Header.Set(nonceHeader, nonce)
-	request.Header.Set(signatureHeader, hex.EncodeToString(signature.Sum(nil)))
+	mac := hmac.New(sha256.New, secretBytes)
+	mac.Write(requestSignaturePayload(req.Method, req.URL.RequestURI(), ts, nonce, body))
+	req.Header.Set(deviceIDHeader, deviceID)
+	req.Header.Set(timestampHeader, ts)
+	req.Header.Set(nonceHeader, nonce)
+	req.Header.Set(signatureHeader, hex.EncodeToString(mac.Sum(nil)))
 	return nil
 }
 
 // Rabindra Neupane
-// verifyRequestSignature validates the HMAC and rejects stale request timestamps.
-func verifyRequestSignature(request *http.Request, body []byte, registrationKey string) error {
-	// Read and validate the timestamp supplied by the sender.
-	timestampText := request.Header.Get(timestampHeader)
-	timestampValue, timestampParsingError := strconv.ParseInt(timestampText, 10, 64)
-	if timestampParsingError != nil {
+// verifyRequestSignature checks request freshness, nonce/signature format, and constant-time HMAC equality.
+func verifyRequestSignature(req *http.Request, body []byte, regKey string) error {
+	tsStr := req.Header.Get(timestampHeader)
+	tsUnix, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil {
 		return fmt.Errorf("missing or invalid authentication timestamp")
 	}
-	requestTime := time.Unix(timestampValue, 0)
-	if time.Since(requestTime) > requestTimeSkew || time.Until(requestTime) > requestTimeSkew {
+	issuedAt := time.Unix(tsUnix, 0)
+	if time.Since(issuedAt) > requestTimeSkew || time.Until(issuedAt) > requestTimeSkew {
 		return fmt.Errorf("authentication timestamp is outside the allowed window")
 	}
-	// Validate the random nonce and supplied signature format.
-	nonce := request.Header.Get(nonceHeader)
-	providedSignature, signatureDecodingError := hex.DecodeString(request.Header.Get(signatureHeader))
-	if len(nonce) != 32 || signatureDecodingError != nil || len(providedSignature) != sha256.Size {
+
+	nonce := req.Header.Get(nonceHeader)
+	sigBytes, sigErr := hex.DecodeString(req.Header.Get(signatureHeader))
+	if len(nonce) != 32 || sigErr != nil || len(sigBytes) != sha256.Size {
 		return fmt.Errorf("missing or invalid authentication signature")
 	}
-	// Decode the device secret and calculate the expected signature.
-	secret, secretDecodingError := hex.DecodeString(registrationKey)
-	if secretDecodingError != nil || len(secret) != 16 {
+
+	secretBytes, keyErr := hex.DecodeString(regKey)
+	if keyErr != nil || len(secretBytes) != 16 {
 		return fmt.Errorf("invalid registered device secret")
 	}
-	expectedSignature := hmac.New(sha256.New, secret)
-	expectedSignature.Write(requestSignaturePayload(request.Method, request.URL.RequestURI(), timestampText, nonce, body))
-	// Compare signatures in constant time to avoid leaking partial matches.
-	if !hmac.Equal(providedSignature, expectedSignature.Sum(nil)) {
+	expected := hmac.New(sha256.New, secretBytes)
+	expected.Write(requestSignaturePayload(req.Method, req.URL.RequestURI(), tsStr, nonce, body))
+	if !hmac.Equal(sigBytes, expected.Sum(nil)) {
 		return fmt.Errorf("request authentication failed")
 	}
 	return nil
 }
 
 // Rabindra Neupane
-// rememberRequestNonce rejects a valid signed request when its nonce was already used.
+// rememberRequestNonce records a single-use nonce until expiry to prevent replay attacks.
 func (registry *DeviceRegistry) rememberRequestNonce(principal string, nonce string) error {
-	// Lock the replay cache while pruning and adding entries.
 	registry.mutex.Lock()
 	defer registry.mutex.Unlock()
+
 	now := time.Now()
-	for nonceKey, expiry := range registry.usedNonces {
-		if !expiry.After(now) {
-			delete(registry.usedNonces, nonceKey)
+	for k, exp := range registry.usedNonces {
+		if !exp.After(now) {
+			delete(registry.usedNonces, k)
 		}
 	}
-	// Reject an exact device-and-nonce pair that is still active.
-	nonceKey := principal + ":" + nonce
-	if _, alreadyUsed := registry.usedNonces[nonceKey]; alreadyUsed {
+	cacheKey := principal + ":" + nonce
+	if _, seen := registry.usedNonces[cacheKey]; seen {
 		return fmt.Errorf("authentication nonce was already used")
 	}
-	registry.usedNonces[nonceKey] = now.Add(nonceLifetime)
+	registry.usedNonces[cacheKey] = now.Add(nonceLifetime)
 	return nil
 }
 
 // Rabindra Neupane
-// authenticateRegisteredRequest verifies a signed request from an existing device
-// and requires a matching, authorized mTLS client certificate when served over TLS.
-func (registry *DeviceRegistry) authenticateRegisteredRequest(request *http.Request, body []byte, expectedDeviceID string) (string, error) {
-	// Require the authenticated header identity to match body data when supplied.
-	deviceID := request.Header.Get(deviceIDHeader)
-	if deviceID == "" || (expectedDeviceID != "" && deviceID != expectedDeviceID) {
+// authenticateRegisteredRequest validates mTLS identity, revocation status, HMAC signature, and nonce uniqueness.
+func (registry *DeviceRegistry) authenticateRegisteredRequest(req *http.Request, body []byte, expectedDeviceID string) (string, error) {
+	devID := req.Header.Get(deviceIDHeader)
+	if devID == "" || (expectedDeviceID != "" && devID != expectedDeviceID) {
 		return "", fmt.Errorf("registered device identity does not match the request")
 	}
-	// Bind the request to the matching client certificate when served over TLS.
-	if certificateDeviceID, certificateValid := VerifiedPeerDeviceID(request); !certificateValid || certificateDeviceID != deviceID {
+	if certDevID, ok := VerifiedPeerDeviceID(req); !ok || certDevID != devID {
 		return "", &coordinatorError{Code: coordinatorErrorAuthentication, Message: "valid mutual TLS client certificate matching deviceId is required", StatusCode: http.StatusUnauthorized}
 	}
-	// Reject explicitly revoked devices right away.
-	var revokedCount int
-	if revokedCheckError := registry.database.QueryRowContext(request.Context(), "SELECT COUNT(*) FROM revoked_devices WHERE device_id=?", deviceID).Scan(&revokedCount); revokedCheckError == nil && revokedCount > 0 {
+
+	var revoked int
+	if err := registry.database.QueryRowContext(req.Context(), "SELECT COUNT(*) FROM revoked_devices WHERE device_id=?", devID).Scan(&revoked); err == nil && revoked > 0 {
 		return "", &coordinatorError{Code: coordinatorErrorDeviceRevoked, Message: "device registration was removed; pair again", StatusCode: http.StatusUnauthorized}
 	}
-	// Find the secret assigned to this registered device.
-	var registrationKey string
-	registrationLookupError := registry.database.QueryRowContext(request.Context(), "SELECT registration_key FROM device_registry WHERE device_id=?", deviceID).Scan(&registrationKey)
-	if registrationLookupError == sql.ErrNoRows {
+
+	var regKey string
+	lookupErr := registry.database.QueryRowContext(req.Context(), "SELECT registration_key FROM device_registry WHERE device_id=?", devID).Scan(&regKey)
+	switch {
+	case lookupErr == sql.ErrNoRows:
 		return "", &coordinatorError{Code: coordinatorErrorDeviceRevoked, Message: "device registration was removed; pair again", StatusCode: http.StatusUnauthorized}
-	}
-	if registrationLookupError != nil {
+	case lookupErr != nil:
 		return "", &coordinatorError{Code: coordinatorErrorUnavailable, Message: "coordinator could not read device registration", StatusCode: http.StatusServiceUnavailable}
 	}
-	// Verify the signature before recording the nonce.
-	if signatureVerificationError := verifyRequestSignature(request, body, registrationKey); signatureVerificationError != nil {
-		return "", &coordinatorError{Code: coordinatorErrorAuthentication, Message: signatureVerificationError.Error(), StatusCode: http.StatusUnauthorized}
+
+	if err := verifyRequestSignature(req, body, regKey); err != nil {
+		return "", &coordinatorError{Code: coordinatorErrorAuthentication, Message: err.Error(), StatusCode: http.StatusUnauthorized}
 	}
-	if nonceRecordingError := registry.rememberRequestNonce(deviceID, request.Header.Get(nonceHeader)); nonceRecordingError != nil {
-		return "", &coordinatorError{Code: coordinatorErrorAuthentication, Message: nonceRecordingError.Error(), StatusCode: http.StatusUnauthorized}
+	if err := registry.rememberRequestNonce(devID, req.Header.Get(nonceHeader)); err != nil {
+		return "", &coordinatorError{Code: coordinatorErrorAuthentication, Message: err.Error(), StatusCode: http.StatusUnauthorized}
 	}
-	return deviceID, nil
+	return devID, nil
 }
 
 // Rabindra Neupane

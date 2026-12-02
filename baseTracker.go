@@ -8,49 +8,40 @@ import (
 )
 
 // Rabindra Neupane
-// HashFileOnDisk returns the current complete-file hash from disk.
-// Missing files return an empty value, while empty files still have a SHA-256 hash.
+// HashFileOnDisk computes the SHA-256 hex digest of a file on disk,
+// returning "" without error when the path does not exist.
 func HashFileOnDisk(path string) (string, error) {
-	// Create the hash from the file's current bytes.
-	fileHash, fileHashingError := hashStoredFile(path)
-	// Treat a missing file as absent content for conflict decisions.
-	if os.IsNotExist(fileHashingError) {
+	digest, err := hashStoredFile(path)
+	if os.IsNotExist(err) {
 		return "", nil
 	}
-	return fileHash, fileHashingError
+	return digest, err
 }
 
 // Rabindra Neupane
-// Returns the hash both devices last agreed on for this file.
-// Returns "" if the file has never been synced, or isn't in the database.
+// GetBaseHash reads the last_synced_hash shared between peers, or "" if untracked.
 func GetBaseHash(db *sql.DB, fileID string) (string, error) {
-
-	// NullString handles NULL, which means "never synced"
-	var baseHash sql.NullString
-	baseHashQueryError := db.QueryRow(
+	var stored sql.NullString
+	err := db.QueryRow(
 		"SELECT last_synced_hash FROM files WHERE id = ?", fileID,
-	).Scan(&baseHash)
+	).Scan(&stored)
 
-	if baseHashQueryError == sql.ErrNoRows {
+	switch {
+	case err == sql.ErrNoRows:
 		return "", nil
+	case err != nil:
+		return "", err
+	default:
+		return stored.String, nil
 	}
-	if baseHashQueryError != nil {
-		return "", baseHashQueryError
-	}
-
-	// A NULL value becomes "" here
-	return baseHash.String, nil
 }
 
 // Rabindra Neupane
-// Saves the hash both devices now agree on, after a successful sync.
-// The sender calls this after sending a file, and the receiver after accepting it.
+// SetBaseHash updates the agreed last_synced_hash for a file after a completed sync.
 func SetBaseHash(db *sql.DB, fileID string, agreedHash string) error {
-	// Save the whole-file hash that both devices now share.
-	_, baseHashUpdateError := db.Exec(
+	_, err := db.Exec(
 		"UPDATE files SET last_synced_hash = ? WHERE id = ?",
 		agreedHash, fileID,
 	)
-	// Return the database update result to the sync workflow.
-	return baseHashUpdateError
+	return err
 }

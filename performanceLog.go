@@ -43,11 +43,13 @@ var conflictMetricsHeader = []string{"time", "file", "file_size_bytes", "decisio
 
 // performanceLogFolder returns the runtime metrics folder beside Synced Files.
 func (app *App) performanceLogFolder() string {
+	// Keep performance logs beside the watched folder.
 	return filepath.Join(filepath.Dir(app.syncFolderPath), "Performance Logs")
 }
 
 // appendCSVRow safely adds one row and writes the header if the file is new.
 func appendCSVRow(logFilePath string, header []string, row []string) error {
+	// Keep concurrent metric writers from interleaving CSV rows.
 	performanceLogMutex.Lock()
 	defer performanceLogMutex.Unlock()
 
@@ -81,6 +83,7 @@ func appendCSVRow(logFilePath string, header []string, row []string) error {
 
 // formatMilliseconds renders a duration with three decimal places.
 func formatMilliseconds(duration time.Duration) string {
+	// Convert microseconds to milliseconds while keeping three decimal places.
 	return strconv.FormatFloat(float64(duration.Microseconds())/1000, 'f', 3, 64)
 }
 
@@ -120,6 +123,7 @@ func (app *App) logSyncMetrics(metrics SyncMetrics) {
 
 // metadataSizeBytes measures the encoded FileMetadata sent for a sync.
 func metadataSizeBytes(metadata network.FileMetadata) int64 {
+	// Encode the metadata to measure its size as it is sent.
 	encodedMetadata, encodingError := json.Marshal(metadata)
 	if encodingError != nil {
 		return 0
@@ -129,6 +133,7 @@ func metadataSizeBytes(metadata network.FileMetadata) int64 {
 
 // folderSizeBytes adds up the sizes of regular files inside a folder.
 func folderSizeBytes(folderPath string) int64 {
+	// Add file sizes as the walk visits each entry under the folder.
 	var totalBytes int64
 	_ = filepath.WalkDir(folderPath, func(_ string, entry os.DirEntry, walkError error) error {
 		if walkError != nil || entry.IsDir() {
@@ -152,6 +157,7 @@ func (app *App) recordSyncPerformance(fileName string, wholeFile bool, fileSizeB
 	}
 	syncOutcome := "synced"
 	chunksSent, chunkBytesSent := 0, int64(0)
+	// Record failures and conflicts separately from completed syncs.
 	switch {
 	case syncError != nil || syncResult == nil:
 		syncOutcome = "failed"
@@ -182,6 +188,7 @@ func (app *App) recordSyncPerformance(fileName string, wholeFile bool, fileSizeB
 
 // startConflictCheckTimer records how long one conflict decision takes.
 func (app *App) startConflictCheckTimer(fileName string, fileSizeBytes int64) func(ConflictDecision) {
+	// Capture the start time before conflict detection begins.
 	checkStart := time.Now()
 	return func(decision ConflictDecision) {
 		row := []string{

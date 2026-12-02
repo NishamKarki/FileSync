@@ -13,6 +13,7 @@
 }
 
 /* ---------- Top Conflict Banner ---------- */
+/* Dim and blur the workspace behind the conflict surface. */
 /* blur the whole app so nothing else can be clicked until the user picks Take action or Review later */
 .conflict-backdrop {
     position: fixed;
@@ -23,10 +24,12 @@
 }
 /* make sure hidden really hides these two */
 .conflict-backdrop[hidden],
+/* Keep inactive conflict elements out of the layout. */
 .conflict-done[hidden] {
     display: none;
 }
 
+/* Put the notification above the workspace so a new conflict is visible. */
 /* CONFLICT DETECTED box, sits at the top center. red line on top so it gets noticed */
 .conflict-banner {
     position: absolute;
@@ -78,6 +81,7 @@
 }
 
 /* ---------- Native <dialog> Modal ---------- */
+/* Keep the conflict dialog within the desktop window. */
 /* the conflict popup. native dialog like the archive one, so esc and focus just work */
 .conflict-dialog {
     width: min(820px, calc(100vw - 32px));
@@ -155,6 +159,7 @@
     background: rgba(255, 255, 255, 0.06);
 }
 
+/* Scroll the conflict body while leaving the top bar visible. */
 /* main part of the popup, scrolls if the window is small */
 .conflict-panel-body {
     overflow: auto;
@@ -270,6 +275,7 @@
 }
 
 /* Both versions side by side */
+/* Compare the local and incoming versions side by side. */
 .conflict-versions {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -306,6 +312,7 @@
     font-size: 12px;
     font-variant-numeric: tabular-nums;
 }
+/* Keep preview text readable without widening the version card. */
 /* first few lines of a text file. pre-wrap keeps the line breaks */
 .conflict-preview {
     margin: 10px 0 0;
@@ -327,6 +334,7 @@
 }
 
 /* Choice rows */
+/* Group the resolution choices below the version comparison. */
 .conflict-choices {
     margin-top: 12px;
     overflow: hidden;

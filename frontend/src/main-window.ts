@@ -260,6 +260,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                 </section>
                 <div id="workspace-activity-anchor"></div>
                 <section id="sync-destination-section" class="sync-destination-section">
+                    <div id="transfer-progress-list" class="transfer-progress-list" role="region" aria-label="Outgoing file transfers" tabindex="0" hidden>
                     <div id="transfer-progress-panel" class="transfer-progress-panel" hidden>
                         <div class="transfer-progress-copy">
                             <strong id="transfer-progress-title">Preparing transfer</strong>
@@ -272,6 +273,8 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                             <button id="pause-transfer-button" class="dock-secondary-action" type="button">Pause</button>
                             <button id="cancel-transfer-button" class="dock-danger-action" type="button">Cancel</button>
                         </div>
+                    </div>
+                    <div id="queued-transfer-cards" class="queued-transfer-cards"></div>
                     </div>
                     <div class="destination-heading">
                         <span id="selected-file-count" class="selection-pill">0 files selected</span>
@@ -436,9 +439,13 @@ mountIcon('#file-search-icon', Search, { size: 14 });
 mountIcon('#refresh-files-icon', RefreshCw, { size: 15 });
 mountIcon('#file-filter-icon', SlidersHorizontal, { size: 14 });
 
+// Find the activity card that moves between desktop and compact layouts.
 const liveActivityCard = document.getElementById('live-activity-card');
+// Find where activity belongs when the workspace is narrow.
 const workspaceActivityAnchor = document.getElementById('workspace-activity-anchor');
+// Find the sidebar card that sits below activity on desktop.
 const localNodeCard = document.querySelector<HTMLElement>('.local-node-card');
+// Use the compact-layout breakpoint to place the activity card.
 const responsiveActivityMediaQuery = window.matchMedia('(max-width: 720px)');
 
 // placeLiveActivity keeps activity in the sidebar on desktop and in the workspace on compact layouts.
@@ -458,6 +465,7 @@ responsiveActivityMediaQuery.addEventListener('change', placeLiveActivity);
 
 type DashboardTab = 'sync' | 'connections';
 
+// Map each workspace tab to its panel and header text.
 const dashboardTabConfig: Record<DashboardTab, { tabID: string; panelID: string; title: string; subtitle: string }> = {
     sync: {
         tabID: 'sync-dashboard-tab',
@@ -476,9 +484,13 @@ const dashboardTabConfig: Record<DashboardTab, { tabID: string; panelID: string;
 // Rabindra Neupane
 // Switches between the Sync Workspace and Connections panels and updates tab accessibility state.
 function showDashboardTab(selectedTab: DashboardTab) {
+    // Update the visible panel and its corresponding tab together.
     for (const [tabKey, config] of Object.entries(dashboardTabConfig) as [DashboardTab, typeof dashboardTabConfig[DashboardTab]][]) {
+        // Check whether this tab is the one the user selected.
         const isActive = tabKey === selectedTab;
+        // Find the navigation button to update its selected state.
         const tabButton = document.getElementById(config.tabID);
+        // Find the panel controlled by the navigation button.
         const panel = document.getElementById(config.panelID);
         if (panel) panel.hidden = !isActive;
         if (tabButton) {
@@ -486,9 +498,12 @@ function showDashboardTab(selectedTab: DashboardTab) {
             tabButton.setAttribute('aria-selected', String(isActive));
         }
     }
+    // Read the header labels for the newly active tab.
     const activeConfig = dashboardTabConfig[selectedTab];
+    // Find the workspace heading to display the active view.
     const workspaceTitleElement = document.getElementById('workspace-title');
     if (workspaceTitleElement) workspaceTitleElement.textContent = activeConfig.title;
+    // Find the subtitle that describes the active workspace.
     const workspaceSubtitleElement = document.getElementById('workspace-subtitle');
     if (workspaceSubtitleElement) workspaceSubtitleElement.textContent = activeConfig.subtitle;
 }
@@ -503,6 +518,7 @@ function openLocalNodeSettings() {
     showDashboardTab('connections');
     // Choose the role reported by the backend instead of a pending unsaved UI selection.
     const roleInput = document.querySelector<HTMLInputElement>(ownDeviceIsCoordinator ? '#coordinator-mode' : '#client-mode');
+    // Find the selected role's card so it can be brought into view.
     const roleCard = roleInput?.closest<HTMLElement>('.role-card');
     // Scroll the selected role into view and briefly highlight it for orientation.
     window.requestAnimationFrame(() => {
@@ -521,8 +537,11 @@ localNodeCard?.addEventListener('keydown', (keyEvent: KeyboardEvent) => {
     openLocalNodeSettings();
 });
 
+// Find the splitter used to resize the sidebar.
 const sidebarResizeHandle = document.getElementById('sidebar-resize-handle');
+// Keep the sidebar wide enough for navigation controls.
 const minimumSidebarWidth = 200;
+// Leave usable room for the main workspace.
 const maximumSidebarWidth = 380;
 
 // Stores the preferred sidebar width so the desktop layout stays familiar after a restart.
@@ -543,7 +562,9 @@ sidebarResizeHandle?.addEventListener('pointerdown', pointerEvent => {
     // Track pointer movement until the mouse or finger is released.
     sidebarResizeHandle.setPointerCapture(pointerEvent.pointerId);
     document.body.classList.add('is-resizing-sidebar');
+    // Use the pointer position to update the sidebar width during the drag.
     const resizeSidebar = (moveEvent: PointerEvent) => setSidebarWidth(moveEvent.clientX);
+    // Release the resize listeners when the drag ends.
     const stopResizingSidebar = () => {
         document.body.classList.remove('is-resizing-sidebar');
         sidebarResizeHandle.removeEventListener('pointermove', resizeSidebar);
@@ -559,6 +580,7 @@ sidebarResizeHandle?.addEventListener('keydown', (keyEvent: KeyboardEvent) => {
     // Support precise keyboard resizing for accessibility.
     if (keyEvent.key !== 'ArrowLeft' && keyEvent.key !== 'ArrowRight') return;
     keyEvent.preventDefault();
+    // Read the actual sidebar width before calculating a keyboard resize.
     const currentWidth = Number.parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width'), 10) || 220;
     setSidebarWidth(currentWidth + (keyEvent.key === 'ArrowRight' ? 12 : -12));
 });
@@ -570,18 +592,25 @@ async function findCoordinator() {
     coordinatorSearchRunning = true;
     showingDiscovery = true;
     selectedDeviceAddress = null;
-    const searchResultsContainer = document.getElementById('coordinator-search-results');
-    if (searchResultsContainer) searchResultsContainer.textContent = 'Searching for coordinators...';
-    const searchButton = document.querySelector<HTMLButtonElement>('#find-coordinator-button');
-    if (searchButton) searchButton.disabled = true;
+
+    const resultsEl = document.getElementById('coordinator-search-results');
+    if (resultsEl) resultsEl.textContent = 'Searching for coordinators...';
+
+    const triggerBtn = document.querySelector<HTMLButtonElement>('#find-coordinator-button');
+    if (triggerBtn) triggerBtn.disabled = true;
+
     try {
-        const discoveredDevices = await DiscoverDevices();
-        if (showingDiscovery) renderDevices((discoveredDevices || []).filter(device => device.coordinator));
-    } catch (discoveryError) {
-        if (showingDiscovery && searchResultsContainer) searchResultsContainer.textContent = `Coordinator search failed: ${discoveryError}`;
+        const peers = await DiscoverDevices();
+        if (showingDiscovery) {
+            renderDevices((peers || []).filter(item => item.coordinator));
+        }
+    } catch (err) {
+        if (showingDiscovery && resultsEl) {
+            resultsEl.textContent = `Coordinator search failed: ${err}`;
+        }
     } finally {
         coordinatorSearchRunning = false;
-        if (searchButton) searchButton.disabled = false;
+        if (triggerBtn) triggerBtn.disabled = false;
     }
 }
 document.getElementById('find-coordinator-button')?.addEventListener('click', () => { void findCoordinator(); });
@@ -612,14 +641,17 @@ type ListedDevice = { id: string; name: string; ip: string; port: number; online
 // Rabindra Neupane
 // Formats a device IP and port into a dialable host:port address, bracketing IPv6 addresses.
 function listedDeviceAddress(device: ListedDevice): string {
+    // Wrap IPv6 addresses in brackets before adding the port.
     return device.ip.includes(':') ? `[${device.ip}]:${device.port}` : `${device.ip}:${device.port}`;
 }
 
 // Rabindra Neupane
 // Updates the selected target peer (or all online peers) and syncs the choice to Go.
 function selectSyncDestination(selectedValue: string) {
+    // Find the line that shows where the files will be sent.
     const destinationStatusElement = document.getElementById('sync-destination-status');
     if (selectedValue === '__all__') {
+        // Count all reachable peers except this device.
         const onlinePeerCount = latestRegisteredDevices.filter(device => device.online && device.id !== ownDeviceID).length;
         selectedDeviceID = '__all__';
         selectedDeviceAddress = '__all__';
@@ -634,6 +666,7 @@ function selectSyncDestination(selectedValue: string) {
         void syncAutoSyncSetting();
         return;
     }
+    // Find the chosen peer only if it is still online.
     const selectedDevice = latestRegisteredDevices.find(device => device.id === selectedValue && device.online);
     selectedDeviceID = selectedDevice?.id ?? null;
     selectedDeviceAddress = selectedDevice ? listedDeviceAddress(selectedDevice) : null;
@@ -655,10 +688,13 @@ function selectSyncDestination(selectedValue: string) {
 // Refreshes the active sync destination readout when registered device availability changes.
 function renderSyncDestinations(devices: ListedDevice[]) {
     latestRegisteredDevices = devices;
+    // Find the destination label to update after refreshing peers.
     const destinationStatusElement = document.getElementById('sync-destination-status');
     if (!destinationStatusElement) return;
 
+    // Offer only reachable peers other than this device.
     const onlinePeers = devices.filter(device => device.online && device.id !== ownDeviceID);
+    // Keep the broadcast selection while at least one peer is online.
     if (selectedDeviceID === '__all__' && onlinePeers.length > 0) {
         selectedDeviceAddress = '__all__';
         destinationStatusElement.textContent = `Selected: All online peers (${onlinePeers.length})`;
@@ -667,6 +703,7 @@ function renderSyncDestinations(devices: ListedDevice[]) {
         return;
     }
 
+    // Look up the previous selection in the refreshed online list.
     const selectedDevice = devices.find(device => device.id === selectedDeviceID && device.online);
     if (selectedDevice) {
         selectedDeviceAddress = listedDeviceAddress(selectedDevice);
@@ -688,6 +725,7 @@ function renderSyncDestinations(devices: ListedDevice[]) {
 // Rabindra Neupane
 // Dismisses the peer selection popover when a destination is chosen.
 function closePeerPopover() {
+    // Find the open destination popover before dismissing it.
     const peerPopover = document.getElementById('peer-picker-popover') as (HTMLElement & { hidePopover?: () => void }) | null;
     if (!peerPopover) return;
     try {
@@ -700,21 +738,28 @@ function closePeerPopover() {
 // Rabindra Neupane
 // Builds the peer destination picker button and popover option list.
 function renderPeerPicker(devices: ListedDevice[]) {
+    // Find the button that opens the destination picker.
     const pickerTrigger = document.querySelector<HTMLButtonElement>('#peer-picker-trigger');
+    // Find the list where current destination choices are rendered.
     const peerPopover = document.getElementById('peer-picker-popover');
     if (!pickerTrigger || !peerPopover) return;
 
+    // Limit the picker to online destinations other than this device.
     const onlinePeers = devices.filter(device => device.online && device.id !== ownDeviceID);
+    // Match the selected ID to a peer that can still receive files.
     const chosenDevice = onlinePeers.find(device => device.id === selectedDeviceID);
+    // Describe the current target or prompt the user to pick one.
     const triggerLabelText = selectedDeviceID === '__all__' && onlinePeers.length > 0
         ? `All online peers (${onlinePeers.length})`
         : chosenDevice
             ? `${chosenDevice.name || 'Unknown device'} — ${listedDeviceAddress(chosenDevice)}`
             : 'Select an online device';
 
+    // Create the text portion of the destination trigger.
     const labelSpan = document.createElement('span');
     labelSpan.className = 'peer-picker-label';
     labelSpan.textContent = triggerLabelText;
+    // Create a slot for the dropdown arrow.
     const chevronSlot = document.createElement('span');
     chevronSlot.className = 'icon-slot-16 peer-picker-chevron';
     chevronSlot.appendChild(createLucideIcon(ChevronDown, { size: 15 }));
@@ -722,6 +767,7 @@ function renderPeerPicker(devices: ListedDevice[]) {
     peerPopover.replaceChildren();
 
     if (onlinePeers.length === 0) {
+        // Explain why the picker has no destinations.
         const emptyNotice = document.createElement('p');
         emptyNotice.className = 'muted-text';
         emptyNotice.textContent = 'No online peers are available.';
@@ -730,17 +776,22 @@ function renderPeerPicker(devices: ListedDevice[]) {
     }
 
     if (onlinePeers.length > 1) {
+        // Add a single option that targets every online peer.
         const allPeersOption = document.createElement('button');
         allPeersOption.type = 'button';
         allPeersOption.className = 'peer-option';
         allPeersOption.classList.toggle('is-selected', selectedDeviceID === '__all__');
         allPeersOption.setAttribute('role', 'option');
         allPeersOption.setAttribute('aria-selected', String(selectedDeviceID === '__all__'));
+        // Add an availability indicator to the broadcast option.
         const statusDot = document.createElement('span');
         statusDot.className = 'peer-dot';
+        // Group the broadcast label and its supporting text.
         const optionCopy = document.createElement('span');
+        // Name the option that sends to all available peers.
         const optionTitle = document.createElement('strong');
         optionTitle.textContent = `All online peers (${onlinePeers.length})`;
+        // Explain that broadcast sends the files to every connected device.
         const optionDescription = document.createElement('small');
         optionDescription.textContent = 'Sync selected files to every connected device';
         optionCopy.append(optionTitle, optionDescription);
@@ -752,18 +803,24 @@ function renderPeerPicker(devices: ListedDevice[]) {
         peerPopover.appendChild(allPeersOption);
     }
 
+    // Add a destination option for each online peer.
     for (const peerDevice of onlinePeers) {
+        // Create a selectable option for this peer.
         const peerOption = document.createElement('button');
         peerOption.type = 'button';
         peerOption.className = 'peer-option';
         peerOption.classList.toggle('is-selected', peerDevice.id === selectedDeviceID);
         peerOption.setAttribute('role', 'option');
         peerOption.setAttribute('aria-selected', String(peerDevice.id === selectedDeviceID));
+        // Add an online indicator for the reachable peer.
         const statusDot = document.createElement('span');
         statusDot.className = 'peer-dot';
+        // Group the peer's name and address in the picker.
         const optionCopy = document.createElement('span');
+        // Show the peer name first so users can identify their device.
         const deviceTitle = document.createElement('strong');
         deviceTitle.textContent = peerDevice.name || 'Unknown device';
+        // Show the address and role as secondary information.
         const addressDetail = document.createElement('small');
         addressDetail.textContent = `${listedDeviceAddress(peerDevice)}${peerDevice.coordinator ? ' · Coordinator' : ''}`;
         optionCopy.append(deviceTitle, addressDetail);
@@ -777,7 +834,9 @@ function renderPeerPicker(devices: ListedDevice[]) {
 }
 
 document.getElementById('peer-picker-popover')?.addEventListener('toggle', toggleEventSource => {
+    // Find the trigger so its expanded state follows the popover.
     const pickerTrigger = document.querySelector<HTMLButtonElement>('#peer-picker-trigger');
+    // Read the popover's reported state after it opens or closes.
     const popoverToggleEvent = toggleEventSource as ToggleEvent;
     pickerTrigger?.setAttribute('aria-expanded', String(popoverToggleEvent.newState === 'open'));
 });
@@ -785,8 +844,8 @@ document.getElementById('peer-picker-popover')?.addEventListener('toggle', toggl
 // Rabindra Neupane
 // Formats an ISO timestamp into a short readable date and time for device tooltips.
 function formatLastSeen(lastSeen: string): string {
-    const lastSeenDate = new Date(lastSeen);
-    if (Number.isNaN(lastSeenDate.getTime())) return lastSeen;
+    const dt = new Date(lastSeen);
+    if (Number.isNaN(dt.getTime())) return lastSeen;
     return new Intl.DateTimeFormat(undefined, {
         year: 'numeric',
         month: 'short',
@@ -794,19 +853,23 @@ function formatLastSeen(lastSeen: string): string {
         hour: 'numeric',
         minute: '2-digit',
         second: '2-digit',
-        timeZoneName: 'short'
-    }).format(lastSeenDate);
+        timeZoneName: 'short',
+    }).format(dt);
 }
 
 // Rabindra Neupane
 // Renders discovered coordinators or registered peer cards in the Connections tab.
 function renderDevices(devices: ListedDevice[]) {
+    // Send discovery results and registered peers to separate lists.
     const containerID = showingDiscovery ? 'coordinator-search-results' : 'connected-devices';
+    // Find the list corresponding to discovery or registered devices.
     const devicesContainer = document.getElementById(containerID);
     if (!devicesContainer) return;
+    // Remember the selection before rebuilding the device cards.
     const previousSelectedAddress = selectedDeviceAddress;
     if (!showingDiscovery) selectedDeviceAddress = null;
     devicesContainer.replaceChildren();
+    // Hide this device and list online peers before offline ones.
     const peerDevices = devices
         .filter(device => !ownDeviceID || device.id !== ownDeviceID)
         .sort((firstDevice, secondDevice) => Number(secondDevice.online) - Number(firstDevice.online));
@@ -815,8 +878,11 @@ function renderDevices(devices: ListedDevice[]) {
         devicesContainer.textContent = showingDiscovery ? 'No coordinator found. Start one on another computer or enter its address manually.' : 'No other registered devices yet.';
         return;
     }
+    // Render a device card for each peer in the current list.
     for (const peerDevice of peerDevices) {
+        // Format the network endpoint for this device.
         const deviceAddress = listedDeviceAddress(peerDevice);
+        // Create the action for choosing this device.
         const deviceButton = document.createElement('button');
         deviceButton.type = 'button';
         deviceButton.className = 'device';
@@ -830,8 +896,11 @@ function renderDevices(devices: ListedDevice[]) {
                 ['Status', 'Available — click to select']
             ]);
             deviceButton.addEventListener('click', () => {
+                // Find the coordinator role control before selecting Client.
                 const coordinatorModeCheckbox = document.querySelector<HTMLInputElement>('#coordinator-mode');
+                // Find the client role control for the selected coordinator.
                 const clientModeCheckbox = document.querySelector<HTMLInputElement>('#client-mode');
+                // Find the address field to fill with this discovery result.
                 const coordinatorAddressInput = document.querySelector<HTMLInputElement>('#coordinator-address');
                 if (!coordinatorModeCheckbox || !coordinatorAddressInput) return;
                 coordinatorModeCheckbox.checked = false;
@@ -840,6 +909,7 @@ function renderDevices(devices: ListedDevice[]) {
                 coordinatorAddressInput.value = deviceAddress;
                 registrationSettingsEdited = true;
                 updateCoordinatorSecurityControls(false);
+                // Find where to prompt the user to finish connecting.
                 const registrationStatusElement = document.getElementById('registration-status');
                 if (registrationStatusElement) registrationStatusElement.textContent = 'Coordinator selected. Enter its pairing code and click Connect.';
             });
@@ -853,6 +923,7 @@ function renderDevices(devices: ListedDevice[]) {
             ['Status', peerDevice.online ? 'Online' : 'Offline'],
             ['Role', peerDevice.coordinator ? 'Coordinator' : 'Client']
         ]);
+        // Check whether this device matches the current sync selection.
         const isDeviceSelected = selectedDeviceID ? peerDevice.id === selectedDeviceID : deviceAddress === previousSelectedAddress;
         if (isDeviceSelected && peerDevice.online) {
             selectedDeviceAddress = deviceAddress;
@@ -860,6 +931,7 @@ function renderDevices(devices: ListedDevice[]) {
         }
         deviceButton.addEventListener('click', () => {
             if (!peerDevice.online) return;
+            // Toggle off the destination if the user selects the same device again.
             const deselectingDevice = selectedDeviceID === peerDevice.id;
             selectedDeviceID = deselectingDevice ? null : (peerDevice.id || null);
             selectedDeviceAddress = deselectingDevice ? null : deviceAddress;
@@ -868,10 +940,12 @@ function renderDevices(devices: ListedDevice[]) {
             renderSyncDestinations(peerDevices);
             void syncAutoSyncSetting();
         });
+        // Group the registered device card and its management actions.
         const deviceEntry = document.createElement('div');
         deviceEntry.className = 'device-entry';
         deviceEntry.appendChild(deviceButton);
         if (ownDeviceIsCoordinator && !peerDevice.coordinator) {
+            // Create the action that revokes this peer's registration.
             const removeButton = document.createElement('button');
             removeButton.type = 'button';
             removeButton.className = 'remove-device-button';
@@ -899,29 +973,40 @@ function renderDevices(devices: ListedDevice[]) {
 }
 
 // Rabindra Neupane
-// Appends label/value metadata rows inside a registration or device card container.
-function appendDetailRows(targetContainer: HTMLElement, detailRows: string[][]) {
-    targetContainer.replaceChildren();
-    for (const [detailLabel, detailValue] of detailRows) {
-        const detailRow = document.createElement('div');
-        detailRow.className = 'registration-detail-row';
+// Renders label/value metadata pairs inside a device or registration card.
+function appendDetailRows(container: HTMLElement, pairs: string[][]) {
+    container.replaceChildren();
+    for (const [key, val] of pairs) {
+        const line = document.createElement('div');
+        line.className = 'registration-detail-row';
 
-        const labelElement = document.createElement('span');
-        labelElement.className = 'registration-detail-label';
-        labelElement.textContent = `${detailLabel}:`;
+        const keyEl = document.createElement('span');
+        keyEl.className = 'registration-detail-label';
+        keyEl.textContent = `${key}:`;
 
-        const valueElement = document.createElement('span');
-        valueElement.className = 'registration-detail-value';
-        valueElement.textContent = detailValue;
+        const valEl = document.createElement('span');
+        valEl.className = 'registration-detail-value';
+        valEl.textContent = val;
 
-        detailRow.append(labelElement, valueElement);
-        targetContainer.appendChild(detailRow);
+        line.append(keyEl, valEl);
+        container.appendChild(line);
     }
+}
+
+// Identifies local startup failures before looking for remote connection errors.
+function isLocalRegistrationError(connectionError: unknown): boolean {
+    // Go prefixes database and registry initialization errors with this marker.
+    return String(connectionError ?? '').includes('local registration startup failed:');
 }
 
 // Rabindra Neupane
 // Turns raw coordinator/TLS error strings into plain guidance for the user.
 function friendlyConnectionError(connectionError: unknown): string {
+    // A local startup failure prevents both roles from connecting.
+    if (isLocalRegistrationError(connectionError)) {
+        return 'FileSync could not start registration on this device. Open Technical details for the cause.';
+    }
+    // Normalize error text before matching known connection problems.
     const errorMessage = String(connectionError ?? '').toLowerCase();
     if (errorMessage.includes('deadline exceeded') || errorMessage.includes('timed out')) {
         return 'Coordinator did not respond. Confirm FileSync is open and both computers are on the same network.';
@@ -950,6 +1035,7 @@ function friendlyConnectionError(connectionError: unknown): string {
 // Rabindra Neupane
 // Turns peer file transfer errors into clear messages for the activity log.
 function friendlyTransferError(transferError: unknown): string {
+    // Normalize the transfer error before choosing an explanation.
     const errorMessage = String(transferError ?? '').toLowerCase();
     if (errorMessage.includes('deadline exceeded') || errorMessage.includes('timed out')) {
         return 'Destination device did not respond. Confirm FileSync is open and both computers are on the same network.';
@@ -963,12 +1049,16 @@ function friendlyTransferError(transferError: unknown): string {
 // Rabindra Neupane
 // Updates the connection banner, status dot, and initial tab based on device registration.
 function updateConnectionNavigation(registrationStatus: Awaited<ReturnType<typeof GetRegistrationStatus>>) {
+    // Find the connection indicator in the navigation.
     const statusDot = document.getElementById('connection-tab-status');
+    // Find the warning banner shown while disconnected.
     const connectionBanner = document.getElementById('connection-banner');
+    // Find the banner text that explains the next step.
     const bannerMessage = document.getElementById('connection-banner-message');
     statusDot?.classList.toggle('status-online', registrationStatus.registered);
     statusDot?.classList.toggle('status-attention', !registrationStatus.registered);
 
+    // Hide the warning as soon as this device is registered.
     if (connectionBanner) connectionBanner.hidden = registrationStatus.registered;
     if (bannerMessage && !registrationStatus.registered) {
         bannerMessage.textContent = registrationStatus.state === 'revoked'
@@ -992,6 +1082,7 @@ function renderRegistrationStatus(
 ) {
     updateConnectionNavigation(registrationStatus);
 
+    // Track pairing attempts and retry deadlines from the backend response.
     pairingAttemptsRemaining = registrationStatus.pairingAttemptsRemaining ?? 5;
     pairingBlockedUntil = registrationStatus.pairingBlockedUntil
         ? new Date(registrationStatus.pairingBlockedUntil).getTime()
@@ -1001,6 +1092,7 @@ function renderRegistrationStatus(
         : 0;
     renderPairingLockout();
 
+    // Map registration states to readable status messages.
     const stateMessages: Record<string, string> = {
         'not-configured': registrationStatus.coordinator
             ? 'Not started — click Start Coordinator'
@@ -1017,6 +1109,7 @@ function renderRegistrationStatus(
             : 'Coordinator unavailable — retrying',
         'revoked': 'Registration removed — pair this device again'
     };
+    // Choose the display message for the current registration state.
     const statusLabel = stateMessages[registrationStatus.state]
         ?? (registrationStatus.lastError ? friendlyConnectionError(registrationStatus.lastError) : 'Connecting');
     appendDetailRows(registrationContainer, [
@@ -1027,10 +1120,12 @@ function renderRegistrationStatus(
         ['Device ID', registrationStatus.deviceId || 'Not assigned']
     ]);
 
+    // Find the area for retry hints and diagnostic details.
     const connectionHelpContainer = document.getElementById('connection-help');
     if (connectionHelpContainer) {
         connectionHelpContainer.replaceChildren();
         if (!registrationStatus.registered && registrationStatus.lastError) {
+            // Create the message that gives the registration retry countdown.
             const retryMessage = document.createElement('p');
             retryMessage.id = 'registration-retry-message';
             retryMessage.textContent = pairingBlockedUntil > Date.now()
@@ -1040,9 +1135,12 @@ function renderRegistrationStatus(
                     : registrationStatus.retryInSeconds > 0
                         ? `Registration will retry automatically in about ${registrationStatus.retryInSeconds} seconds.`
                         : 'Registration will retry automatically.';
+            // Put raw registration details in a collapsible section.
             const technicalDetails = document.createElement('details');
+            // Give the diagnostics disclosure a readable label.
             const summaryLabel = document.createElement('summary');
             summaryLabel.textContent = 'Technical details';
+            // Preserve line breaks in the raw registration error.
             const technicalError = document.createElement('pre');
             technicalError.textContent = registrationStatus.lastError;
             technicalDetails.append(summaryLabel, technicalError);
@@ -1052,26 +1150,36 @@ function renderRegistrationStatus(
     }
 }
 
+// Check whether this window can call the Go backend.
 const hasWailsGo = () => Boolean((window as { go?: unknown }).go);
+// Check whether the native event and drag-and-drop hooks are available.
 const hasWailsRuntime = () => Boolean((window as { runtime?: unknown }).runtime);
 
 // Rabindra Neupane
 // Fetches registration state and registered peers from Go and refreshes the UI.
 async function refreshRegistration() {
+    // Show a standalone preview when Wails bindings are unavailable.
     if (!hasWailsGo()) {
         localRegistrationIsReady = false;
+        // Show the desktop-launch hint in the registration area.
         const registrationStatusLabel = document.getElementById('registration-status');
         if (registrationStatusLabel) registrationStatusLabel.textContent = 'Run via FileSync.exe or wails dev to connect to coordinator.';
+        // Find the sidebar name to label the browser preview.
         const sidebarDeviceName = document.getElementById('sidebar-device-name');
+        // Find the sidebar address to show that the preview is offline.
         const sidebarDeviceAddress = document.getElementById('sidebar-device-address');
         if (sidebarDeviceName) sidebarDeviceName.textContent = 'Local Preview';
         if (sidebarDeviceAddress) sidebarDeviceAddress.textContent = 'Offline mode';
+        // Find the connection warning to show in preview mode.
         const connectionBanner = document.getElementById('connection-banner');
         if (connectionBanner) connectionBanner.hidden = false;
+        // Find the empty illustration for the simulated file workspace.
         const emptyStateContainer = document.getElementById('file-empty-state');
+        // Find the file table viewport used in preview mode.
         const fileTableScroll = document.getElementById('file-table-scroll');
         if (fileTableScroll) fileTableScroll.hidden = true;
         if (emptyStateContainer) emptyStateContainer.hidden = false;
+        // Find the file list status to explain preview limitations.
         const fileListStatus = document.getElementById('file-list-status');
         if (fileListStatus) fileListStatus.textContent = '0 files in Synced Files';
         renderPeerPicker([]);
@@ -1080,8 +1188,10 @@ async function refreshRegistration() {
     }
     if (registrationRefreshRunning) return;
     registrationRefreshRunning = true;
+    // Find where to display the latest registration result.
     const registrationStatusLabel = document.getElementById('registration-status');
     try {
+        // Read the device role, identity, and registration from Go.
         const registrationStatus = await GetRegistrationStatus();
         ownDeviceID = registrationStatus.deviceId;
         ownDeviceName = registrationStatus.deviceName;
@@ -1098,6 +1208,7 @@ async function refreshRegistration() {
         ].join(':');
         if (registrationStateKey !== lastLoggedRegistrationState) {
             lastLoggedRegistrationState = registrationStateKey;
+            // Convert the registration role flag into a visible label.
             const roleName = registrationStatus.coordinator ? 'Coordinator' : 'Client';
             if (registrationStatus.registered) {
                 appendSystemLog('info', `${roleName} registration is active and authenticated`);
@@ -1108,9 +1219,13 @@ async function refreshRegistration() {
             }
         }
 
+        // Find where the local device name is shown in the sidebar.
         const sidebarDeviceName = document.getElementById('sidebar-device-name');
+        // Find where the device's LAN address is shown in the sidebar.
         const sidebarDeviceAddress = document.getElementById('sidebar-device-address');
+        // Find the sidebar badge that displays the current role.
         const sidebarRoleBadge = document.getElementById('sidebar-role');
+        // Find the navigation indicator to update connection styling.
         const connectionDot = document.getElementById('connection-tab-status');
         if (sidebarDeviceName) sidebarDeviceName.textContent = registrationStatus.deviceName || 'This device';
         if (sidebarDeviceAddress) sidebarDeviceAddress.textContent = registrationStatus.localAddress || 'Address unavailable';
@@ -1120,8 +1235,11 @@ async function refreshRegistration() {
             connectionDot.classList.toggle('status-attention', !registrationStatus.registered && registrationStatus.configured);
         }
 
+        // Find the saved coordinator role control.
         const coordinatorModeCheckbox = document.querySelector<HTMLInputElement>('#coordinator-mode');
+        // Find the saved client role control.
         const clientModeCheckbox = document.querySelector<HTMLInputElement>('#client-mode');
+        // Find the address field used for the client role.
         const coordinatorAddressInput = document.querySelector<HTMLInputElement>('#coordinator-address');
         if (!registrationSettingsLoaded && !registrationSettingsEdited && coordinatorModeCheckbox && coordinatorAddressInput) {
             coordinatorModeCheckbox.checked = registrationStatus.coordinator;
@@ -1129,6 +1247,7 @@ async function refreshRegistration() {
             coordinatorAddressInput.value = '';
             coordinatorAddressInput.disabled = coordinatorModeCheckbox.checked;
         }
+        // Keep the pending role visible while the user edits connection settings.
         const displayedCoordinatorMode = registrationSettingsEdited
             ? (coordinatorModeCheckbox?.checked ?? registrationStatus.coordinator)
             : registrationStatus.coordinator;
@@ -1140,28 +1259,37 @@ async function refreshRegistration() {
         }
         if ((!registrationStatus.configured || !registrationStatus.registered) && !showingDiscovery) renderDevices([]);
         if (registrationStatus.configured && registrationStatus.registered && !showingDiscovery) {
+            // Load the peers registered with the coordinator.
             const registeredDevices = await GetRegisteredDevices();
             if (!showingDiscovery) renderDevices(registeredDevices);
         }
         if (registrationStatus.registered && !registrationStatus.coordinator) {
+            // Find the entry field so the used pairing code can be cleared.
             const pairingCodeField = document.querySelector<HTMLInputElement>('#pairing-code');
             if (pairingCodeField) pairingCodeField.value = '';
         }
         if (registrationStatus.coordinator) await refreshPairingStatus();
     } catch (registrationError) {
         localRegistrationIsReady = false;
+        // Convert the registration failure to a message a user can act on.
         const registrationErrorMessage = friendlyConnectionError(registrationError);
+        // Build a stable error key to recognize repeated failures.
         const registrationErrorKey = `error:${registrationErrorMessage}`;
         if (registrationErrorKey !== lastLoggedRegistrationState) {
             lastLoggedRegistrationState = registrationErrorKey;
             appendSystemLog('error', `Registration: ${registrationErrorMessage}`);
         }
-        if (registrationStatusLabel) registrationStatusLabel.textContent = friendlyConnectionError(registrationError);
+        if (registrationStatusLabel) registrationStatusLabel.textContent = registrationErrorMessage;
         showConnectionHelp(registrationError);
         if (!showingDiscovery) {
             selectedDeviceAddress = null;
+            // Find the registered peer list to update after the failure.
             const devicesContainer = document.getElementById('connected-devices');
-            if (devicesContainer) devicesContainer.textContent = 'Coordinator unavailable. Registration will retry automatically.';
+            if (devicesContainer) {
+                devicesContainer.textContent = isLocalRegistrationError(registrationError)
+                    ? 'Registered devices are unavailable because local registration failed to start.'
+                    : 'Coordinator unavailable. Registration will retry automatically.';
+            }
         }
         updateTransferActionAvailability();
     } finally {
@@ -1170,19 +1298,29 @@ async function refreshRegistration() {
     }
 }
 
+// Find the control that switches this device to Coordinator.
 const coordinatorModeInput = document.querySelector<HTMLInputElement>('#coordinator-mode');
+// Find the control that switches this device to Client.
 const clientModeInput = document.querySelector<HTMLInputElement>('#client-mode');
+// Find the address input used to connect to a coordinator.
 const coordinatorAddressInput = document.querySelector<HTMLInputElement>('#coordinator-address');
+// Find the field where clients enter the pairing code.
 const pairingCodeInput = document.querySelector<HTMLInputElement>('#pairing-code');
+// Find the coordinator-only button that opens the pairing window.
 const startPairingButton = document.querySelector<HTMLButtonElement>('#start-pairing-button');
+// Find the shared Start or Connect action.
 const saveCoordinatorButton = document.querySelector<HTMLButtonElement>('#save-coordinator-button');
 
 // Rabindra Neupane
 // Disables pairing inputs and shows a countdown while client pairing is locked out.
 function renderPairingLockout() {
+    // Find the banner that shows when pairing can be tried again.
     const lockoutBanner = document.getElementById('pairing-lockout');
+    // Apply client lockout rules only while the Client role is selected.
     const clientSelected = clientModeInput?.checked ?? false;
+    // Compute the lockout from its deadline so ticks cannot drift.
     const remainingSeconds = Math.max(0, Math.ceil((pairingBlockedUntil - Date.now()) / 1000));
+    // Keep pairing disabled while a client lockout is still active.
     const pairingBlocked = clientSelected && remainingSeconds > 0;
     if (!lockoutBanner) return;
 
@@ -1191,11 +1329,15 @@ function renderPairingLockout() {
     lockoutBanner.hidden = !pairingBlocked;
 
     if (pairingBlocked) {
+        // Convert the lockout deadline to whole minutes.
         const remainingMinutes = Math.floor(remainingSeconds / 60);
+        // Pad the remaining seconds for a stable countdown label.
         const formattedSeconds = String(remainingSeconds % 60).padStart(2, '0');
         lockoutBanner.replaceChildren();
+        // Create the heading that explains the temporary pairing lock.
         const lockoutHeading = document.createElement('strong');
         lockoutHeading.textContent = 'Too many incorrect pairing attempts.';
+        // Create the live countdown text beside the heading.
         const countdownSpan = document.createElement('span');
         countdownSpan.textContent = ` Try again in ${remainingMinutes}:${formattedSeconds}`;
         lockoutBanner.append(lockoutHeading, countdownSpan);
@@ -1209,8 +1351,11 @@ function renderPairingLockout() {
 // Rabindra Neupane
 // Updates the automatic registration retry countdown once per second.
 function renderRegistrationRetryCountdown() {
+    // Find the retry message to update on each timer tick.
     const retryMessageElement = document.getElementById('registration-retry-message');
+    // Keep the retry timer quiet while the pairing lockout is active.
     if (!retryMessageElement || pairingBlockedUntil > Date.now() || registrationRetryUntil <= 0) return;
+    // Calculate the time remaining without letting it fall below zero.
     const remainingSeconds = Math.max(0, Math.ceil((registrationRetryUntil - Date.now()) / 1000));
     retryMessageElement.textContent = remainingSeconds > 0
         ? `Registration will retry automatically in ${remainingSeconds} ${remainingSeconds === 1 ? 'second' : 'seconds'}.`
@@ -1220,12 +1365,16 @@ function renderRegistrationRetryCountdown() {
 // Rabindra Neupane
 // Shows raw connection error details inside a collapsible panel.
 function showConnectionHelp(connectionError: unknown) {
+    // Find where connection errors can display technical details.
     const connectionHelpContainer = document.getElementById('connection-help');
     if (!connectionHelpContainer) return;
     connectionHelpContainer.replaceChildren();
+    // Create an expandable section for the full error.
     const technicalDetails = document.createElement('details');
+    // Create the label that opens the technical details.
     const summaryLabel = document.createElement('summary');
     summaryLabel.textContent = 'Technical details';
+    // Preserve formatting in the backend error text.
     const technicalError = document.createElement('pre');
     technicalError.textContent = String(connectionError ?? 'No additional details.');
     technicalDetails.append(summaryLabel, technicalError);
@@ -1236,10 +1385,13 @@ function showConnectionHelp(connectionError: unknown) {
 // Previews the selected device role in the status card before changes are saved.
 function showPendingRole(isCoordinator: boolean) {
     if (!registrationSettingsEdited) return;
+    // Find the status card to display the pending role immediately.
     const registrationStatusContainer = document.getElementById('registration-status');
     if (!registrationStatusContainer) return;
 
+    // Convert the selected role to its readable name.
     const selectedRole = isCoordinator ? 'Coordinator' : 'Client';
+    // Explain what still needs to happen for the selected role.
     const pendingStatus = isCoordinator
         ? 'Not started — click Start Coordinator'
         : 'Not connected — enter the pairing code and click Connect';
@@ -1255,8 +1407,11 @@ function showPendingRole(isCoordinator: boolean) {
 // Rabindra Neupane
 // Toggles client vs coordinator controls whenever the user switches node role.
 function updateCoordinatorSecurityControls(isCoordinator: boolean) {
+    // Find the controls for connecting to another coordinator.
     const clientControls = document.getElementById('client-connection-controls');
+    // Find the controls for pairing clients with this coordinator.
     const coordinatorControls = document.getElementById('coordinator-pairing-controls');
+    // Show pairing controls only when the coordinator role is already running.
     const coordinatorStarted = isCoordinator && ownDeviceIsCoordinator && !registrationSettingsEdited;
     if (clientControls) clientControls.hidden = isCoordinator;
     if (coordinatorControls) coordinatorControls.hidden = !coordinatorStarted;
@@ -1275,11 +1430,15 @@ function updateCoordinatorSecurityControls(isCoordinator: boolean) {
 // Rabindra Neupane
 // Updates the coordinator pairing window countdown every second.
 function renderPairingCountdown() {
+    // Find the spot used to show the current pairing code.
     const pairingCodeDisplay = document.getElementById('pairing-code-display');
+    // Find the label that displays when the code expires.
     const pairingCountdown = document.getElementById('pairing-countdown');
     if (!pairingCodeDisplay || !pairingCountdown || !activePairingCode || pairingExpiresAt <= 0) return;
 
+    // Calculate the remaining pairing time from the actual deadline.
     const remainingSeconds = Math.max(0, Math.ceil((pairingExpiresAt - Date.now()) / 1000));
+    // Clear expired codes so they cannot be copied from the card.
     if (remainingSeconds === 0) {
         pairingCodeDisplay.textContent = 'Pairing closed';
         pairingCountdown.textContent = 'Code expired. Create another code when the client is ready.';
@@ -1287,7 +1446,9 @@ function renderPairingCountdown() {
         pairingExpiresAt = 0;
         return;
     }
+    // Break the remaining pairing time into full minutes.
     const remainingMinutes = Math.floor(remainingSeconds / 60);
+    // Pad seconds so the pairing countdown stays easy to scan.
     const formattedSeconds = String(remainingSeconds % 60).padStart(2, '0');
     pairingCodeDisplay.textContent = activePairingCode.replace(/(\d{3})(\d{3})/, '$1 $2');
     pairingCountdown.textContent = `${remainingMinutes}:${formattedSeconds} remaining`;
@@ -1296,10 +1457,13 @@ function renderPairingCountdown() {
 // Rabindra Neupane
 // Reads the active coordinator pairing code and expiration time from Go.
 async function refreshPairingStatus() {
+    // Find where to display the current coordinator pairing state.
     const pairingCodeDisplay = document.getElementById('pairing-code-display');
+    // Find the timer text that accompanies the pairing code.
     const pairingCountdown = document.getElementById('pairing-countdown');
     if (!pairingCodeDisplay || !pairingCountdown) return;
     try {
+        // Ask the coordinator service whether its pairing window is open.
         const pairingStatus = await GetCoordinatorPairingStatus();
         if (!pairingStatus.active) {
             activePairingCode = '';
@@ -1339,8 +1503,10 @@ async function switchToClientMode() {
         if (coordinatorModeInput) coordinatorModeInput.checked = true;
         if (clientModeInput) clientModeInput.checked = false;
         updateCoordinatorSecurityControls(true);
+        // Find the status card for feedback about the saved role.
         const registrationStatusLabel = document.getElementById('registration-status');
         if (registrationStatusLabel) registrationStatusLabel.textContent = friendlyConnectionError(roleChangeError);
+        showConnectionHelp(roleChangeError);
     } finally {
         // Re-enable the action after the saved role is reflected in the interface.
         if (saveCoordinatorButton) saveCoordinatorButton.disabled = false;
@@ -1367,10 +1533,12 @@ saveCoordinatorButton?.addEventListener('click', async () => {
         await ConfigureCoordinator(coordinatorModeInput?.checked ?? false, coordinatorAddressInput?.value ?? '', pairingCodeInput?.value ?? '');
         registrationSettingsEdited = false;
         showingDiscovery = false;
+        // Find old discovery results to clear after the connection changes.
         const searchResultsContainer = document.getElementById('coordinator-search-results');
         if (searchResultsContainer) searchResultsContainer.replaceChildren();
         await refreshRegistration();
     } catch (configurationError) {
+        // Find the status card to report a failed configuration.
         const registrationStatusLabel = document.getElementById('registration-status');
         if (registrationStatusLabel) registrationStatusLabel.textContent = friendlyConnectionError(configurationError);
         showConnectionHelp(configurationError);
@@ -1381,6 +1549,7 @@ saveCoordinatorButton?.addEventListener('click', async () => {
 });
 
 startPairingButton?.addEventListener('click', async () => {
+    // Save the pairing button's label so it can be restored after the request.
     const originalButtonLabel = startPairingButton.textContent;
     startPairingButton.disabled = true;
     startPairingButton.textContent = 'Creating code...';
@@ -1388,7 +1557,9 @@ startPairingButton?.addEventListener('click', async () => {
         await StartCoordinatorPairing();
         await refreshPairingStatus();
     } catch (pairingStartError) {
+        // Find where to report a pairing start failure.
         const pairingCodeDisplay = document.getElementById('pairing-code-display');
+        // Find the timer label to show pairing feedback.
         const pairingCountdown = document.getElementById('pairing-countdown');
         if (pairingCodeDisplay) pairingCodeDisplay.textContent = 'Cannot create code';
         if (pairingCountdown) pairingCountdown.textContent = friendlyConnectionError(pairingStartError);
@@ -1399,9 +1570,13 @@ startPairingButton?.addEventListener('click', async () => {
 });
 
 document.getElementById('registered-devices-button')?.addEventListener('click', async () => {
+    // Find the refresh action in the registered devices section.
     const refreshButton = document.querySelector<HTMLButtonElement>('#registered-devices-button');
+    // Find the label that changes while the device list refreshes.
     const refreshLabel = refreshButton?.querySelector<HTMLElement>('.refresh-label');
+    // Find the registered peer list to redraw with the new results.
     const devicesContainer = document.getElementById('connected-devices');
+    // Find where device refresh progress and errors are announced.
     const refreshStatusElement = document.getElementById('registered-devices-status');
     if (refreshButton) {
         refreshButton.disabled = true;
@@ -1412,22 +1587,28 @@ document.getElementById('registered-devices-button')?.addEventListener('click', 
     devicesContainer?.classList.add('is-refreshing');
 
     showingDiscovery = false;
+    // Clear discovery output so this view shows registered peer results.
     const searchResultsContainer = document.getElementById('coordinator-search-results');
     if (searchResultsContainer) searchResultsContainer.replaceChildren();
 
+    // Record the start time to keep refresh feedback visible long enough to notice.
     const refreshStartedAt = Date.now();
     try {
         if (hasWailsGo()) {
+            // Check registration before asking for the coordinator's peer list.
             const registrationStatus = await GetRegistrationStatus();
+            // Refresh the local registration details alongside the peer list.
             const registrationStatusLabel = document.getElementById('registration-status');
             if (registrationStatusLabel) renderRegistrationStatus(registrationStatusLabel, registrationStatus);
             if (!registrationStatus.configured || !registrationStatus.registered) {
                 renderDevices([]);
             } else {
+                // Read the latest registered peers from Go.
                 const registeredDevices = await GetRegisteredDevices();
                 renderDevices(registeredDevices);
             }
         }
+        // Measure refresh time to decide how long the loading state should remain visible.
         const elapsedMilliseconds = Date.now() - refreshStartedAt;
         if (elapsedMilliseconds < 350) {
             await new Promise(resolve => window.setTimeout(resolve, 350 - elapsedMilliseconds));
@@ -1448,15 +1629,18 @@ document.getElementById('registered-devices-button')?.addEventListener('click', 
 });
 
 // Rabindra Neupane
+// Track selected files independently of which rows are visible.
 const selectedFileNames = new Set<string>();
 let selectionSource = 'Synced Files';
+// Find the sidebar text used for immediate transfer updates.
 const recentFileActivity = document.getElementById('recent-activity');
+// Find the collapsible area for raw transfer errors.
 const transferErrorDetails = document.querySelector<HTMLDetailsElement>('#transfer-error-details');
+// Find the element that holds the raw error text.
 const transferErrorText = document.querySelector<HTMLElement>('#transfer-error-text');
 
 let transferInProgress = false;
 let transferPaused = false;
-let transferCancellationRequested = false;
 
 type TransferProgressEvent = {
     fileName: string;
@@ -1466,6 +1650,8 @@ type TransferProgressEvent = {
     totalChunks: number;
     bytesSent: number;
     totalBytes: number;
+    preparationStep?: string;
+    bytesPrepared?: number;
 };
 
 type TransferQueueEntry = {
@@ -1473,20 +1659,39 @@ type TransferQueueEntry = {
     state: string;
 };
 
+// Find the active transfer card.
 const transferProgressPanel = document.querySelector<HTMLElement>('#transfer-progress-panel');
+// Find the scrollable area containing active and queued cards.
+const transferProgressList = document.querySelector<HTMLElement>('#transfer-progress-list');
+// Find where waiting transfers are rendered.
+const queuedTransferCards = document.querySelector<HTMLElement>('#queued-transfer-cards');
+// Find the title that describes the current file and phase.
 const transferProgressTitle = document.querySelector<HTMLElement>('#transfer-progress-title');
+// Find the line for chunk counts and other progress details.
 const transferProgressDetail = document.querySelector<HTMLElement>('#transfer-progress-detail');
+// Find the track that contains the progress indicator.
 const transferProgressTrack = document.querySelector<HTMLElement>('.transfer-progress-track');
+// Find the indicator whose width represents transfer completion.
 const transferProgressBar = document.querySelector<HTMLElement>('#transfer-progress-bar');
+// Find the control that pauses or resumes the active file.
 const pauseTransferButton = document.querySelector<HTMLButtonElement>('#pause-transfer-button');
+// Find the control that cancels the active file.
 const cancelTransferButton = document.querySelector<HTMLButtonElement>('#cancel-transfer-button');
+// Find the expandable summary for the transfer queue.
 const transferQueue = document.querySelector<HTMLDetailsElement>('#transfer-queue');
+// Find the label that shows the number of jobs.
 const transferQueueCount = document.querySelector<HTMLElement>('#transfer-queue-count');
+// Find where each queued job's current state is listed.
 const transferQueueList = document.querySelector<HTMLUListElement>('#transfer-queue-list');
 let transferQueueEntries: TransferQueueEntry[] = [];
+let activeOutgoingTransfer: (Pick<TransferProgressEvent, 'fileName' | 'address'> & {
+    cancellation?: Promise<boolean>;
+    lastProgress?: TransferProgressEvent;
+}) | null = null;
 
 // Formats byte totals so live transfer details stay readable for large files.
 function formatTransferBytes(byteCount: number): string {
+    // Format progress in bytes, KiB, or MiB as the amount grows.
     if (byteCount < 1024) return `${byteCount} B`;
     if (byteCount < 1024 * 1024) return `${Math.round(byteCount / 1024)} KiB`;
     return `${(byteCount / (1024 * 1024)).toFixed(1)} MiB`;
@@ -1494,28 +1699,58 @@ function formatTransferBytes(byteCount: number): string {
 
 // Displays one backend progress update in the compact transfer panel.
 function renderTransferProgress(progress: TransferProgressEvent) {
+    // Ignore queued events after the send finishes and updates from background sync.
+    if (activeOutgoingTransfer?.fileName !== progress.fileName || activeOutgoingTransfer.address !== progress.address || activeOutgoingTransfer.cancellation) return;
+    // Remember the previous update for comparisons between progress events.
+    const previousProgress = activeOutgoingTransfer.lastProgress;
+    activeOutgoingTransfer.lastProgress = progress;
+    // Show prepared bytes before sending begins and sent bytes afterward.
+    const preparing = progress.phase === 'Preparing';
+    // Use the byte counter that matches the current phase.
+    const completedBytes = preparing ? progress.bytesPrepared ?? 0 : progress.bytesSent;
+    // Calculate the percent from bytes when available and chunks otherwise.
     const percent = progress.totalBytes > 0
-        ? Math.min(100, Math.round((progress.bytesSent / progress.totalBytes) * 100))
+        ? Math.min(100, Math.round((completedBytes / progress.totalBytes) * 100))
         : progress.totalChunks > 0 ? Math.min(100, Math.round((progress.chunksSent / progress.totalChunks) * 100)) : 0;
     if (transferProgressPanel) transferProgressPanel.hidden = false;
+    if (transferProgressList) transferProgressList.hidden = false;
+    if (cancelTransferButton) cancelTransferButton.disabled = false;
+    if (pauseTransferButton && progress.phase !== 'Sending chunks') pauseTransferButton.disabled = true;
+    if (pauseTransferButton && progress.phase === 'Sending chunks' && previousProgress?.phase !== progress.phase) pauseTransferButton.disabled = false;
     if (transferProgressTitle) transferProgressTitle.textContent = `${progress.phase}: ${progress.fileName}`;
     if (transferProgressDetail) {
-        transferProgressDetail.textContent = progress.totalChunks > 0
-            ? `${progress.chunksSent} of ${progress.totalChunks} chunks · ${formatTransferBytes(progress.bytesSent)} of ${formatTransferBytes(progress.totalBytes)}`
-            : `${formatTransferBytes(progress.bytesSent)} transferred`;
+        if (preparing) {
+            // Name the step currently preparing the file.
+            const step = progress.preparationStep ?? 'Starting transfer';
+            transferProgressDetail.textContent = progress.totalBytes > 0
+                ? `${step} · ${formatTransferBytes(completedBytes)} of ${formatTransferBytes(progress.totalBytes)}`
+                : step;
+        } else {
+            transferProgressDetail.textContent = progress.totalChunks > 0
+                ? `${progress.chunksSent} of ${progress.totalChunks} chunks · ${formatTransferBytes(progress.bytesSent)} of ${formatTransferBytes(progress.totalBytes)}`
+                : `${formatTransferBytes(progress.bytesSent)} transferred`;
+        }
     }
     if (transferProgressBar) transferProgressBar.style.width = `${percent}%`;
     if (transferProgressTrack) transferProgressTrack.setAttribute('aria-valuenow', String(percent));
+    if (previousProgress && previousProgress.phase !== progress.phase && recentFileActivity) {
+        recentFileActivity.textContent = `${progress.fileName}: ${progress.phase}.`;
+    }
 }
 
 // Renders each queued file so users can follow multi-file transfers.
 function renderTransferQueue() {
+    // Show waiting files as separate cards below the active transfer.
+    renderQueuedTransferCards();
     if (!transferQueue || !transferQueueList || !transferQueueCount) return;
     transferQueue.hidden = transferQueueEntries.length === 0;
     transferQueueCount.textContent = transferQueueEntries.length === 1 ? '1 transfer' : `${transferQueueEntries.length} transfers`;
     transferQueueList.replaceChildren(...transferQueueEntries.map(queueEntry => {
+        // Create one list item for each transfer in the summary.
         const item = document.createElement('li');
+        // Create the label that identifies the queued file.
         const name = document.createElement('span');
+        // Create the label for this job's current state.
         const state = document.createElement('span');
         name.textContent = queueEntry.label;
         state.textContent = queueEntry.state;
@@ -1524,8 +1759,38 @@ function renderTransferQueue() {
     }));
 }
 
+// Displays one progress card per waiting file while keeping the active card at the top.
+function renderQueuedTransferCards() {
+    if (!transferProgressList || !queuedTransferCards) return;
+    // Build waiting cards only for files that have not started.
+    const waiting = transferQueueEntries.filter(entry => entry.state === 'Queued');
+    queuedTransferCards.replaceChildren(...waiting.map(entry => {
+        // Create a waiting card for this queued transfer.
+        const card = document.createElement('div');
+        card.className = 'transfer-progress-panel transfer-progress-panel-queued';
+        // Group the file name and queue status.
+        const copy = document.createElement('div');
+        copy.className = 'transfer-progress-copy';
+        // Show the name that identifies this queued transfer.
+        const title = document.createElement('strong');
+        title.textContent = entry.label;
+        title.title = entry.label;
+        // Label the card as waiting to start.
+        const status = document.createElement('span');
+        status.textContent = 'Queued';
+        // Draw the track for the queued progress card.
+        const track = document.createElement('div');
+        track.className = 'transfer-progress-track';
+        copy.append(title, status);
+        card.append(copy, track);
+        return card;
+    }));
+    transferProgressList.hidden = waiting.length === 0 && transferProgressPanel?.hidden !== false;
+}
+
 // Updates one queue item after its transfer state changes.
 function setTransferQueueState(label: string, state: string) {
+    // Find the matching job before updating its displayed state.
     const queueEntry = transferQueueEntries.find(entry => entry.label === label);
     if (queueEntry) queueEntry.state = state;
     renderTransferQueue();
@@ -1534,6 +1799,7 @@ function setTransferQueueState(label: string, state: string) {
 // Rabindra Neupane
 // Disables transfer action buttons while a sync, pull, or recovery is running.
 function setTransferBusy(isBusy: boolean) {
+    // Store whether a transfer is busy before updating the dock controls.
     transferInProgress = isBusy;
     if (!isBusy) {
         transferPaused = false;
@@ -1544,27 +1810,41 @@ function setTransferBusy(isBusy: boolean) {
     updateTransferActionAvailability();
 }
 
+// Find the control that syncs changes automatically.
 const autoSyncCheckbox = document.querySelector<HTMLInputElement>('#auto-sync-toggle');
+// Find the label that shows the current chunk size.
 const chunkSizeReadout = document.getElementById('chunk-size-readout');
+// Collect the buttons that change chunk sizes.
 const chunkPills = Array.from(document.querySelectorAll<HTMLButtonElement>('#chunk-size-pills .chunk-pill'));
+// Find the action that fetches selected files from one peer.
 const pullFileButton = document.querySelector<HTMLButtonElement>('#pull-file-button');
+// Find the action that rebuilds and checks files from cached chunks.
 const reconstructFileButton = document.querySelector<HTMLButtonElement>('#reconstruct-file-button');
 
 // Updates action availability so the next required step is clear before a transfer starts.
 function updateTransferActionAvailability() {
+    // Check whether there is at least one file or folder selected.
     const hasSelectedFiles = selectedFileNames.size > 0;
+    // Check whether a sync destination has been set.
     const hasDestination = Boolean(selectedDeviceAddress);
+    // Require a single target for operations that read from a peer.
     const hasSpecificDestination = hasDestination && selectedDeviceID !== '__all__';
+    // Require registration, selected files, and a destination before sending.
     const canTransfer = !transferInProgress && localRegistrationIsReady && hasSelectedFiles && hasDestination;
+    // Enable pulling only while connected, idle, and pointed at one peer.
     const canPull = !transferInProgress && localRegistrationIsReady && hasSelectedFiles && hasSpecificDestination;
+    // Allow local reconstruction when selected files are idle.
     const canReconstruct = !transferInProgress && hasSelectedFiles;
+    // Describe each action and explain why it may be unavailable.
     const actionStates: Array<[string, boolean, string]> = [
         ['sync-now-button', canTransfer, canTransfer ? 'Sync the selected files' : 'Select file(s), connect this device, and choose an online destination'],
         ['send-whole-file-button', canTransfer, canTransfer ? 'Send the selected files as whole-file benchmarks' : 'Select file(s), connect this device, and choose an online destination'],
         ['pull-file-button', canPull, canPull ? 'Pull selected files from the chosen peer' : 'Select file(s) and one specific online peer'],
         ['reconstruct-file-button', canReconstruct, canReconstruct ? 'Reconstruct and verify selected files' : 'Select file(s) to reconstruct and verify']
     ];
+    // Apply the availability and hint for each transfer action.
     for (const [buttonID, enabled, hint] of actionStates) {
+        // Find the action being updated in the transfer controls.
         const actionButton = document.querySelector<HTMLButtonElement>(`#${buttonID}`);
         if (!actionButton) continue;
         actionButton.disabled = !enabled;
@@ -1581,6 +1861,7 @@ function updateTransferActionAvailability() {
 // Rabindra Neupane
 // Highlights the active chunk size pill and updates the KiB readout label.
 function updateChunkSizeDisplay(chunkSizeBytes: number) {
+    // Show the active chunk size in KiB.
     if (chunkSizeReadout) chunkSizeReadout.textContent = `Chunk: ${Math.round(chunkSizeBytes / 1024)} KiB`;
     chunkPills.forEach(chunkPill => {
         chunkPill.classList.toggle('is-active', Number(chunkPill.dataset.chunkSize) === chunkSizeBytes);
@@ -1590,6 +1871,7 @@ function updateChunkSizeDisplay(chunkSizeBytes: number) {
 // Rabindra Neupane
 // Saves the selected fixed chunk size on the Go backend.
 async function applyChunkSize(chunkSizeBytes: number) {
+    // Save the new chunk size before updating the frontend display.
     try {
         await SetChunkSize(chunkSizeBytes);
         updateChunkSizeDisplay(chunkSizeBytes);
@@ -1604,6 +1886,7 @@ async function applyChunkSize(chunkSizeBytes: number) {
 // Sends the auto-sync toggle state and current target peer to Go.
 async function syncAutoSyncSetting() {
     if (!autoSyncCheckbox) return;
+    // Translate the selected destination into the value expected by Go.
     const syncTarget = selectedDeviceID === '__all__' ? 'all' : (selectedDeviceAddress ?? '');
     try {
         await SetAutoSync(autoSyncCheckbox.checked, syncTarget);
@@ -1622,6 +1905,7 @@ chunkPills.forEach(chunkPill => {
 async function refreshWorkspaceControlsFromSettings() {
     if (!hasWailsGo()) return;
     try {
+        // Read both sync preferences before refreshing the dock controls.
         const [activeChunkSize, autoSyncEnabled] = await Promise.all([GetChunkSize(), GetAutoSync()]);
         updateChunkSizeDisplay(activeChunkSize);
         if (autoSyncCheckbox) autoSyncCheckbox.checked = autoSyncEnabled;
@@ -1634,7 +1918,9 @@ void refreshWorkspaceControlsFromSettings();
 window.addEventListener('filesync-settings-changed', () => { void refreshWorkspaceControlsFromSettings(); });
 
 // Rabindra Neupane
+// Find the action that sends only the chunks the receiver needs.
 const syncNowButton = document.querySelector<HTMLButtonElement>('#sync-now-button');
+// Find the benchmark action that sends the complete file.
 const wholeFileButton = document.querySelector<HTMLButtonElement>('#send-whole-file-button');
 
 // Rabindra Neupane
@@ -1648,6 +1934,7 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
 
     let destinationTargets: { id: string; name: string; address: string }[] = [];
     try {
+        // Recheck peer availability before starting the queued transfers.
         const registeredDevices = await GetRegisteredDevices();
         if (selectedDeviceID === '__all__') {
             destinationTargets = registeredDevices
@@ -1659,6 +1946,7 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
                 return;
             }
         } else if (selectedDeviceID) {
+            // Match the current destination against the freshly loaded peer list.
             const selectedDevice = registeredDevices.find(device => device.id === selectedDeviceID);
             if (!selectedDevice?.online) {
                 selectedDeviceID = null;
@@ -1678,59 +1966,76 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
         return;
     }
 
+    // Resolve folder selections to the regular files they contain.
     const fileNamesToTransfer = expandSelectedFileNames();
     if (fileNamesToTransfer.length === 0) {
         if (recentFileActivity) recentFileActivity.textContent = 'The selected folder has no files to sync yet.';
         return;
     }
+    // Pick the action that initiated the current transfer.
     const activeActionButton = wholeFileMode ? wholeFileButton : syncNowButton;
+    // Find the button label to show progress without replacing its icon.
     const buttonLabelElement = activeActionButton?.querySelector<HTMLElement>('.btn-label');
+    // Save the original caption for use after the transfer ends.
     const originalButtonLabel = buttonLabelElement?.textContent ?? activeActionButton?.textContent ?? '';
+    // Collect the outcomes to show the user after the queue finishes.
     const transferOutcomes: string[] = [];
+    // Keep raw failures for the technical details area.
     const technicalErrors: string[] = [];
-    transferCancellationRequested = false;
     transferPaused = false;
     transferQueueEntries = destinationTargets.flatMap(targetPeer => fileNamesToTransfer.map(fileName => ({
         label: destinationTargets.length > 1 ? `${fileName} → ${targetPeer.name}` : fileName,
         state: 'Queued'
     })));
     renderTransferQueue();
-    if (transferProgressPanel) transferProgressPanel.hidden = false;
-    if (transferProgressTitle) transferProgressTitle.textContent = wholeFileMode ? 'Preparing whole-file transfer' : 'Preparing incremental sync';
-    if (transferProgressDetail) transferProgressDetail.textContent = 'Waiting to start';
-    if (transferProgressBar) transferProgressBar.style.width = '0%';
-    if (transferProgressTrack) transferProgressTrack.setAttribute('aria-valuenow', '0');
     if (transferErrorDetails) transferErrorDetails.hidden = true;
     if (transferErrorText) transferErrorText.textContent = '';
     setTransferBusy(true);
     if (pauseTransferButton) pauseTransferButton.disabled = false;
-    if (cancelTransferButton) cancelTransferButton.disabled = false;
     if (buttonLabelElement) buttonLabelElement.textContent = wholeFileMode ? 'Sending whole file...' : 'Syncing...';
     try {
+        // Send the selected files to each target peer in turn.
         for (const targetPeer of destinationTargets) {
+            // Include the peer name in activity when sending to several devices.
             const peerPrefix = destinationTargets.length > 1 ? `[${targetPeer.name}] ` : '';
+            // Process individual files in order for this destination.
             for (const [fileIndex, fileName] of fileNamesToTransfer.entries()) {
+                // Name the job so the same file can appear once per destination.
                 const queueLabel = destinationTargets.length > 1 ? `${fileName} → ${targetPeer.name}` : fileName;
-                if (transferCancellationRequested) {
-                    setTransferQueueState(queueLabel, 'Cancelled');
-                    continue;
-                }
                 setTransferQueueState(queueLabel, 'Sending');
                 if (recentFileActivity) recentFileActivity.textContent = [...transferOutcomes, `${peerPrefix}${fileIndex + 1}/${fileNamesToTransfer.length}: ${wholeFileMode ? 'Sending' : 'Syncing'} ${fileName}...`].join('\n');
+                // Track the active file and endpoint so pause and cancel apply to this job.
+                const outgoingTransfer: NonNullable<typeof activeOutgoingTransfer> = { fileName, address: targetPeer.address };
+                activeOutgoingTransfer = outgoingTransfer;
+                transferPaused = false;
+                if (pauseTransferButton) {
+                    pauseTransferButton.textContent = 'Pause';
+                    pauseTransferButton.disabled = false;
+                }
+                renderTransferProgress({
+                    ...activeOutgoingTransfer,
+                    phase: 'Preparing',
+                    chunksSent: 0, totalChunks: 0, bytesSent: 0, totalBytes: 0
+                });
+                // Wait for backend progress before exposing its cancellation control.
+                if (cancelTransferButton) cancelTransferButton.disabled = true;
                 try {
+                    // Call the chosen transfer mode for the current file and peer.
                     const syncResult = wholeFileMode ? await SendFile(targetPeer.address, fileName) : await SyncFile(targetPeer.address, fileName);
                     if (syncResult.keepLocal) {
                         transferOutcomes.push(`${peerPrefix}${fileName}: receiver kept its newer version. Use "Pull Selected from Peer" to fetch it.`);
                     } else if (syncResult.conflictFile) {
                         transferOutcomes.push(`${peerPrefix}Conflict for ${fileName}. Receiver kept its file; incoming copy: ${syncResult.conflictFile}`);
                     } else {
+                        // Summarize the verified transfer using the metrics for its mode.
                         const resultSummary = wholeFileMode ? 'Whole file verified on receiver.'
                             : `Verified on receiver. Sent ${syncResult.chunksSent} of ${syncResult.totalChunks} chunks (${syncResult.chunkBytesSent} bytes of chunk data; excludes metadata and HTTP overhead).`;
                         transferOutcomes.push(`${peerPrefix}${fileName}: ${resultSummary}${syncResult.baseUpdated ? '' : ' Local file changed during transfer; latest edits are not confirmed synced.'}`);
                     }
                     setTransferQueueState(queueLabel, 'Complete');
                 } catch (transferError) {
-                    if (transferCancellationRequested) {
+                    // Handle cancellation separately so it is not shown as a failed transfer.
+                    if (await outgoingTransfer.cancellation) {
                         transferOutcomes.push(`${peerPrefix}${fileName}: transfer cancelled.`);
                         setTransferQueueState(queueLabel, 'Cancelled');
                     } else {
@@ -1738,6 +2043,13 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
                         technicalErrors.push(`${peerPrefix}${fileName}: ${String(transferError ?? 'Unknown transfer error')}`);
                         setTransferQueueState(queueLabel, 'Failed');
                     }
+                } finally {
+                    // Finish the cancellation call before the next file can become active.
+                    await outgoingTransfer.cancellation;
+                    // Clear this file's progress as soon as its send completes or stops.
+                    activeOutgoingTransfer = null;
+                    if (transferProgressPanel) transferProgressPanel.hidden = true;
+                    renderQueuedTransferCards();
                 }
             }
         }
@@ -1755,32 +2067,49 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
 
 // Pauses or resumes the active incremental transfer on the backend.
 pauseTransferButton?.addEventListener('click', async () => {
-    if (!transferInProgress) return;
+    // Capture the active transfer before sending its pause or resume request.
+    const outgoingTransfer = activeOutgoingTransfer;
+    if (!outgoingTransfer || outgoingTransfer.cancellation) return;
+    // Switch to the opposite pause state for this transfer.
     const nextPausedState = !transferPaused;
     pauseTransferButton.disabled = true;
     try {
         await SetTransferPaused(nextPausedState);
+        if (activeOutgoingTransfer !== outgoingTransfer || outgoingTransfer.cancellation) return;
         transferPaused = nextPausedState;
         pauseTransferButton.textContent = transferPaused ? 'Resume' : 'Pause';
         if (transferProgressDetail) transferProgressDetail.textContent = transferPaused ? 'Transfer paused. Resume when ready.' : 'Transfer resumed.';
+        if (recentFileActivity) recentFileActivity.textContent = `${outgoingTransfer.fileName}: transfer ${transferPaused ? 'paused' : 'resumed'}.`;
     } catch (pauseError) {
         if (recentFileActivity) recentFileActivity.textContent = `Cannot change transfer state: ${friendlyTransferError(pauseError)}`;
     } finally {
-        pauseTransferButton.disabled = !transferInProgress;
+        if (activeOutgoingTransfer === outgoingTransfer) pauseTransferButton.disabled = Boolean(outgoingTransfer.cancellation);
     }
 });
 
-// Cancels the active backend request and prevents remaining queue items from starting.
+// Cancels only the file currently sending and leaves the rest of the queue in place.
 cancelTransferButton?.addEventListener('click', async () => {
-    if (!transferInProgress) return;
-    transferCancellationRequested = true;
+    // Capture the active transfer so its cancel action cannot target another file.
+    const outgoingTransfer = activeOutgoingTransfer;
+    if (!outgoingTransfer || outgoingTransfer.cancellation) return;
     cancelTransferButton.disabled = true;
-    try {
-        await CancelActiveTransfer();
-        if (transferProgressTitle) transferProgressTitle.textContent = 'Cancelling transfer';
-        if (transferProgressDetail) transferProgressDetail.textContent = 'Stopping the active request and remaining queued files.';
-    } catch (cancelError) {
-        if (recentFileActivity) recentFileActivity.textContent = `Cannot cancel transfer: ${friendlyTransferError(cancelError)}`;
+    // Keep the active card visible until local work and any rollback have stopped.
+    if (pauseTransferButton) pauseTransferButton.disabled = true;
+    if (transferProgressTitle) transferProgressTitle.textContent = `Cancelling: ${outgoingTransfer.fileName}`;
+    if (transferProgressDetail) transferProgressDetail.textContent = 'Waiting for this file to stop…';
+    if (recentFileActivity) recentFileActivity.textContent = `${outgoingTransfer.fileName}: cancelling transfer…`;
+    outgoingTransfer.cancellation = CancelActiveTransfer().catch(cancelError => {
+        if (recentFileActivity) recentFileActivity.textContent = `${outgoingTransfer.fileName}: could not cancel transfer. ${friendlyTransferError(cancelError)}`;
+        return false;
+    });
+    if (!await outgoingTransfer.cancellation && activeOutgoingTransfer === outgoingTransfer) {
+        outgoingTransfer.cancellation = undefined;
+        // Read the last progress update before restoring the card's controls.
+        const lastProgress = outgoingTransfer.lastProgress;
+        if (lastProgress) {
+            renderTransferProgress(lastProgress);
+            if (pauseTransferButton) pauseTransferButton.disabled = lastProgress.phase !== 'Sending chunks';
+        }
     }
 });
 
@@ -1790,16 +2119,20 @@ pullFileButton?.addEventListener('click', async () => {
         if (recentFileActivity) recentFileActivity.textContent = 'Select file(s) and one specific online peer to pull from.';
         return;
     }
+    // Expand selected folders to the files that can be pulled.
     const filesToPull = expandSelectedFileNames();
     if (filesToPull.length === 0) {
         if (recentFileActivity) recentFileActivity.textContent = 'The selected folder has no files to pull.';
         return;
     }
     setTransferBusy(true);
+    // Collect a separate result for each requested file.
     const pullOutcomes: string[] = [];
     try {
+        // Fetch each requested file and record its outcome.
         for (const fileName of filesToPull) {
             try {
+                // Ask the selected peer for this file and read the verified result.
                 const pullResult = await PullFile(selectedDeviceAddress, fileName);
                 if (pullResult.keepLocal) pullOutcomes.push(`Pull ${fileName}: local version is already newer.`);
                 else if (pullResult.conflictFile) pullOutcomes.push(`Pull ${fileName}: conflict preserved at ${pullResult.conflictFile}.`);
@@ -1821,14 +2154,17 @@ reconstructFileButton?.addEventListener('click', async () => {
         if (recentFileActivity) recentFileActivity.textContent = 'Select file(s) to reconstruct and verify.';
         return;
     }
+    // Expand selected folders before reconstructing their files.
     const filesToReconstruct = expandSelectedFileNames();
     if (filesToReconstruct.length === 0) {
         if (recentFileActivity) recentFileActivity.textContent = 'The selected folder has no files to reconstruct.';
         return;
     }
     setTransferBusy(true);
+    // Collect the reconstruction result from each selected file.
     const reconstructOutcomes: string[] = [];
     try {
+        // Rebuild each selected file from its cached chunks.
         for (const fileName of filesToReconstruct) {
             try {
                 await ReconstructFile(fileName);
@@ -1849,19 +2185,33 @@ wholeFileButton?.addEventListener('click', () => { void transferSelectedFiles(tr
 // Rabindra Neupane
 // File picker implementation: Nisham Karki. Working-folder selection: Rabindra Neupane.
 const selectFileButton = document.querySelector<HTMLButtonElement>('#select-file-button');
+// Find the field used to search by file name.
 const fileSearchInput = document.querySelector<HTMLInputElement>('#file-search-input');
+// Find the filter for sync status.
 const fileStatusFilterInput = document.querySelector<HTMLSelectElement>('#file-status-filter-input');
+// Find the filter for the modified date.
 const fileDateFilterInput = document.querySelector<HTMLSelectElement>('#file-date-filter-input');
+// Find the filter for file categories.
 const fileTypeFilterInput = document.querySelector<HTMLSelectElement>('#file-type-filter-input');
+// Find the filter for file sizes.
 const fileSizeFilterInput = document.querySelector<HTMLSelectElement>('#file-size-filter-input');
+// Find the date range fields shown for the Custom option.
 const customDateRange = document.querySelector<HTMLElement>('#custom-date-range');
+// Find the first date included in a custom range.
 const fileDateStartInput = document.querySelector<HTMLInputElement>('#file-date-start');
+// Find the last date included in a custom range.
 const fileDateEndInput = document.querySelector<HTMLInputElement>('#file-date-end');
+// Find the disclosure that holds the file filters.
 const fileFilterMenu = document.querySelector<HTMLDetailsElement>('.file-filter-menu');
+// Find the summary text that counts active filters.
 const fileFilterSummary = document.querySelector<HTMLElement>('#file-filter-summary span:last-child');
+// Find the action that reloads the file list.
 const refreshFilesButton = document.querySelector<HTMLButtonElement>('#refresh-files-button');
+// Find the refresh label that changes while loading.
 const refreshFilesLabel = document.querySelector<HTMLElement>('#refresh-files-label');
+// Find the workspace panel that reflects the refresh state.
 const fileDetailsPanel = document.querySelector<HTMLElement>('.file-details');
+// Find the overlay that marks the list as refreshing.
 const fileRefreshOverlay = document.querySelector<HTMLElement>('#file-refresh-overlay');
 let fileListRefreshing = false;
 let fileListSignature = '';
@@ -1879,15 +2229,19 @@ let leftDragAnchorName: string | null = null;
 let leftDragActivated = false;
 let suppressNextRowClick = false;
 
+// Add or remove one entry from the active file selection.
 function applySelectionState(entryName: string, isChecked: boolean) {
     if (!entryName) return;
+    // Update the shared selection before redrawing the checkboxes.
     if (isChecked) selectedFileNames.add(entryName);
     else selectedFileNames.delete(entryName);
     selectionSource = 'Synced Files';
     updateFileSelection();
 }
 
+// Finish drag selection and suppress any leftover click.
 function endLeftDragSelection() {
+    // Ignore mouse release when no drag selection is active.
     if (!leftDragSelecting) return;
     if (leftDragActivated) suppressNextRowClick = true;
     leftDragSelecting = false;
@@ -1898,8 +2252,11 @@ function endLeftDragSelection() {
 
 window.addEventListener('mousemove', mouseEvent => {
     if (!leftDragSelecting) return;
+    // Find what is under the pointer while selecting rows.
     const hoveredElement = document.elementFromPoint(mouseEvent.clientX, mouseEvent.clientY);
+    // Match the hovered element to its workspace table row.
     const hoveredRow = hoveredElement?.closest<HTMLTableRowElement>('#synced-file-list tr[data-entry-name]');
+    // Read the path used to identify this file or folder.
     const entryName = hoveredRow?.dataset.entryName;
     if (!entryName) return;
     if (!leftDragActivated && leftDragAnchorName) {
@@ -1924,6 +2281,7 @@ document.getElementById('sync-dashboard-panel')?.addEventListener('click', click
         suppressNextRowClick = false;
         return;
     }
+    // Read the click target to tell whether the file table handled it.
     const target = clickEvent.target as HTMLElement | null;
     if (!target) return;
     if (target.closest('#synced-file-list tr, #sync-destination-section, .header-actions, .file-table-tools, .folder-breadcrumbs, .file-actions-menu, button, input, select, label, summary, a, [role="menu"], [role="listbox"]')) {
@@ -1933,7 +2291,9 @@ document.getElementById('sync-dashboard-panel')?.addEventListener('click', click
     updateFileSelection();
 });
 
+// Check whether any dragged item can be moved to this folder.
 function canDropOntoFolder(paths: string[], targetFolder: string): boolean {
+    // Allow at least one valid move and reject drops into an item's own subtree.
     return paths.some(sourcePath =>
         sourcePath
         && sourcePath !== targetFolder
@@ -1942,23 +2302,32 @@ function canDropOntoFolder(paths: string[], targetFolder: string): boolean {
     );
 }
 
+// Return the parent folder for a relative workspace path.
 function parentFolderOf(relPath: string): string {
+    // Find the separator before the final path segment.
     const slashIndex = relPath.lastIndexOf('/');
     return slashIndex > 0 ? relPath.slice(0, slashIndex) : '';
 }
 
+// Return just the name at the end of a workspace path.
 function baseNameOf(relPath: string): string {
+    // Find where the final path segment starts.
     const slashIndex = relPath.lastIndexOf('/');
     return slashIndex >= 0 ? relPath.slice(slashIndex + 1) : relPath;
 }
 
 // Expands any selected folders into all regular files inside them for peer transfers.
 function expandSelectedFileNames(): string[] {
+    // Keep each transfer path once even when selections overlap.
     const expanded = new Set<string>();
+    // Record which selected paths represent folders.
     const dirSet = new Set(allSyncedEntries.filter(entry => entry.isDir).map(entry => entry.name));
+    // Collect descendants into a set so overlapping selections send each file once.
     for (const selectedName of selectedFileNames) {
         if (dirSet.has(selectedName)) {
+            // Add a slash so files with similar names are excluded.
             const prefix = `${selectedName}/`;
+            // Find regular files under this selected folder.
             for (const entry of allSyncedEntries) {
                 if (!entry.isDir && entry.name.startsWith(prefix)) {
                     expanded.add(entry.name);
@@ -1971,7 +2340,9 @@ function expandSelectedFileNames(): string[] {
     return [...expanded];
 }
 
+// Move the valid entries and report any failures individually.
 async function moveEntriesIntoFolder(sourceRelPaths: string[], targetFolderRelPath: string) {
+    // Exclude paths that are already there or would create a folder loop.
     const movablePaths = sourceRelPaths.filter(sourcePath =>
         sourcePath
         && sourcePath !== targetFolderRelPath
@@ -1981,9 +2352,12 @@ async function moveEntriesIntoFolder(sourceRelPaths: string[], targetFolderRelPa
     if (movablePaths.length === 0) return;
 
     let movedCount = 0;
+    // Collect any files that could not be moved.
     const moveErrors: string[] = [];
+    // Record each move separately so the activity can report partial success.
     for (const sourceRelPath of movablePaths) {
         try {
+            // Move the entry in Go and read its resulting workspace path.
             const movedPath = await MoveSyncedEntry(sourceRelPath, targetFolderRelPath);
             if (selectedFileNames.has(sourceRelPath)) {
                 selectedFileNames.delete(sourceRelPath);
@@ -1997,6 +2371,7 @@ async function moveEntriesIntoFolder(sourceRelPaths: string[], targetFolderRelPa
     fileListSignature = '';
     await refreshSyncedFiles();
     if (recentFileActivity) {
+        // Use the workspace name when the target is its root.
         const destLabel = targetFolderRelPath || 'Synced Files';
         if (moveErrors.length > 0 && movedCount === 0) {
             recentFileActivity.textContent = `Could not move: ${moveErrors.join('; ')}`;
@@ -2008,14 +2383,18 @@ async function moveEntriesIntoFolder(sourceRelPaths: string[], targetFolderRelPa
     }
 }
 
+// Rebuild the clickable path from the workspace root to the open folder.
 function renderFolderBreadcrumbs() {
+    // Find where to display the folder navigation.
     const breadcrumbNav = document.getElementById('folder-breadcrumbs');
     if (!breadcrumbNav) return;
     breadcrumbNav.replaceChildren();
 
+    // Start the path with the root folder.
     const segments: { label: string; path: string }[] = [{ label: 'Synced Files', path: '' }];
     if (currentFolderPath) {
         let runningPath = '';
+        // Accumulate the path so each breadcrumb can open its own folder.
         for (const part of currentFolderPath.split('/')) {
             runningPath = runningPath ? `${runningPath}/${part}` : part;
             segments.push({ label: part, path: runningPath });
@@ -2024,11 +2403,13 @@ function renderFolderBreadcrumbs() {
 
     segments.forEach((segment, index) => {
         if (index > 0) {
+            // Separate this folder from the preceding breadcrumb.
             const separator = document.createElement('span');
             separator.className = 'breadcrumb-separator';
             separator.appendChild(createLucideIcon(ChevronRight, { size: 13 }));
             breadcrumbNav.appendChild(separator);
         }
+        // Make each folder in the path clickable.
         const crumbButton = document.createElement('button');
         crumbButton.type = 'button';
         crumbButton.className = 'breadcrumb-button';
@@ -2051,7 +2432,9 @@ function renderFolderBreadcrumbs() {
         crumbButton.addEventListener('drop', dragEvent => {
             dragEvent.preventDefault();
             crumbButton.classList.remove('is-drop-target');
+            // Read the dragged path from the browser if the local list is empty.
             const fallbackPath = dragEvent.dataTransfer?.getData('text/plain') || '';
+            // Prefer the full selection stored by the workspace during drag.
             const pathsToMove = draggedEntryPaths.length > 0 ? [...draggedEntryPaths] : (fallbackPath ? [fallbackPath] : []);
             draggedEntryPaths = [];
             if (pathsToMove.length > 0) void moveEntriesIntoFolder(pathsToMove, segment.path);
@@ -2063,20 +2446,27 @@ function renderFolderBreadcrumbs() {
 // Rabindra Neupane
 // Caps the file table scroll height to six visible rows.
 function sizeFileList() {
+    // Find the viewport that will scroll when rows exceed the visible limit.
     const scrollViewport = document.querySelector<HTMLElement>('.file-table-scroll');
+    // Find the table used to measure the rows.
     const filesTableElement = document.querySelector<HTMLTableElement>('.file-table');
     if (!scrollViewport || !filesTableElement) return;
+    // Read the rendered rows from the table body.
     const tableRows = filesTableElement.tBodies[0]?.rows;
     if (!tableRows?.length) {
         scrollViewport.style.maxHeight = '';
         return;
     }
+    // Measure the sixth row to give the remaining files an inner scrollbar.
     const lastVisibleRow = tableRows[Math.min(6, tableRows.length) - 1];
+    // Measure from the table top through the last row that should be visible.
     const visibleHeight = lastVisibleRow.getBoundingClientRect().bottom - filesTableElement.getBoundingClientRect().top;
     scrollViewport.style.maxHeight = `${Math.ceil(visibleHeight)}px`;
 }
 
+// Recalculate the file list height when the table changes size.
 const fileTableObserver = new ResizeObserver(sizeFileList);
+// Find the table to observe for height changes.
 const fileTable = document.querySelector('.file-table');
 if (fileTable) fileTableObserver.observe(fileTable);
 window.addEventListener('beforeunload', () => fileTableObserver.disconnect());
@@ -2084,69 +2474,72 @@ window.addEventListener('beforeunload', () => fileTableObserver.disconnect());
 // Rabindra Neupane
 // Synchronizes row checkboxes, the select-all checkbox, and selection counters.
 function updateFileSelection() {
-    const selectionSummaryLabel = document.getElementById('selected-files');
-    if (selectionSummaryLabel) selectionSummaryLabel.textContent = selectedFileNames.size
-        ? `${selectionSource} (${selectedFileNames.size} selected): ${[...selectedFileNames].join(', ')}`
-        : 'No files selected';
-    document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]').forEach(checkboxInput => {
-        checkboxInput.checked = selectedFileNames.has(checkboxInput.value);
-        const row = checkboxInput.closest('tr');
-        row?.classList.toggle('selected-file', checkboxInput.checked);
-        const nameCell = row?.querySelector<HTMLElement>('.file-name-cell');
-        if (nameCell) nameCell.draggable = checkboxInput.checked;
-    });
-    const selectedCountPill = document.getElementById('selected-file-count');
-    if (selectedCountPill) selectedCountPill.textContent = `${selectedFileNames.size} file${selectedFileNames.size === 1 ? '' : 's'} selected`;
-    const rowCheckboxes = Array.from(document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]'));
-    const selectAllCheckbox = document.querySelector<HTMLInputElement>('#select-all-files');
-    if (selectAllCheckbox) {
-        selectAllCheckbox.checked = rowCheckboxes.length > 0 && rowCheckboxes.every(checkboxInput => checkboxInput.checked);
-        selectAllCheckbox.indeterminate = selectedFileNames.size > 0 && !selectAllCheckbox.checked;
+    const summaryEl = document.getElementById('selected-files');
+    if (summaryEl) {
+        summaryEl.textContent = selectedFileNames.size
+            ? `${selectionSource} (${selectedFileNames.size} selected): ${[...selectedFileNames].join(', ')}`
+            : 'No files selected';
+    }
+
+    const rowChecks = Array.from(document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]'));
+    for (const cb of rowChecks) {
+        cb.checked = selectedFileNames.has(cb.value);
+        const tr = cb.closest('tr');
+        tr?.classList.toggle('selected-file', cb.checked);
+        const nameCell = tr?.querySelector<HTMLElement>('.file-name-cell');
+        if (nameCell) nameCell.draggable = cb.checked;
+    }
+
+    const countEl = document.getElementById('selected-file-count');
+    if (countEl) {
+        countEl.textContent = `${selectedFileNames.size} file${selectedFileNames.size === 1 ? '' : 's'} selected`;
+    }
+
+    const masterCheck = document.querySelector<HTMLInputElement>('#select-all-files');
+    if (masterCheck) {
+        masterCheck.checked = rowChecks.length > 0 && rowChecks.every(cb => cb.checked);
+        masterCheck.indeterminate = selectedFileNames.size > 0 && !masterCheck.checked;
     }
     updateTransferActionAvailability();
 }
 
 // Rabindra Neupane
-// Formats a byte count into B, KB, or MB for the file table.
-function formatFileSize(sizeBytes: number): string {
-    if (sizeBytes < 1024) return `${sizeBytes} B`;
-    if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(sizeBytes < 10 * 1024 ? 1 : 0)} KB`;
-    return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+function formatFileSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 // Rabindra Neupane
-// Converts a timestamp string to local date/time when valid.
-function formatModifiedTime(timestampValue: string): string {
-    const modifiedDate = new Date(timestampValue);
-    return Number.isNaN(modifiedDate.getTime()) ? timestampValue : modifiedDate.toLocaleString();
+function formatModifiedTime(rawTs: string): string {
+    const dt = new Date(rawTs);
+    return Number.isNaN(dt.getTime()) ? rawTs : dt.toLocaleString();
 }
 
-// matchesModifiedDate applies the selected local-time date range to one file timestamp.
-function matchesModifiedDate(timestampValue: string): boolean {
-    // Keep every file visible when no date range is selected.
+function matchesModifiedDate(rawTs: string): boolean {
     if (fileDateFilter === 'all') return true;
-    // Exclude an invalid timestamp only when a date filter requires a valid date.
-    const modifiedDate = new Date(timestampValue);
-    if (Number.isNaN(modifiedDate.getTime())) return false;
-    // Compare inclusive local start and end dates when the user selects a custom range.
+    const dt = new Date(rawTs);
+    if (Number.isNaN(dt.getTime())) return false;
+
     if (fileDateFilter === 'custom') {
-        const startDate = fileDateStartInput?.value ? new Date(`${fileDateStartInput.value}T00:00:00`) : null;
-        const endDate = fileDateEndInput?.value ? new Date(`${fileDateEndInput.value}T23:59:59.999`) : null;
-        return (!startDate || modifiedDate >= startDate) && (!endDate || modifiedDate <= endDate);
+        const from = fileDateStartInput?.value ? new Date(`${fileDateStartInput.value}T00:00:00`) : null;
+        const to = fileDateEndInput?.value ? new Date(`${fileDateEndInput.value}T23:59:59.999`) : null;
+        return (!from || dt >= from) && (!to || dt <= to);
     }
-    // Compare against the start of today in the current device time zone.
+
     const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    if (fileDateFilter === 'today') return modifiedDate >= startOfToday;
-    // Use rolling local-time windows for the week and month options.
-    const daysToSubtract = fileDateFilter === 'week' ? 7 : 30;
-    const rangeStart = new Date(startOfToday);
-    rangeStart.setDate(rangeStart.getDate() - daysToSubtract);
-    return modifiedDate >= rangeStart;
+    const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (fileDateFilter === 'today') return dt >= todayMidnight;
+
+    const lookbackDays = fileDateFilter === 'week' ? 7 : 30;
+    const cutoff = new Date(todayMidnight);
+    cutoff.setDate(cutoff.getDate() - lookbackDays);
+    return dt >= cutoff;
 }
 
 // fileCategory groups common extensions without asking the backend to infer a file's contents.
 function fileCategory(fileName: string): string {
+    // Normalize the extension so category matching ignores case.
     const extension = fileName.includes('.') ? fileName.slice(fileName.lastIndexOf('.')).toLowerCase() : '';
     if (['.txt', '.doc', '.docx', '.rtf', '.odt', '.md'].includes(extension)) return 'document';
     if (['.csv', '.xls', '.xlsx', '.ods'].includes(extension)) return 'spreadsheet';
@@ -2158,7 +2551,9 @@ function fileCategory(fileName: string): string {
 
 // matchesFileSize applies the selected byte range using binary megabyte boundaries.
 function matchesFileSize(sizeBytes: number): boolean {
+    // Compare sizes in bytes using the selected binary size boundaries.
     const tenMegabytes = 10 * 1024 * 1024;
+    // Set the upper boundary of the middle file-size range.
     const hundredMegabytes = 100 * 1024 * 1024;
     if (fileSizeFilter === 'small') return sizeBytes < tenMegabytes;
     if (fileSizeFilter === 'medium') return sizeBytes >= tenMegabytes && sizeBytes <= hundredMegabytes;
@@ -2168,10 +2563,12 @@ function matchesFileSize(sizeBytes: number): boolean {
 
 // updateFileFilterSummary shows when one or more optional filters are narrowing the list.
 function updateFileFilterSummary() {
+    // Count only the filters that are currently narrowing the list.
     const activeCount = [fileStatusFilter, fileTypeFilter, fileSizeFilter, fileDateFilter !== 'all' ? fileDateFilter : ''].filter(Boolean).length;
     if (fileFilterSummary) {
         fileFilterSummary.textContent = activeCount ? `Filters (${activeCount})` : 'Filters';
     }
+    // Find the control that resets all active filters.
     const clearFiltersButton = document.getElementById('clear-filters-button') as HTMLButtonElement | null;
     if (clearFiltersButton) {
         clearFiltersButton.disabled = activeCount === 0;
@@ -2181,11 +2578,14 @@ function updateFileFilterSummary() {
 // renderFileStatusFilter keeps all core FileSync statuses plus any backend-reported statuses available.
 function renderFileStatusFilter(fileStatuses: Record<string, string>) {
     if (!fileStatusFilterInput) return;
+    // Keep the standard statuses available even when no files match them.
     const knownStatuses = ['Local only', 'Modified', 'Synced', 'Conflict'];
+    // Merge known statuses with statuses currently reported by Go.
     const availableStatuses = [...new Set([...knownStatuses, ...Object.values(fileStatuses).filter(Boolean)])]
         .sort((firstStatus, secondStatus) => firstStatus.localeCompare(secondStatus));
     if (fileStatusFilter && !availableStatuses.includes(fileStatusFilter)) fileStatusFilter = '';
     fileStatusFilterInput.replaceChildren(new Option('All statuses', ''));
+    // Add each available status to the filter control.
     for (const status of availableStatuses) fileStatusFilterInput.appendChild(new Option(status, status));
     fileStatusFilterInput.value = fileStatusFilter;
 }
@@ -2195,6 +2595,7 @@ let activeFileActionsButton: HTMLButtonElement | null = null;
 
 // closeFileActionsMenu removes the currently open per-file overflow menu.
 function closeFileActionsMenu() {
+    // Remove the menu before clearing the active trigger.
     activeFileActionsMenu?.remove();
     if (activeFileActionsButton) activeFileActionsButton.setAttribute('aria-expanded', 'false');
     activeFileActionsMenu = null;
@@ -2203,6 +2604,7 @@ function closeFileActionsMenu() {
 
 // selectSingleFile makes an overflow action operate on exactly the chosen table row.
 function selectSingleFile(fileName: string) {
+    // Replace the previous selection with the file that owns the action menu.
     selectedFileNames.clear();
     selectedFileNames.add(fileName);
     selectionSource = 'File actions';
@@ -2211,12 +2613,14 @@ function selectSingleFile(fileName: string) {
 
 // pullSingleFile fetches the selected file from the one currently selected peer.
 async function pullSingleFile(fileName: string) {
+    // Require one specific peer so a pull has a single source.
     if (!selectedDeviceAddress || selectedDeviceID === '__all__') {
         if (recentFileActivity) recentFileActivity.textContent = 'Choose one online device before fetching a file.';
         return;
     }
     setTransferBusy(true);
     try {
+        // Fetch the file and read the resulting verification or conflict status.
         const pullResult = await PullFile(selectedDeviceAddress, fileName);
         if (recentFileActivity) {
             recentFileActivity.textContent = pullResult.keepLocal
@@ -2241,6 +2645,7 @@ async function reconstructSingleFile(fileName: string) {
         if (recentFileActivity) recentFileActivity.textContent = `${fileName}: reconstructed and SHA-256 verified in Reconstructed Files.`;
     } catch (reconstructionError) {
         if (recentFileActivity) recentFileActivity.textContent = `Could not verify ${fileName}: ${reconstructionError}`;
+    // Show a verification failure in the activity panel.
     } finally {
         setTransferBusy(false);
     }
@@ -2251,6 +2656,7 @@ async function archiveSingleFile(fileName: string) {
     if (!window.confirm(`Archive ${fileName}? The file will leave Synced Files but remain restorable from Archive.`)) return;
     try {
         await ArchiveSyncedFile(fileName);
+        // Drop the archived file from the active selection before refreshing.
         selectedFileNames.delete(fileName);
         updateFileSelection();
         await refreshSyncedFiles();
@@ -2263,7 +2669,9 @@ async function archiveSingleFile(fileName: string) {
 // saveSingleFileToComputer copies one file through the native Save dialog without removing it from FileSync.
 async function saveSingleFileToComputer(fileName: string) {
     try {
+        // Ask the native Save dialog where to copy this file.
         const savedPath = await SaveSyncedFileToComputer(fileName);
+        // Distinguish a finished export from a canceled Save dialog.
         if (recentFileActivity) recentFileActivity.textContent = savedPath
             ? `${fileName}: saved to ${savedPath}.`
             : `${fileName}: save canceled.`;
@@ -2274,6 +2682,7 @@ async function saveSingleFileToComputer(fileName: string) {
 
 // createFileActionButton builds one compact menu item with an optional unavailable hint.
 function createFileActionButton(label: string, disabled: boolean, hint: string, action: () => void) {
+    // Use a native button for this file action.
     const menuButton = document.createElement('button');
     menuButton.type = 'button';
     menuButton.className = 'file-actions-item';
@@ -2288,12 +2697,13 @@ function createFileActionButton(label: string, disabled: boolean, hint: string, 
     return menuButton;
 }
 
-// Deletes a folder from Synced Files after user confirmation.
+// Moves the folder and its contents to Archive after user confirmation.
 async function deleteSingleFolder(folderName: string) {
-    if (!window.confirm(`Delete folder "${folderName}" and all files inside it from Synced Files?`)) return;
+    if (!window.confirm(`Move "${folderName}" and everything inside it to Archive? You can restore the folder from Archive.`)) return;
     try {
         await DeleteSyncedFolder(folderName);
         selectedFileNames.delete(folderName);
+        // Clear selected descendants because those files left the workspace too.
         for (const selectedName of [...selectedFileNames]) {
             if (selectedName.startsWith(`${folderName}/`)) selectedFileNames.delete(selectedName);
         }
@@ -2302,7 +2712,7 @@ async function deleteSingleFolder(folderName: string) {
         }
         fileListSignature = '';
         await refreshSyncedFiles();
-        if (recentFileActivity) recentFileActivity.textContent = `Deleted folder ${folderName}.`;
+        if (recentFileActivity) recentFileActivity.textContent = `Moved folder ${folderName} to Archive.`;
     } catch (deleteError) {
         if (recentFileActivity) recentFileActivity.textContent = `Could not delete folder ${folderName}: ${deleteError}`;
     }
@@ -2310,14 +2720,19 @@ async function deleteSingleFolder(folderName: string) {
 
 // openFileActionsMenu displays single-file or folder actions without clipping inside the table.
 function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string, isFolder = false) {
+    // Treat a second click on the same row menu as a close action.
     if (activeFileActionsButton === actionButton) {
         closeFileActionsMenu();
         return;
     }
     closeFileActionsMenu();
+    // Require one peer for actions that fetch a file.
     const hasSpecificPeer = Boolean(selectedDeviceAddress) && selectedDeviceID !== '__all__';
+    // Offer Sync when the app is connected, idle, and has a destination.
     const canSync = !transferInProgress && localRegistrationIsReady && Boolean(selectedDeviceAddress);
+    // Offer Fetch when exactly one destination can provide the file.
     const canFetch = !transferInProgress && localRegistrationIsReady && hasSpecificPeer;
+    // Create the menu for this file or folder.
     const menu = document.createElement('div');
     menu.className = 'file-actions-menu';
     menu.setAttribute('role', 'menu');
@@ -2373,7 +2788,9 @@ function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string, 
         );
     }
     document.body.appendChild(menu);
+    // Measure the trigger so the menu can open beside it.
     const buttonBounds = actionButton.getBoundingClientRect();
+    // Measure the menu before positioning it within the viewport.
     const menuBounds = menu.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(buttonBounds.right - menuBounds.width, window.innerWidth - menuBounds.width - 8))}px`;
     menu.style.top = `${Math.max(8, Math.min(buttonBounds.bottom + 6, window.innerHeight - menuBounds.height - 8))}px`;
@@ -2385,6 +2802,7 @@ function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string, 
 
 // Close the overflow menu when focus moves outside its button and surface.
 document.addEventListener('pointerdown', pointerEvent => {
+    // Check whether the pointer pressed outside the open action menu.
     const target = pointerEvent.target;
     if (target instanceof Node && !activeFileActionsMenu?.contains(target) && !activeFileActionsButton?.contains(target)) closeFileActionsMenu();
 });
@@ -2396,8 +2814,10 @@ async function refreshSyncedFiles() {
     if (!hasWailsGo()) return;
     if (fileListRefreshing) return;
     fileListRefreshing = true;
+    // Find the label that reports file listing and refresh errors.
     const fileListStatus = document.getElementById('file-list-status');
     try {
+        // Load names and statuses together and fall back to local status if needed.
         const [syncedFiles, fileStatuses] = await Promise.all([
             ListSyncedFiles(),
             GetFileSyncStatuses().catch(() => ({} as Record<string, string>))
@@ -2408,6 +2828,7 @@ async function refreshSyncedFiles() {
         }
         renderFolderBreadcrumbs();
 
+        // Drop selections whose files disappeared since the last refresh.
         for (const fileName of selectedFileNames) {
             if (!syncedFiles.some(syncedFile => syncedFile.name === fileName)) selectedFileNames.delete(fileName);
         }
@@ -2415,12 +2836,17 @@ async function refreshSyncedFiles() {
         // Keep the status choices current before filtering the visible file rows.
         renderFileStatusFilter(fileStatuses);
 
+        // Check whether filters require looking beyond the current folder.
         const hasActiveFilter = Boolean(fileSearchTerm || fileStatusFilter || fileDateFilter !== 'all' || fileTypeFilter || fileSizeFilter);
+        // Apply the current search and filters to the workspace entries.
         const filteredSyncedFiles = syncedFiles.filter(syncedFile => {
+            // Show the current folder by default and search across folders when filters are active.
             if (!hasActiveFilter && parentFolderOf(syncedFile.name) !== currentFolderPath) {
                 return false;
             }
+            // Use Local only when Go has no saved sync status for this file.
             const syncStatus = fileStatuses[syncedFile.name] || 'Local only';
+            // Identify folders separately from files categorized by extension.
             const entryType = syncedFile.isDir ? 'folder' : fileCategory(syncedFile.name);
             return syncedFile.name.toLocaleLowerCase().includes(fileSearchTerm)
                 && (!fileStatusFilter || syncStatus === fileStatusFilter)
@@ -2428,14 +2854,19 @@ async function refreshSyncedFiles() {
                 && (!fileTypeFilter || entryType === fileTypeFilter)
                 && matchesFileSize(syncedFile.size);
         });
+        // Compare the data and filter settings before rebuilding the table.
         const tableSignature = JSON.stringify({ syncedFiles, fileStatuses, currentFolderPath, fileSearchTerm, fileStatusFilter, fileDateFilter, fileTypeFilter, fileSizeFilter, customDateStart: fileDateStartInput?.value, customDateEnd: fileDateEndInput?.value });
         if (tableSignature !== fileListSignature) {
+            // Find the table body that receives the filtered rows.
             const fileTableBody = document.getElementById('synced-file-list');
             if (!fileTableBody) return;
             closeFileActionsMenu();
             fileTableBody.replaceChildren();
+            // Build the table rows from the filtered entries.
             for (const syncedFile of filteredSyncedFiles) {
+                // Use the entry type to choose the folder or file row behavior.
                 const isFolder = Boolean(syncedFile.isDir);
+                // Create one table row for this workspace entry.
                 const fileRow = document.createElement('tr');
                 fileRow.dataset.entryName = syncedFile.name;
                 if (isFolder) {
@@ -2445,6 +2876,7 @@ async function refreshSyncedFiles() {
 
                 if (isFolder) {
                     fileRow.addEventListener('dragover', dragEvent => {
+                        // Allow dragging over a folder only when it is a valid destination.
                         if (!canDropOntoFolder(draggedEntryPaths, syncedFile.name)) return;
                         dragEvent.preventDefault();
                         fileRow.classList.add('is-drop-target');
@@ -2455,14 +2887,18 @@ async function refreshSyncedFiles() {
                     fileRow.addEventListener('drop', dragEvent => {
                         dragEvent.preventDefault();
                         fileRow.classList.remove('is-drop-target');
+                        // Recover the dragged path from the browser when needed.
                         const fallbackPath = dragEvent.dataTransfer?.getData('text/plain') || '';
+                        // Use every dragged selection when moving into this folder.
                         const pathsToMove = draggedEntryPaths.length > 0 ? [...draggedEntryPaths] : (fallbackPath ? [fallbackPath] : []);
                         draggedEntryPaths = [];
                         if (pathsToMove.length > 0) void moveEntriesIntoFolder(pathsToMove, syncedFile.name);
                     });
                 }
 
+                // Reserve the first cell for the selection control.
                 const checkboxCell = document.createElement('td');
+                // Reserve the file name cell for the label and drag handle.
                 const nameCell = document.createElement('td');
                 nameCell.draggable = selectedFileNames.has(syncedFile.name);
                 nameCell.className = 'file-name-cell';
@@ -2474,6 +2910,7 @@ async function refreshSyncedFiles() {
                     dragEvent.dataTransfer?.setData('text/plain', syncedFile.name);
                     if (dragEvent.dataTransfer) dragEvent.dataTransfer.effectAllowed = 'move';
                     document.querySelectorAll<HTMLTableRowElement>('#synced-file-list tr').forEach(row => {
+                        // Find the row checkbox to display whether the drag selected it.
                         const checkbox = row.querySelector<HTMLInputElement>('input[type="checkbox"]');
                         if (checkbox && draggedEntryPaths.includes(checkbox.value)) {
                             row.classList.add('is-dragging');
@@ -2487,12 +2924,14 @@ async function refreshSyncedFiles() {
                     });
                 });
 
+                // Create the native input that selects this workspace entry.
                 const fileCheckbox = document.createElement('input');
                 fileCheckbox.type = 'checkbox';
                 fileCheckbox.name = 'sync-file';
                 fileCheckbox.value = syncedFile.name;
                 fileCheckbox.checked = selectedFileNames.has(syncedFile.name);
                 fileRow.classList.toggle('selected-file', fileCheckbox.checked);
+                // Keep the row checkbox and shared selection in sync.
                 const toggleSelection = (isChecked: boolean) => {
                     if (isChecked) selectedFileNames.add(syncedFile.name);
                     else selectedFileNames.delete(syncedFile.name);
@@ -2501,6 +2940,7 @@ async function refreshSyncedFiles() {
                 };
                 fileRow.addEventListener('mousedown', mouseEvent => {
                     if (mouseEvent.button !== 0) return;
+                    // Read where the drag started so row actions can handle their own clicks.
                     const target = mouseEvent.target as HTMLElement | null;
                     if (target === fileCheckbox || target?.closest('.file-actions-trigger')) {
                         return;
@@ -2528,8 +2968,10 @@ async function refreshSyncedFiles() {
                     toggleSelection(!selectedFileNames.has(syncedFile.name));
                 });
 
+                // Show full paths in filtered results to distinguish similar names.
                 const displayLabel = hasActiveFilter ? syncedFile.name : baseNameOf(syncedFile.name);
                 if (isFolder) {
+                    // Let the user open this folder from its name.
                     const folderButton = document.createElement('button');
                     folderButton.type = 'button';
                     folderButton.className = 'folder-name-button';
@@ -2567,11 +3009,16 @@ async function refreshSyncedFiles() {
                 fileRow.appendChild(checkboxCell);
                 fileRow.appendChild(nameCell);
 
+                // Use Local only as the row's default status.
                 const syncStatus = fileStatuses[syncedFile.name] || 'Local only';
+                // Format the file's byte count for the table.
                 const sizeText = formatFileSize(syncedFile.size);
+                // Show the file's status, size, and modified time in separate cells.
                 for (const [columnIndex, cellText] of [syncStatus, sizeText, formatModifiedTime(syncedFile.modified)].entries()) {
+                    // Create a cell for this column value.
                     const tableCell = document.createElement('td');
                     if (columnIndex === 0) {
+                        // Render sync status as a badge separate from ordinary text.
                         const statusBadge = document.createElement('span');
                         statusBadge.className = `status-pill file-status-${syncStatus.toLowerCase().replace(/\s+/g, '-')}`;
                         statusBadge.textContent = cellText;
@@ -2584,6 +3031,7 @@ async function refreshSyncedFiles() {
                 // Add a compact overflow trigger for file or folder actions.
                 const actionsCell = document.createElement('td');
                 actionsCell.className = 'file-actions-cell';
+                // Create the button that opens the actions for this row.
                 const actionsButton = document.createElement('button');
                 actionsButton.type = 'button';
                 actionsButton.className = 'file-actions-trigger';
@@ -2602,7 +3050,9 @@ async function refreshSyncedFiles() {
             }
             // Explain an empty filtered result without treating the workspace itself as empty.
             if (filteredSyncedFiles.length === 0 && (syncedFiles.length > 0 || currentFolderPath !== '')) {
+                // Add a result row when the current filters hide every entry.
                 const noMatchesRow = document.createElement('tr');
+                // Create the cell that explains that no files matched.
                 const noMatchesCell = document.createElement('td');
                 noMatchesCell.colSpan = 6;
                 noMatchesCell.className = 'file-filter-empty';
@@ -2615,8 +3065,11 @@ async function refreshSyncedFiles() {
             sizeFileList();
             fileListSignature = tableSignature;
         }
+        // Find the viewport to hide when showing the empty workspace.
         const tableScroll = document.getElementById('file-table-scroll');
+        // Find the message shown when the workspace contains no files.
         const emptyState = document.getElementById('file-empty-state');
+        // Show the empty workspace only at the root when there are no entries.
         const showEmptyState = syncedFiles.length === 0 && currentFolderPath === '';
         if (tableScroll) tableScroll.hidden = showEmptyState;
         if (emptyState) emptyState.hidden = !showEmptyState;
@@ -2686,13 +3139,18 @@ for (const dateInput of [fileDateStartInput, fileDateEndInput]) {
     });
 }
 
+// Keep the redraw callbacks for the custom filter controls.
 const filterDropdownSyncCallbacks: (() => void)[] = [];
 
+// Refresh all custom filters after their native values change.
 function syncAllFilterDropdowns() {
+    // Run each filter's redraw callback.
     for (const syncCallback of filterDropdownSyncCallbacks) syncCallback();
 }
 
+// Close every filter dropdown except the one being opened.
 function closeAllFilterDropdowns(exceptWrapper?: HTMLElement) {
+    // Keep the requested dropdown open while dismissing the others.
     document.querySelectorAll<HTMLElement>('.filter-dropdown.is-open').forEach(dropdown => {
         if (dropdown !== exceptWrapper) dropdown.classList.remove('is-open');
     });
@@ -2701,33 +3159,43 @@ function closeAllFilterDropdowns(exceptWrapper?: HTMLElement) {
 // Replaces native OS select popups with compact dark dropdowns capped at 3 visible options with scroll.
 function setupFilterDropdown(selectElement: HTMLSelectElement | null) {
     if (!selectElement || !selectElement.parentElement) return;
+    // Create a wrapper for the filter trigger and options.
     const wrapper = document.createElement('div');
     wrapper.className = 'filter-dropdown';
 
+    // Use a native button to open the custom filter list.
     const trigger = document.createElement('button');
     trigger.type = 'button';
     trigger.className = 'filter-dropdown-trigger';
     trigger.setAttribute('aria-haspopup', 'listbox');
     trigger.setAttribute('aria-expanded', 'false');
 
+    // Create the label that mirrors the selected option.
     const triggerLabel = document.createElement('span');
     triggerLabel.className = 'filter-dropdown-label';
+    // Add the dropdown arrow to the trigger.
     const triggerChevron = createLucideIcon(ChevronDown, { size: 14 });
     trigger.append(triggerLabel, triggerChevron);
 
+    // Create the list of choices shown by the custom filter.
     const menu = document.createElement('div');
     menu.className = 'filter-dropdown-menu';
     menu.setAttribute('role', 'listbox');
 
+    // Rebuild the custom choices when the native select changes.
     const renderOptions = () => {
+        // Read the selected label or fall back to the first choice.
         const selectedOption = selectElement.selectedOptions[0] ?? selectElement.options[0];
         triggerLabel.textContent = selectedOption?.textContent ?? '';
         menu.replaceChildren();
+        // Build the visible choices from the native select options.
         for (const option of Array.from(selectElement.options)) {
+            // Create an actionable row for each available filter option.
             const optionButton = document.createElement('button');
             optionButton.type = 'button';
             optionButton.className = 'filter-dropdown-option';
             optionButton.setAttribute('role', 'option');
+            // Highlight the option that matches the current native value.
             const isSelected = option.value === selectElement.value;
             optionButton.classList.toggle('is-selected', isSelected);
             optionButton.setAttribute('aria-selected', String(isSelected));
@@ -2748,6 +3216,7 @@ function setupFilterDropdown(selectElement: HTMLSelectElement | null) {
     trigger.addEventListener('click', clickEvent => {
         clickEvent.preventDefault();
         clickEvent.stopPropagation();
+        // Decide whether this click should open or close the list.
         const willOpen = !wrapper.classList.contains('is-open');
         closeAllFilterDropdowns(wrapper);
         wrapper.classList.toggle('is-open', willOpen);
@@ -2763,6 +3232,7 @@ function setupFilterDropdown(selectElement: HTMLSelectElement | null) {
     selectElement.parentElement.insertBefore(wrapper, selectElement);
     wrapper.append(trigger, menu, selectElement);
 
+    // Redraw the custom choices when the available statuses change.
     const optionObserver = new MutationObserver(renderOptions);
     optionObserver.observe(selectElement, { childList: true });
     selectElement.addEventListener('change', renderOptions);
@@ -2770,11 +3240,13 @@ function setupFilterDropdown(selectElement: HTMLSelectElement | null) {
     renderOptions();
 }
 
+// Attach the custom dropdown to each available filter.
 for (const selectElement of [fileStatusFilterInput, fileTypeFilterInput, fileDateFilterInput, fileSizeFilterInput]) {
     setupFilterDropdown(selectElement);
 }
 
 document.addEventListener('pointerdown', pointerEvent => {
+    // Check whether the pointer pressed outside the filter dropdowns.
     const target = pointerEvent.target as Node | null;
     if (!target || !(target as Element).closest?.('.filter-dropdown')) {
         closeAllFilterDropdowns();
@@ -2818,7 +3290,9 @@ document.addEventListener('keydown', (keyEvent) => {
 
 // Reload the file list on demand and show a compact in-progress control state.
 refreshFilesButton?.addEventListener('click', async () => {
+    // Record the start time so refresh feedback is visible.
     const refreshStartedAt = performance.now();
+    // Find the label that shows the file list refresh result.
     const fileListStatus = document.getElementById('file-list-status');
     // Close the filter menu so the refreshed file list is fully visible.
     if (fileFilterMenu) {
@@ -2870,11 +3344,15 @@ refreshFilesButton?.addEventListener('click', async () => {
 // Opens the native file picker through Go and adds chosen files to Synced Files.
 async function addFilesToWorkspace(clickedButton = selectFileButton) {
     if (!clickedButton) return;
+    // Find the caption without disturbing the import button's icon.
     const buttonLabelSpan = clickedButton.querySelector('span:last-child');
+    // Remember the caption so it can be restored after import.
     const originalButtonLabel = buttonLabelSpan?.textContent ?? 'Add Files';
+    // Keep the picker button busy until the import and refresh finish.
     clickedButton.disabled = true;
     if (buttonLabelSpan) buttonLabelSpan.textContent = 'Adding...';
     try {
+        // Ask the native picker for files and read the import result.
         const addResult = await AddFiles();
         await refreshSyncedFiles();
         if (addResult.names.length) {
@@ -2892,29 +3370,40 @@ async function addFilesToWorkspace(clickedButton = selectFileButton) {
     }
 }
 
-// Imports files or folders dropped on the Synced Files table (or onto a specific folder row).
 async function addDroppedFilesToWorkspace(filePaths: string[], targetFolder = currentFolderPath) {
     if (filePaths.length === 0) return;
     try {
-        const addResult = await AddDroppedFilesToFolder(filePaths, targetFolder);
+        const outcome = await AddDroppedFilesToFolder(filePaths, targetFolder);
         await refreshSyncedFiles();
-        if (addResult.names.length) {
+        if (outcome.names.length) {
             selectedFileNames.clear();
-            addResult.names.forEach(fileName => selectedFileNames.add(fileName));
+            for (const name of outcome.names) {
+                selectedFileNames.add(name);
+            }
             selectionSource = 'Dropped items — Synced Files';
             updateFileSelection();
-            if (recentFileActivity) recentFileActivity.textContent = `${addResult.names.length} item${addResult.names.length === 1 ? '' : 's'} added to ${targetFolder || 'Synced Files'}.`;
+            if (recentFileActivity) {
+                const suffix = outcome.names.length === 1 ? '' : 's';
+                recentFileActivity.textContent = `${outcome.names.length} item${suffix} added to ${targetFolder || 'Synced Files'}.`;
+            }
         }
-        if (addResult.errors.length && recentFileActivity) recentFileActivity.textContent = addResult.errors.join('\n');
-    } catch (dropError) {
-        if (recentFileActivity) recentFileActivity.textContent = `Cannot add dropped item: ${friendlyTransferError(dropError)}`;
+        if (outcome.errors.length && recentFileActivity) {
+            recentFileActivity.textContent = outcome.errors.join('\n');
+        }
+    } catch (err) {
+        if (recentFileActivity) {
+            recentFileActivity.textContent = `Cannot add dropped item: ${friendlyTransferError(err)}`;
+        }
     }
 }
 
 document.getElementById('new-folder-button')?.addEventListener('click', async () => {
+    // Ask the user to name the new folder.
     const folderName = window.prompt('Enter a name for the new folder:');
     if (!folderName || !folderName.trim()) return;
+    // Trim the name and remove path separators.
     const cleanName = folderName.trim().replace(/[\\/]+/g, '');
+    // Place the folder under the current workspace path.
     const relativePath = currentFolderPath ? `${currentFolderPath}/${cleanName}` : cleanName;
     try {
         await CreateSyncFolder(relativePath);
@@ -2927,12 +3416,16 @@ document.getElementById('new-folder-button')?.addEventListener('click', async ()
 });
 
 document.getElementById('add-folder-button')?.addEventListener('click', async () => {
+    // Find the control that imports an existing folder.
     const addFolderBtn = document.getElementById('add-folder-button') as HTMLButtonElement | null;
+    // Find the caption shown while a folder is being added.
     const labelSpan = addFolderBtn?.querySelector('span:last-child');
+    // Save the normal caption for when the import completes.
     const originalLabel = labelSpan?.textContent ?? 'Add Folder';
     if (addFolderBtn) addFolderBtn.disabled = true;
     if (labelSpan) labelSpan.textContent = 'Adding...';
     try {
+        // Ask the native picker for a folder and read the import result.
         const addResult = await AddFolder();
         fileListSignature = '';
         await refreshSyncedFiles();
@@ -2956,6 +3449,7 @@ document.getElementById('empty-add-files')?.addEventListener('click', clickEvent
     void addFilesToWorkspace(clickEvent.currentTarget as HTMLButtonElement);
 });
 document.getElementById('select-all-files')?.addEventListener('change', changeEvent => {
+    // Read whether the select-all control was checked or cleared.
     const allChecked = (changeEvent.currentTarget as HTMLInputElement).checked;
     document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]').forEach(checkboxInput => {
         if (allChecked) selectedFileNames.add(checkboxInput.value);
@@ -2968,11 +3462,13 @@ document.getElementById('select-all-files')?.addEventListener('change', changeEv
 // Rabindra Neupane
 void refreshSyncedFiles();
 updateTransferActionAvailability();
+// Poll for workspace changes that are not handled by an event.
 const fileListTimer = window.setInterval(() => { void refreshSyncedFiles(); }, 2000);
 window.addEventListener('beforeunload', () => window.clearInterval(fileListTimer));
 
 ///// Nisham Karki
 let recentActivites: string[] = [];
+// Keep the compact activity feed limited to five updates.
 const MAX_RECENT_ACTIVITY_UPDATES = 5;
 
 // Adds one message to the compact sidebar feed and keeps only the five newest updates.
@@ -2995,9 +3491,12 @@ interface BackendSystemLogEvent {
 
 // Mirror status updates and technical errors from the sidebar feed into the shared Settings log store.
 if (recentFileActivity) {
+    // Mirror the latest activity message into the session history.
     const activityObserver = new MutationObserver(() => {
+        // Read and trim the sidebar activity after its message changes.
         const text = recentFileActivity.textContent?.trim() ?? '';
         if (!text || text === 'No recent activity') return;
+        // Inspect the first line to decide how to classify the message.
         const firstLine = text.split('\n')[0] ?? text;
         appendActivityFeedEntry('Workspace', firstLine);
         if (/^(failed|cannot|could not|error)/i.test(firstLine)) {
@@ -3010,9 +3509,12 @@ if (recentFileActivity) {
 }
 
 if (transferErrorText) {
+    // Watch the transfer details for new diagnostic messages.
     const errorObserver = new MutationObserver(() => {
+        // Read the latest technical details before splitting them into log entries.
         const text = transferErrorText.textContent?.trim() ?? '';
         if (!text) return;
+        // Record each nonempty diagnostic line as a separate entry.
         for (const line of text.split('\n')) {
             appendSystemLog('error', line);
         }
@@ -3032,7 +3534,9 @@ appendSystemLog('info', 'FileSync UI initialized');
 if (hasWailsRuntime()) {
     // Import files or folders when dropped onto a folder row or the Synced Files workspace.
     OnFileDrop((dropX, dropY, filePaths) => {
+        // Find the element under the native file drop coordinates.
         const dropElement = document.elementFromPoint(dropX, dropY);
+        // Look for a folder row to use as the import destination.
         const folderRow = dropElement?.closest<HTMLElement>('[data-folder-path]');
         if (folderRow?.dataset.folderPath !== undefined) {
             void addDroppedFilesToWorkspace(filePaths, folderRow.dataset.folderPath);
@@ -3044,20 +3548,26 @@ if (hasWailsRuntime()) {
     }, true);
 
     // Display important backend milestones without exposing secrets or per-chunk noise.
+    // Route backend diagnostics to the System Logs view.
     EventsOn('system-log', (logEvent: BackendSystemLogEvent) => {
+        // Keep recognized log severities and normalize unfamiliar values.
         const level: SystemLogLevel = ['info', 'warn', 'error'].includes(logEvent.level)
             ? logEvent.level
             : 'info';
+        // Trim the source before formatting the diagnostic message.
         const source = logEvent.source?.trim();
+        // Trim the log message before checking whether it is empty.
         const message = logEvent.message?.trim();
         if (!message) return;
         appendSystemLog(level, source ? `[${source}] ${message}` : message);
     });
 
     // Show backend chunk telemetry while a file transfer is running.
+    // Update the active transfer card with progress from Go.
     EventsOn('transfer-progress', (progress: TransferProgressEvent) => {
         renderTransferProgress(progress);
         if (progress.phase === 'complete' || progress.phase === 'failed') {
+            // Include the chunk counts when logging a completed or failed transfer.
             const label = `${progress.fileName} (${progress.chunksSent}/${progress.totalChunks} chunks)`;
             appendActivityFeedEntry(progress.phase === 'complete' ? 'Transfer' : 'Transfer Error', label);
             if (progress.phase === 'failed') {
@@ -3066,6 +3576,7 @@ if (hasWailsRuntime()) {
         }
     });
 
+    // Update the workspace when the file watcher reports a change.
     EventsOn('file-change', (modifiedFile: string) => {
         void refreshSyncedFiles();
         addRecentActivity(modifiedFile);
@@ -3073,6 +3584,7 @@ if (hasWailsRuntime()) {
         appendSystemLog('info', `File watcher event: ${modifiedFile}`);
     });
 
+    // Show the final outcome of a background sync.
     EventsOn('auto-sync-result', (autoSyncMessage: string) => {
         void refreshSyncedFiles();
         addRecentActivity(autoSyncMessage);
@@ -3080,6 +3592,7 @@ if (hasWailsRuntime()) {
         appendSystemLog('info', autoSyncMessage);
     });
 
+    // Make the conflict visible in the activity history.
     EventsOn('conflict-detected', (fileName: string) => {
         appendActivityFeedEntry('Conflict', `Conflict detected for ${fileName}`);
         appendSystemLog('warn', `Synchronization conflict detected for ${fileName}`);
@@ -3098,9 +3611,13 @@ window.addEventListener('filesync:settings-updated', () => {
 
 // Rabindra Neupane
 void refreshRegistration();
+// Refresh the registration and peer view every five seconds.
 const registrationRefreshTimer = window.setInterval(() => { void refreshRegistration(); }, 5000);
+// Update the pairing code countdown every second.
 const pairingCountdownTimer = window.setInterval(renderPairingCountdown, 1000);
+// Update the pairing lockout countdown every second.
 const pairingLockoutTimer = window.setInterval(renderPairingLockout, 1000);
+// Update the reconnect countdown every second.
 const registrationRetryTimer = window.setInterval(renderRegistrationRetryCountdown, 1000);
 window.addEventListener('beforeunload', () => {
     window.clearInterval(registrationRefreshTimer);

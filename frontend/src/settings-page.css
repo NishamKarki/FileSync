@@ -1,6 +1,7 @@
 /* Author: Santosh Tripathee
    Obsidian-slate styling for the Windows-style Settings page */
 
+/* Cover the workspace with the settings view when it opens. */
 /* full page settings, opens on top of everything (like windows settings) */
 .settings-page {
     position: fixed;
@@ -11,6 +12,7 @@
     background: #0c0e12;
     color: #f3f4f6;
 }
+/* Remove the settings view from the layout when it is closed. */
 .settings-page[hidden] {
     display: none;
 }
@@ -43,6 +45,7 @@
     background: rgba(255, 255, 255, 0.07);
 }
 
+/* Split settings into navigation and the selected group's content. */
 /* menu on the left, content on the right */
 .settings-body {
     flex: 1;
@@ -79,6 +82,7 @@
     color: #f3f4f6;
     background: rgba(255, 255, 255, 0.05);
 }
+/* Show which settings group is currently open. */
 /* the group that is open now */
 .settings-nav-item.selected {
     color: #f3f4f6;
@@ -116,6 +120,7 @@
     letter-spacing: -0.02em;
 }
 
+/* Keep each setting's label and control aligned. */
 /* one setting row: icon, text, control on the right */
 .settings-row {
     display: flex;
@@ -183,6 +188,7 @@
 .settings-saved-error {
     color: #fca5a5;
 }
+/* Wrap long paths inside the settings column. */
 /* folder path, cut off with ... if too long */
 .settings-folder-path {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -234,6 +240,7 @@
     max-height: calc(100vh - 165px);
 }
 
+/* Stack settings controls where two columns would be too narrow. */
 /* small window: menu goes to the top */
 @media (max-width: 720px) {
     .settings-body { flex-direction: column; }

@@ -6,98 +6,70 @@ import (
 	"net"
 )
 
-// Rabindra Neupane
-// GetLocalIP finds the local address used to reach devices on the network.
+// GetLocalIP determines the host's active outbound or LAN IPv4 address.
 func GetLocalIP() (string, error) {
-	// Create a UDP route only to learn which local interface is active.
-	connection, networkDialError := net.Dial("udp", "8.8.8.8:80")
-	if networkDialError == nil {
-		defer connection.Close()
-		localAddress := connection.LocalAddr().(*net.UDPAddr)
-		return localAddress.IP.String(), nil
-	}
-	// Check local network interfaces directly when there is no internet route.
-	interfaceAddresses, interfaceLookupError := net.InterfaceAddrs()
-	if interfaceLookupError != nil {
-		return "", networkDialError
-	}
-	for _, interfaceAddress := range interfaceAddresses {
-		if ipNetwork, isIPNetwork := interfaceAddress.(*net.IPNet); isIPNetwork && !ipNetwork.IP.IsLoopback() {
-			if ipv4Address := ipNetwork.IP.To4(); ipv4Address != nil {
-				return ipv4Address.String(), nil
+	if conn, err := net.Dial("udp", "8.8.8.8:80"); err == nil {
+		defer conn.Close()
+		return conn.LocalAddr().(*net.UDPAddr).IP.String(), nil
+	} else {
+		addrs, ifErr := net.InterfaceAddrs()
+		if ifErr != nil {
+			return "", err
+		}
+		for _, addr := range addrs {
+			if ipNet, ok := addr.(*net.IPNet); ok && !ipNet.IP.IsLoopback() {
+				if v4 := ipNet.IP.To4(); v4 != nil {
+					return v4.String(), nil
+				}
 			}
 		}
 	}
 	return "127.0.0.1", nil
 }
 
-// Rabindra Neupane
-// DiscoverDevices scans the local IPv4 subnet for FileSync ping responses.
+// DiscoverDevices probes every host in the local /24 IPv4 subnet on port 8080 for FileSync peers.
 func DiscoverDevices() []Device {
-	// Read the active local IP before building the subnet range.
-	localIP, localIPLookupError := GetLocalIP()
-	if localIPLookupError != nil {
-		fmt.Println("Could not get local IP address:", localIPLookupError)
+	hostIP, err := GetLocalIP()
+	if err != nil {
+		fmt.Println("Could not get local IP address:", err)
 		return []Device{}
 	}
-	// Validate that the address can be scanned as IPv4.
-	localIP4 := net.ParseIP(localIP).To4()
-	if localIP4 == nil {
-		fmt.Println("Could not parse local IPv4 address:", localIP)
+	v4 := net.ParseIP(hostIP).To4()
+	if v4 == nil {
+		fmt.Println("Could not parse local IPv4 address:", hostIP)
 		return []Device{}
 	}
 
-	// Create a buffered result channel so every scan can finish independently.
-	results := make(chan Device, 254)
-	// Create one ping task for every possible address on the local subnet.
-	for i := 1; i <= 254; i++ {
-		deviceIP := fmt.Sprintf(
-			"%d.%d.%d.%d",
-			localIP4[0],
-			localIP4[1],
-			localIP4[2],
-			i)
-
-		// Skip this computer because it is already known.
-		if deviceIP == localIP {
+	probeCh := make(chan Device, 254)
+	for octet := 1; octet <= 254; octet++ {
+		candidateIP := fmt.Sprintf("%d.%d.%d.%d", v4[0], v4[1], v4[2], octet)
+		if candidateIP == hostIP {
 			continue
 		}
-
-		go func(deviceIP string) {
-			// Check the standard FileSync port on this address.
-			deviceAddress := deviceIP + ":8080"
-			response, devicePingError := PingDevice(deviceAddress)
-			// Save a complete device record only for a valid FileSync response.
-			if devicePingError == nil && response.Success {
-				device := Device{
-					Coordinator:   response.Coordinator,
-					CAFingerprint: response.CAFingerprint,
-					DeviceName:    response.DeviceName,
-					DeviceIP:      deviceIP,
+		go func(ip string) {
+			resp, pingErr := PingDevice(ip + ":8080")
+			if pingErr == nil && resp.Success {
+				peer := Device{
+					Coordinator:   resp.Coordinator,
+					CAFingerprint: resp.CAFingerprint,
+					DeviceName:    resp.DeviceName,
+					DeviceIP:      ip,
 					DevicePort:    8080,
 					DeviceOnline:  true,
 				}
-
-				fmt.Println("FileSync device found:", device.DeviceName, device.DeviceIP)
-				results <- device
+				fmt.Println("FileSync device found:", peer.DeviceName, peer.DeviceIP)
+				probeCh <- peer
 				return
 			}
-			// Respond with an empty record so the collection loop still completes.
-			results <- Device{}
-		}(deviceIP)
-	}
-	// Create the final list of discovered devices.
-	devices := make([]Device, 0)
-	// Read one result for every remote address that was scanned.
-	for index := 0; index < 253; index++ {
-		// Wait for the next scan result from a remote address.
-		device := <-results
-		// Keep only addresses that returned a valid FileSync device.
-		if device.DeviceIP != "" {
-			devices = append(devices, device)
-		}
+			probeCh <- Device{}
+		}(candidateIP)
 	}
 
-	// Return every FileSync device found on the local subnet.
-	return devices
+	found := make([]Device, 0)
+	for i := 0; i < 253; i++ {
+		if peer := <-probeCh; peer.DeviceIP != "" {
+			found = append(found, peer)
+		}
+	}
+	return found
 }

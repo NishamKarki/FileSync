@@ -1,6 +1,7 @@
 /* Author: Santosh Tripathee
    Obsidian-slate native <dialog> styling for Archived files */
 
+/* Size the archive dialog within the viewport. */
 /* archive popup (native dialog so esc works) */
 .archive-dialog {
     width: min(780px, calc(100vw - 32px));
@@ -28,6 +29,7 @@
 .archive-dialog:not([open]) {
     display: none;
 }
+/* Dim the workspace while the archive is open. */
 /* blur the app behind it */
 .archive-dialog::backdrop {
     background: rgba(8, 10, 14, 0.74);
@@ -89,6 +91,7 @@
 }
 
 /* Three summary tiles */
+/* Group the archive totals and integrity check in one row. */
 .archive-summary {
     display: grid;
     grid-template-columns: 1fr 1fr 1.4fr;
@@ -146,6 +149,7 @@
 #archive-panel-status:not(:empty) { margin-bottom: 10px; }
 #archive-panel-status.archive-status-error { color: #fca5a5; }
 
+/* Let the archive rows scroll independently of the header. */
 /* only the list scrolls */
 .archive-list {
     overflow-y: auto;
@@ -183,6 +187,7 @@
 
 /* name, size, date. long names wrap here */
 .archive-details { flex: 1; min-width: 0; }
+/* Wrap the name and status badge together on narrow windows. */
 .archive-name-line {
     display: flex;
     align-items: center;
@@ -211,6 +216,7 @@
 .archive-lock-problem { color: #fca5a5; }
 
 /* Status badges */
+/* Use a shared pill style for each integrity status. */
 .archive-badge {
     padding: 1px 8px;
     border-radius: 9999px;
@@ -266,6 +272,7 @@
     font-weight: 500;
 }
 .archive-delete:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
+/* Make permanent deletion visually distinct during confirmation. */
 /* turns red on first click, click again to delete */
 .archive-delete-confirm {
     border-color: color-mix(in srgb, #ef4444 55%, transparent);

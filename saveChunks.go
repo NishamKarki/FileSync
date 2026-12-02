@@ -10,156 +10,73 @@ import (
 )
 
 // Rabindra Neupane
-// saveChunks stores changed chunks and removes unused trailing chunks.
+// saveChunks persists modified chunks into the local chunk store and prunes obsolete trailing blocks.
 // Chunk storage implementation: Nisham Karki. Error propagation: Rabindra Neupane.
 func (app *App) saveChunks(filePath string, chunks []Chunk) error {
-	// Keep subfolder structure under File Chunks when the file lives in a nested Synced Files folder.
-	fileName := filepath.Base(filePath)
-	if app.syncFolderPath != "" {
-		if relPath, relErr := filepath.Rel(app.syncFolderPath, filePath); relErr == nil && relPath != "." && !filepath.IsAbs(relPath) {
-			fileName = relPath
-		}
+	relativeKey := app.chunkStoreKey(filePath)
+	chunkDir := filepath.Join(app.chunkStoragePath, relativeKey)
+	if err := os.MkdirAll(chunkDir, 0755); err != nil {
+		fmt.Println("Chunk folder creation error:", err)
+		return err
 	}
 
-	// Create a folder to keep the chunks for each file
-	fileChunkFolder := filepath.Join(
-		app.chunkStoragePath,
-		fileName,
-	)
+	for _, blk := range chunks {
+		blockName := fmt.Sprintf("chunk_%d.chunk", blk.Index)
+		blockPath := filepath.Join(chunkDir, blockName)
 
-	// Create chunk folder, if it does not exist
-	chunkFolderCreationError := os.MkdirAll(
-		fileChunkFolder,
-		0755,
-	)
-
-	if chunkFolderCreationError != nil {
-		fmt.Println(
-			"Chunk folder creation error:",
-			chunkFolderCreationError,
-		)
-		return chunkFolderCreationError
-	}
-
-	// Process each chunk generated from the file
-	for index := 0; index < len(chunks); index++ {
-
-		chunk := chunks[index]
-
-		// Create chunk file name
-		// Ex: "chunk_0.chunk", "chunk_1.chunk", and so on
-		chunkFileName := fmt.Sprintf(
-			"chunk_%d.chunk",
-			chunk.Index,
-		)
-
-		// Create chunk file path where the chunk will be stored
-		chunkFilePath := filepath.Join(
-			fileChunkFolder,
-			chunkFileName,
-		)
-
-		// Read an existing version of the chunk for the lcoal storage
-		existingChunkData, existingChunkReadingError :=
-			os.ReadFile(chunkFilePath)
-
-		// Compare hash value with the new chunk, if the chunk already exists
-		if existingChunkReadingError == nil {
-
-			// Generate SHA-256 hash for the existing stored chunk
-			existingChunkHash :=
-				sha256.Sum256(existingChunkData)
-
-			// Convert the existing hash into hexadecimal format used by ChunkFile
-			existingChunkHashString :=
-				fmt.Sprintf("%x", existingChunkHash)
-
-			// Compare old chunk hash with new chunk hash
-			if existingChunkHashString == chunk.Hash {
-
-				fmt.Println(
-					"CHUNK UNCHANGED: ",
-					chunkFileName,
-				)
+		if existingBytes, readErr := os.ReadFile(blockPath); readErr == nil {
+			existingDigest := fmt.Sprintf("%x", sha256.Sum256(existingBytes))
+			if existingDigest == blk.Hash {
+				fmt.Println("CHUNK UNCHANGED: ", blockName)
 				if app.chunkIndex != nil {
-					app.chunkIndex.Add(chunk.Hash, chunkFilePath)
+					app.chunkIndex.Add(blk.Hash, blockPath)
 				}
-
-				// Skip saving because the chunk did not change
 				continue
 			}
-
-			fmt.Println(
-				"CHANGED/NEW CHUNK:",
-				chunkFileName,
-			)
+			fmt.Println("CHANGED/NEW CHUNK:", blockName)
 		}
 
-		// Save chunk if it is new or has changed
-		chunkSavingError := os.WriteFile(
-			chunkFilePath,
-			chunk.Data,
-			0644,
-		)
-
-		if chunkSavingError != nil {
-			fmt.Println(
-				"Chunk saving error:",
-				chunkSavingError,
-			)
-			return chunkSavingError
+		if err := os.WriteFile(blockPath, blk.Data, 0644); err != nil {
+			fmt.Println("Chunk saving error:", err)
+			return err
 		}
 		if app.chunkIndex != nil {
-			app.chunkIndex.Add(chunk.Hash, chunkFilePath)
+			app.chunkIndex.Add(blk.Hash, blockPath)
 		}
-
 	}
 
-	// Read the chunk folder to check if the old chunks remain after a files
-	// becomes smaller due to modification
-	existingChunkFiles, chunkDirectoryReadingError :=
-		os.ReadDir(fileChunkFolder)
+	return app.pruneExcessChunks(chunkDir, len(chunks))
+}
 
-	if chunkDirectoryReadingError != nil {
-		fmt.Println(
-			"Chunk folder reading error:",
-			chunkDirectoryReadingError,
-		)
-		return chunkDirectoryReadingError
+func (app *App) chunkStoreKey(filePath string) string {
+	key := filepath.Base(filePath)
+	if app.syncFolderPath == "" {
+		return key
+	}
+	if rel, err := filepath.Rel(app.syncFolderPath, filePath); err == nil && rel != "." && !filepath.IsAbs(rel) {
+		return rel
+	}
+	return key
+}
+
+func (app *App) pruneExcessChunks(chunkDir string, activeCount int) error {
+	entries, err := os.ReadDir(chunkDir)
+	if err != nil {
+		fmt.Println("Chunk folder reading error:", err)
+		return err
 	}
 
-	// Remove extra old chunks if the modified file became smaller
-	for index := len(chunks); index < len(existingChunkFiles); index++ {
-
-		oldChunkFileName := fmt.Sprintf(
-			"chunk_%d.chunk",
-			index,
-		)
-
-		oldChunkFilePath := filepath.Join(
-			fileChunkFolder,
-			oldChunkFileName,
-		)
-
-		oldChunkRemovalError := os.Remove(
-			oldChunkFilePath,
-		)
-
-		if oldChunkRemovalError != nil {
-			fmt.Println(
-				"Old chunk removal error:",
-				oldChunkRemovalError,
-			)
-			return oldChunkRemovalError
+	for idx := activeCount; idx < len(entries); idx++ {
+		staleName := fmt.Sprintf("chunk_%d.chunk", idx)
+		stalePath := filepath.Join(chunkDir, staleName)
+		if err := os.Remove(stalePath); err != nil {
+			fmt.Println("Old chunk removal error:", err)
+			return err
 		}
 		if app.chunkIndex != nil {
-			app.chunkIndex.RemovePath(oldChunkFilePath)
+			app.chunkIndex.RemovePath(stalePath)
 		}
-
-		fmt.Println(
-			"Removed old chunk:",
-			oldChunkFileName,
-		)
+		fmt.Println("Removed old chunk:", staleName)
 	}
 	return nil
 }

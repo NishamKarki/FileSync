@@ -10,46 +10,34 @@ import (
 	"os"
 )
 
-// CompareFiles returns true when two files have the same SHA-256 content hash.
-// It lets imports avoid overwriting an existing Synced Files copy with identical data.
-func CompareFiles(firstFilePath string, secondFilePath string) bool {
-
-	// Open the first file for streaming hash calculation.
-	firstFile, firstFileOpenError := os.Open(firstFilePath)
-
-	// Check error during opening the first file
-	if firstFileOpenError != nil {
-		fmt.Println(firstFileOpenError)
+// CompareFiles checks whether two local files produce identical SHA-256 digests
+// so FileSync imports can skip overwriting an already-synced copy.
+func CompareFiles(leftPath string, rightPath string) bool {
+	leftDigest, leftErr := streamSHA256(leftPath)
+	if leftErr != nil {
+		fmt.Println(leftErr)
 		return false
 	}
 
-	// Close the first file after comparison finishes.
-	defer firstFile.Close()
-
-	// Open the second file for streaming hash calculation.
-	secondFile, secondFileOpenError := os.Open(secondFilePath)
-
-	// Check error during opening the second file
-	if secondFileOpenError != nil {
-		fmt.Println(secondFileOpenError)
+	rightDigest, rightErr := streamSHA256(rightPath)
+	if rightErr != nil {
+		fmt.Println(rightErr)
 		return false
 	}
 
-	// Close the second file after comparison finishes.
-	defer secondFile.Close()
+	return bytes.Equal(leftDigest, rightDigest)
+}
 
-	// Create one SHA-256 hasher for each file.
-	firstFileHasher := sha256.New()
-	secondFileHasher := sha256.New()
+func streamSHA256(path string) ([]byte, error) {
+	handle, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer handle.Close()
 
-	// Stream each file into its corresponding hasher.
-	io.Copy(firstFileHasher, firstFile)
-	io.Copy(secondFileHasher, secondFile)
-
-	// Read the final SHA-256 value for each file.
-	firstFileHash := firstFileHasher.Sum(nil)
-	secondFileHash := secondFileHasher.Sum(nil)
-
-	// Return whether both complete file contents match.
-	return bytes.Equal(firstFileHash, secondFileHash)
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, handle); err != nil {
+		return nil, err
+	}
+	return hasher.Sum(nil), nil
 }

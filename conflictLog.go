@@ -7,7 +7,7 @@ import (
 	"fmt"
 )
 
-// ConflictRecord contains the conflict information shown in the frontend.
+// ConflictRecord holds an unresolved sync conflict entry exposed to the desktop UI.
 type ConflictRecord struct {
 	ID             int64  `json:"id"`
 	FileID         string `json:"fileId"`
@@ -19,41 +19,34 @@ type ConflictRecord struct {
 	DetectedAt     string `json:"detectedAt"`
 }
 
-// RecordConflict saves a newly detected conflict.
-// Repeated transfers of the same two versions do not create duplicate records.
-func RecordConflict(database *sql.DB, conflict ConflictRecord) error {
-	// Check whether the same local and incoming versions were already recorded.
-	var existingConflictCount int
-	conflictCheckError := database.QueryRow(
+// RecordConflict persists an incoming conflict entry unless an identical pair is already stored.
+func RecordConflict(db *sql.DB, entry ConflictRecord) error {
+	var count int
+	err := db.QueryRow(
 		`SELECT COUNT(*) FROM conflicts
 		 WHERE file_id = ? AND local_hash = ? AND incoming_hash = ?`,
-		conflict.FileID, conflict.LocalHash, conflict.IncomingHash,
-	).Scan(&existingConflictCount)
-	// Return when the duplicate check cannot be completed.
-	if conflictCheckError != nil {
-		return conflictCheckError
+		entry.FileID, entry.LocalHash, entry.IncomingHash,
+	).Scan(&count)
+	if err != nil {
+		return err
 	}
-	// Skip inserting a duplicate conflict from a retried transfer.
-	if existingConflictCount > 0 {
+	if count > 0 {
 		return nil
 	}
 
-	// Insert the new unresolved conflict and its preserved copy path.
-	_, conflictInsertError := database.Exec(
+	_, err = db.Exec(
 		`INSERT INTO conflicts
 		 (file_id, local_hash, incoming_hash, base_hash, sender_device_id, conflict_copy)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
-		conflict.FileID, conflict.LocalHash, conflict.IncomingHash,
-		conflict.BaseHash, conflict.SenderDeviceID, conflict.ConflictCopy,
+		entry.FileID, entry.LocalHash, entry.IncomingHash,
+		entry.BaseHash, entry.SenderDeviceID, entry.ConflictCopy,
 	)
-	// Return the database insertion result.
-	return conflictInsertError
+	return err
 }
 
-// ListOpenConflicts returns unresolved conflicts with the newest one first.
-func ListOpenConflicts(database *sql.DB) ([]ConflictRecord, error) {
-	// Query unresolved conflicts with the newest record first.
-	conflictRows, conflictQueryError := database.Query(
+// ListOpenConflicts fetches all unresolved conflicts ordered from newest to oldest.
+func ListOpenConflicts(db *sql.DB) ([]ConflictRecord, error) {
+	rows, err := db.Query(
 		`SELECT id, file_id, local_hash, incoming_hash,
 		        COALESCE(base_hash, ''), COALESCE(sender_device_id, ''),
 		        conflict_copy, strftime('%Y-%m-%dT%H:%M:%SZ', detected_at)
@@ -61,40 +54,30 @@ func ListOpenConflicts(database *sql.DB) ([]ConflictRecord, error) {
 		 WHERE status = 'open'
 		 ORDER BY id DESC`,
 	)
-	// Return when the conflict query cannot be started.
-	if conflictQueryError != nil {
-		return nil, conflictQueryError
+	if err != nil {
+		return nil, err
 	}
-	// Close the database rows after the list is built.
-	defer conflictRows.Close()
+	defer rows.Close()
 
-	// Read every open conflict into a frontend-safe record.
-	openConflicts := make([]ConflictRecord, 0)
-	for conflictRows.Next() {
-		// Scan the current database row into one conflict record.
-		var conflict ConflictRecord
-		conflictScanError := conflictRows.Scan(
-			&conflict.ID, &conflict.FileID, &conflict.LocalHash, &conflict.IncomingHash,
-			&conflict.BaseHash, &conflict.SenderDeviceID,
-			&conflict.ConflictCopy, &conflict.DetectedAt,
-		)
-		// Stop when a row cannot be decoded correctly.
-		if conflictScanError != nil {
-			return nil, conflictScanError
+	results := make([]ConflictRecord, 0)
+	for rows.Next() {
+		var item ConflictRecord
+		if scanErr := rows.Scan(
+			&item.ID, &item.FileID, &item.LocalHash, &item.IncomingHash,
+			&item.BaseHash, &item.SenderDeviceID,
+			&item.ConflictCopy, &item.DetectedAt,
+		); scanErr != nil {
+			return nil, scanErr
 		}
-		// Add the valid conflict to the result list.
-		openConflicts = append(openConflicts, conflict)
+		results = append(results, item)
 	}
-
-	// Return the list and any final row iteration error.
-	return openConflicts, conflictRows.Err()
+	return results, rows.Err()
 }
 
-// GetOpenConflict returns one conflict that has not already been resolved.
-func GetOpenConflict(database *sql.DB, conflictID int64) (ConflictRecord, error) {
-	// Query the requested conflict only while it remains unresolved.
-	var conflict ConflictRecord
-	conflictQueryError := database.QueryRow(
+// GetOpenConflict retrieves a single unresolved conflict record by ID.
+func GetOpenConflict(db *sql.DB, conflictID int64) (ConflictRecord, error) {
+	var item ConflictRecord
+	err := db.QueryRow(
 		`SELECT id, file_id, local_hash, incoming_hash,
 		        COALESCE(base_hash, ''), COALESCE(sender_device_id, ''),
 		        conflict_copy, strftime('%Y-%m-%dT%H:%M:%SZ', detected_at)
@@ -102,61 +85,48 @@ func GetOpenConflict(database *sql.DB, conflictID int64) (ConflictRecord, error)
 		 WHERE id = ? AND status = 'open'`,
 		conflictID,
 	).Scan(
-		&conflict.ID, &conflict.FileID, &conflict.LocalHash, &conflict.IncomingHash,
-		&conflict.BaseHash, &conflict.SenderDeviceID,
-		&conflict.ConflictCopy, &conflict.DetectedAt,
+		&item.ID, &item.FileID, &item.LocalHash, &item.IncomingHash,
+		&item.BaseHash, &item.SenderDeviceID,
+		&item.ConflictCopy, &item.DetectedAt,
 	)
-	// Return a clear message when the conflict is missing or already resolved.
-	if conflictQueryError == sql.ErrNoRows {
-		return conflict, fmt.Errorf("conflict %d was not found or is already resolved", conflictID)
+	if err == sql.ErrNoRows {
+		return item, fmt.Errorf("conflict %d was not found or is already resolved", conflictID)
 	}
-	// Return the conflict and any other database error.
-	return conflict, conflictQueryError
+	return item, err
 }
 
-// MarkConflictResolved records the user's decision and advances the shared base
-// to the incoming version that the user has now reviewed.
-func MarkConflictResolved(database *sql.DB, conflict ConflictRecord, resolution string) error {
-	// Start one transaction for the decision and shared-base update.
-	databaseTransaction, transactionStartError := database.Begin()
-	if transactionStartError != nil {
-		return transactionStartError
+// MarkConflictResolved commits the user's resolution choice and updates the file's shared base hash.
+func MarkConflictResolved(db *sql.DB, entry ConflictRecord, resolution string) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
 	}
-	// Roll back automatically if any later database operation fails.
-	defer databaseTransaction.Rollback()
+	defer tx.Rollback()
 
-	// Mark the open conflict with the user's resolution choice.
-	conflictUpdateResult, conflictUpdateError := databaseTransaction.Exec(
+	res, err := tx.Exec(
 		`UPDATE conflicts
 		 SET status = 'resolved', resolution = ?, resolved_at = CURRENT_TIMESTAMP
 		 WHERE id = ? AND status = 'open'`,
-		resolution, conflict.ID,
+		resolution, entry.ID,
 	)
-	// Stop when the conflict record cannot be updated.
-	if conflictUpdateError != nil {
-		return conflictUpdateError
+	if err != nil {
+		return err
 	}
 
-	// Confirm that exactly one open conflict was changed.
-	updatedConflictCount, affectedRowsError := conflictUpdateResult.RowsAffected()
-	if affectedRowsError != nil {
-		return affectedRowsError
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
 	}
-	// Reject a repeated or stale resolution request.
-	if updatedConflictCount != 1 {
-		return fmt.Errorf("conflict %d was not found or is already resolved", conflict.ID)
+	if affected != 1 {
+		return fmt.Errorf("conflict %d was not found or is already resolved", entry.ID)
 	}
 
-	// Advance the shared base to the incoming version reviewed by the user.
-	_, baseHashUpdateError := databaseTransaction.Exec(
+	if _, err := tx.Exec(
 		"UPDATE files SET last_synced_hash = ? WHERE id = ?",
-		conflict.IncomingHash, conflict.FileID,
-	)
-	// Stop when the shared base cannot be saved.
-	if baseHashUpdateError != nil {
-		return baseHashUpdateError
+		entry.IncomingHash, entry.FileID,
+	); err != nil {
+		return err
 	}
 
-	// Commit both database changes together.
-	return databaseTransaction.Commit()
+	return tx.Commit()
 }

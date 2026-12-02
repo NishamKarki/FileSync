@@ -15,351 +15,326 @@ import (
 )
 
 // Rabindra Neupane
-// hashStoredFile reads a complete file and returns its SHA-256 hash.
+// hashStoredFile computes the lowercase hex SHA-256 digest of a file on disk.
 func hashStoredFile(path string) (string, error) {
-	// Open the stored file for streaming hash calculation.
-	file, fileOpeningError := os.Open(path)
-	if fileOpeningError != nil {
-		return "", fileOpeningError
+	handle, err := os.Open(path)
+	if err != nil {
+		return "", err
 	}
-	// Close the file after hashing finishes.
-	defer file.Close()
-	// Create a SHA-256 hasher for the complete file.
-	hasher := sha256.New()
-	// Stream the file contents through the hasher.
-	if _, fileHashingError := io.Copy(hasher, file); fileHashingError != nil {
-		return "", fileHashingError
+	defer handle.Close()
+
+	digest := sha256.New()
+	if _, err := io.Copy(digest, handle); err != nil {
+		return "", err
 	}
-	// Return the complete hash as lowercase hexadecimal text.
-	return hex.EncodeToString(hasher.Sum(nil)), nil
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 // Rabindra Neupane
-// matchesRemoteFile identifies watcher events caused by an accepted remote update.
-// Caller holds fileProcessingMutex. Keep the marker while contents match so
-// delayed/duplicate watcher events are ignored. A real edit removes the marker.
+// matchesRemoteFile suppresses watcher events triggered by a recently applied remote update
+// while allowing subsequent local modifications to proceed normally. Caller holds fileProcessingMutex.
 func (app *App) matchesRemoteFile(path string) bool {
-	// Normalize the path before looking up its accepted remote hash.
-	path = filepath.Clean(path)
-	// Read the marker created when a remote version was installed.
-	expected, exists := app.remoteFileHashes[path]
-	// Continue only when this path has an accepted remote hash marker.
-	if !exists {
+	cleaned := filepath.Clean(path)
+	expectedDigest, ok := app.remoteFileHashes[cleaned]
+	if !ok {
 		return false
 	}
-	// Hash the current disk contents before suppressing the watcher event.
-	actualHash, fileHashingError := hashStoredFile(path)
-	// Remove a stale marker when the file is missing or cannot be read.
-	if fileHashingError != nil {
-		// Delete the marker when the remote file no longer exists.
-		if os.IsNotExist(fileHashingError) {
-			delete(app.remoteFileHashes, path)
+
+	diskDigest, err := hashStoredFile(cleaned)
+	if err != nil {
+		if os.IsNotExist(err) {
+			delete(app.remoteFileHashes, cleaned)
 		}
 		return false
 	}
-	// Keep the marker while the file still matches the accepted remote version.
-	if actualHash == expected {
+	if diskDigest == expectedDigest {
 		return true
 	}
-	// Remove the marker because the file was edited locally.
-	delete(app.remoteFileHashes, path)
-	// Allow the watcher to process the real local edit.
+
+	delete(app.remoteFileHashes, cleaned)
 	return false
 }
 
 // Rabindra Neupane
 // Reconstruction: Nisham Karki. Version schema: Santosh Tripathee.
 // Remote application and watcher coordination: Rabindra Neupane.
-// applyIncomingTransfer verifies, decides, and safely installs one received version.
-func (app *App) applyIncomingTransfer(metadata network.FileMetadata, chunkRoot string) error {
-	// Lock file application so watcher and transfer work cannot overlap.
+// applyIncomingTransfer reconstructs an incoming file in isolation, checks conflicts,
+// and commits both the workspace file and its SQLite metadata atomically.
+func (app *App) applyIncomingTransfer(meta network.FileMetadata, chunkRoot string) error {
 	app.fileProcessingMutex.Lock()
 	defer app.fileProcessingMutex.Unlock()
-	// Require both working-file and metadata storage before receiving a file.
+
 	if app.db == nil || app.syncFolderPath == "" {
 		return fmt.Errorf("receiver storage or metadata database is unavailable")
 	}
-	// Validate the incoming relative file identity and positive version.
-	cleanRelPath, pathError := validateSyncedRelativePath(metadata.FileName)
-	if pathError != nil || metadata.FileID != cleanRelPath || metadata.FileName != cleanRelPath || metadata.Version < 1 {
+	cleanRel, err := validateSyncedRelativePath(meta.FileName)
+	if err != nil || meta.FileID != cleanRel || meta.FileName != cleanRel || meta.Version < 1 {
 		return fmt.Errorf("invalid received file identity or version")
 	}
-	// Reconstruct incoming transfers in isolation before applying them to Synced Files.
-	outputRoot, outputDirectoryCreationError := os.MkdirTemp(chunkRoot, "verified-output-")
-	if outputDirectoryCreationError != nil {
-		return outputDirectoryCreationError
+
+	stagingOut, err := os.MkdirTemp(chunkRoot, "verified-output-")
+	if err != nil {
+		return err
 	}
-	// Remove temporary reconstruction files unless recovery must retain them.
-	cleanupOutput := true
+	discardStaging := true
 	defer func() {
-		if cleanupOutput {
-			os.RemoveAll(outputRoot)
+		if discardStaging {
+			os.RemoveAll(stagingOut)
 		}
 	}()
-	// Reconstruct the incoming chunks with the existing reconstruction component.
-	transferApp := &App{chunkStoragePath: chunkRoot, reconstructedFilesPath: outputRoot}
-	if reconstructionError := transferApp.reconstructStoredFile(metadata.FileName, &metadata); reconstructionError != nil {
-		return reconstructionError
+
+	isolatedApp := &App{chunkStoragePath: chunkRoot, reconstructedFilesPath: stagingOut}
+	if err := isolatedApp.reconstructStoredFile(meta.FileName, &meta); err != nil {
+		return err
 	}
-	// Build the verified output and final Synced Files paths.
-	verified := filepath.Join(outputRoot, filepath.FromSlash(metadata.FileName))
-	destination := filepath.Join(app.syncFolderPath, filepath.FromSlash(metadata.FileName))
-	// Ensure the destination folder (including any subfolders) exists before conflict handling.
-	if syncFolderCreationError := os.MkdirAll(filepath.Dir(destination), 0755); syncFolderCreationError != nil {
-		return syncFolderCreationError
+
+	stagedFile := filepath.Join(stagingOut, filepath.FromSlash(meta.FileName))
+	targetFile := filepath.Join(app.syncFolderPath, filepath.FromSlash(meta.FileName))
+	if err := os.MkdirAll(filepath.Dir(targetFile), 0755); err != nil {
+		return err
 	}
-	// Conflict decision: Santosh Tripathee. Hash actual bytes, not lagging metadata.
-	finishConflictCheckTimer := app.startConflictCheckTimer(metadata.FileName, metadata.FileSize)
-	previousHash, destinationHashingError := HashFileOnDisk(destination)
-	if destinationHashingError != nil {
-		return destinationHashingError
+
+	// Conflict decision: Santosh Tripathee.
+	stopTimer := app.startConflictCheckTimer(meta.FileName, meta.FileSize)
+	priorDigest, err := HashFileOnDisk(targetFile)
+	if err != nil {
+		return err
 	}
-	hadPrevious := previousHash != ""
-	// Choose whether to keep local data, preserve a conflict, or accept remote data.
-	conflictDecision := DetectConflict(metadata.BaseHash, previousHash, metadata.FileHash)
-	finishConflictCheckTimer(conflictDecision)
-	switch conflictDecision {
+	existed := priorDigest != ""
+	decision := DetectConflict(meta.BaseHash, priorDigest, meta.FileHash)
+	stopTimer(decision)
+
+	switch decision {
 	case KeepLocal:
 		return &network.KeepLocalError{}
 	case Conflict:
 		// Author: Santosh Tripathee
-		// Keep Rabindra's preserved copy, then record it and notify the screen.
-		conflictPreservationResult := app.preserveIncomingConflict(metadata, verified)
-		app.recordDetectedConflict(metadata, previousHash, conflictPreservationResult)
-		return conflictPreservationResult
+		preserveErr := app.preserveIncomingConflict(meta, stagedFile)
+		app.recordDetectedConflict(meta, priorDigest, preserveErr)
+		return preserveErr
 	case InSync, AcceptRemote:
-		// Verification succeeded; record content and shared base together below.
 	default:
 		return fmt.Errorf("unknown conflict decision")
 	}
-	// Preserve a rollback copy outside the watched folder before any replacement.
-	backupRoot, backupDirectoryCreationError := os.MkdirTemp(outputRoot, "backup-")
-	if backupDirectoryCreationError != nil {
-		return backupDirectoryCreationError
+
+	rollbackDir, err := os.MkdirTemp(stagingOut, "backup-")
+	if err != nil {
+		return err
 	}
-	backup := filepath.Join(backupRoot, "previous-file")
-	// Copy the current file into rollback storage when it already exists.
-	if hadPrevious {
-		if backupCopyingError := copyRemoteBackup(destination, backup); backupCopyingError != nil {
-			return backupCopyingError
+	rollbackFile := filepath.Join(rollbackDir, "previous-file")
+	if existed {
+		if err := copyRemoteBackup(targetFile, rollbackFile); err != nil {
+			return err
 		}
 	}
-	// Start one transaction for the received version and shared-base update.
-	databaseTransaction, transactionStartError := app.db.Begin()
-	if transactionStartError != nil {
-		return transactionStartError
+
+	tx, err := app.db.Begin()
+	if err != nil {
+		return err
 	}
-	// Roll back uncommitted metadata when any later step fails.
-	defer databaseTransaction.Rollback()
-	// Record the verified incoming version before replacing the disk file.
-	if versionRecordingError := app.recordReceivedVersion(databaseTransaction, metadata); versionRecordingError != nil {
-		return versionRecordingError
+	defer tx.Rollback()
+
+	if err := app.recordReceivedVersion(tx, meta); err != nil {
+		return err
 	}
-	// Recheck after metadata work so a user edit during verification isn't lost.
-	currentHash, destinationRecheckHashingError := hashStoredFile(destination)
-	if (hadPrevious && (destinationRecheckHashingError != nil || currentHash != previousHash)) || (!hadPrevious && !os.IsNotExist(destinationRecheckHashingError)) {
+
+	recheckDigest, recheckErr := hashStoredFile(targetFile)
+	if (existed && (recheckErr != nil || recheckDigest != priorDigest)) || (!existed && !os.IsNotExist(recheckErr)) {
 		return fmt.Errorf("destination changed during transfer; retry after local processing")
 	}
-	// Replace the working file with the verified reconstructed output.
-	if fileReplacementError := replaceVerifiedFile(verified, destination); fileReplacementError != nil {
-		return fileReplacementError
+
+	if err := replaceVerifiedFile(stagedFile, targetFile); err != nil {
+		return err
 	}
-	// Commit metadata only after the disk replacement succeeds.
-	if transactionCommitError := databaseTransaction.Commit(); transactionCommitError != nil {
-		// File and SQLite cannot share one atomic transaction. Restore the prior
-		// file if the database commit fails, and report any rollback failure.
-		var fileRestoreError error
-		if hadPrevious {
-			fileRestoreError = replaceVerifiedFile(backup, destination)
+
+	if commitErr := tx.Commit(); commitErr != nil {
+		var restoreErr error
+		if existed {
+			restoreErr = replaceVerifiedFile(rollbackFile, targetFile)
 		} else {
-			fileRestoreError = os.Remove(destination)
+			restoreErr = os.Remove(targetFile)
 		}
-		if fileRestoreError != nil {
-			cleanupOutput = false
-			return fmt.Errorf("metadata commit failed: %v; file rollback failed: %v; recovery files retained at %s", transactionCommitError, fileRestoreError, outputRoot)
+		if restoreErr != nil {
+			discardStaging = false
+			return fmt.Errorf("metadata commit failed: %v; file rollback failed: %v; recovery files retained at %s", commitErr, restoreErr, stagingOut)
 		}
-		if hadPrevious {
-			if app.remoteFileHashes == nil {
-				app.remoteFileHashes = make(map[string]string)
-			}
-			app.remoteFileHashes[filepath.Clean(destination)] = previousHash
+		if existed {
+			app.rememberRemoteHash(targetFile, priorDigest)
 		}
-		return fmt.Errorf("received metadata commit failed: %w", transactionCommitError)
+		return fmt.Errorf("received metadata commit failed: %w", commitErr)
 	}
-	// Create the watcher marker map when this is the first remote update.
-	if app.remoteFileHashes == nil {
-		app.remoteFileHashes = make(map[string]string)
-	}
-	// Mark the accepted hash so the watcher ignores the resulting disk event.
-	app.remoteFileHashes[filepath.Clean(destination)] = metadata.FileHash
-	// Report the accepted cache so another peer can retrieve this verified copy.
-	// The report runs asynchronously and never turns a completed local apply into a failure.
+
+	app.rememberRemoteHash(targetFile, meta.FileHash)
 	app.scheduleLocalChunkInventoryReport()
-	// Log the verified receiver result for manual testing.
-	fmt.Printf("Received and verified %s in Synced Files (sender version %d; recorded with receiver's local sequence)\n", metadata.FileName, metadata.Version)
-	// Return success after file and metadata updates both complete.
+	fmt.Printf("Received and verified %s in Synced Files (sender version %d; recorded with receiver's local sequence)\n", meta.FileName, meta.Version)
 	return nil
 }
 
+func (app *App) rememberRemoteHash(targetPath, digest string) {
+	if app.remoteFileHashes == nil {
+		app.remoteFileHashes = make(map[string]string)
+	}
+	app.remoteFileHashes[filepath.Clean(targetPath)] = digest
+}
+
 // Rabindra Neupane
-// copyRemoteBackup copies one complete file without overwriting an existing path.
-func copyRemoteBackup(source, destination string) error {
-	// Open the verified source file for copying.
-	input, sourceOpeningError := os.Open(source)
-	if sourceOpeningError != nil {
-		return sourceOpeningError
+// copyRemoteBackup writes a new file exclusively at destination without clobbering existing files.
+func copyRemoteBackup(srcPath, dstPath string) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
 	}
-	defer input.Close()
-	output, destinationCreationError := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if destinationCreationError != nil {
-		return destinationCreationError
+	defer src.Close()
+
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
 	}
-	_, backupCopyingError := io.Copy(output, input)
-	backupFileClosingError := output.Close()
-	if backupCopyingError != nil {
-		os.Remove(destination) // Exclusively created by this call; never a preexisting copy.
-		return backupCopyingError
+	_, copyErr := io.Copy(dst, src)
+	closeErr := dst.Close()
+	if copyErr != nil {
+		os.Remove(dstPath)
+		return copyErr
 	}
-	if backupFileClosingError != nil {
-		os.Remove(destination)
+	if closeErr != nil {
+		os.Remove(dstPath)
 	}
-	return backupFileClosingError
+	return closeErr
 }
 
 // Rabindra Neupane
 // Version schema: Santosh Tripathee. Receiver mapping: Rabindra Neupane.
-// Sender counters are not shared revision IDs. Accepted contents get a local
-// sequence number and local parent; repeated identical contents reuse the row.
-// recordReceivedVersion saves an accepted remote version in the local history.
-func (app *App) recordReceivedVersion(databaseTransaction *sql.Tx, metadata network.FileMetadata) error {
-	// Read the current local version when this file is already known.
-	var current int
-	currentVersionQueryError := databaseTransaction.QueryRow("SELECT current_version FROM files WHERE id = ?", metadata.FileID).Scan(&current)
-	if currentVersionQueryError != nil && currentVersionQueryError != sql.ErrNoRows {
-		return currentVersionQueryError
+// recordReceivedVersion logs an accepted remote revision using the receiver's local version sequence.
+func (app *App) recordReceivedVersion(tx *sql.Tx, meta network.FileMetadata) error {
+	var activeVer int
+	verErr := tx.QueryRow("SELECT current_version FROM files WHERE id = ?", meta.FileID).Scan(&activeVer)
+	if verErr != nil && verErr != sql.ErrNoRows {
+		return verErr
 	}
-	known := currentVersionQueryError == nil
-	if known {
-		var id int64
-		if versionIDQueryError := databaseTransaction.QueryRow("SELECT id FROM file_versions WHERE file_id = ? AND version_number = ? ORDER BY id DESC LIMIT 1", metadata.FileID, current).Scan(&id); versionIDQueryError != nil {
-			return versionIDQueryError
+	exists := verErr == nil
+	if exists {
+		var verRowID int64
+		if err := tx.QueryRow("SELECT id FROM file_versions WHERE file_id = ? AND version_number = ? ORDER BY id DESC LIMIT 1", meta.FileID, activeVer).Scan(&verRowID); err != nil {
+			return err
 		}
-		incoming := make([]Chunk, len(metadata.ChunkHashes))
-		for index, hash := range metadata.ChunkHashes {
-			incoming[index] = Chunk{Index: index, Hash: hash}
+		incoming := make([]Chunk, len(meta.ChunkHashes))
+		for idx, h := range meta.ChunkHashes {
+			incoming[idx] = Chunk{Index: idx, Hash: h}
 		}
-		comparison := compareRecordedChunks(databaseTransaction, id, incoming)
-		if comparison == nil {
-			if _, versionHashUpdateError := databaseTransaction.Exec("UPDATE file_versions SET content_hash=? WHERE id=?", metadata.FileHash, id); versionHashUpdateError != nil {
-				return versionHashUpdateError
+		cmpErr := compareRecordedChunks(tx, verRowID, incoming)
+		if cmpErr == nil {
+			if _, err := tx.Exec("UPDATE file_versions SET content_hash=? WHERE id=?", meta.FileHash, verRowID); err != nil {
+				return err
 			}
-			_, fileRecordUpdateError := databaseTransaction.Exec("UPDATE files SET size=?, last_synced_hash=?, modified_by=? WHERE id=?", metadata.FileSize, metadata.FileHash, metadata.DeviceID, metadata.FileID)
-			return fileRecordUpdateError
+			_, err := tx.Exec("UPDATE files SET size=?, last_synced_hash=?, modified_by=? WHERE id=?", meta.FileSize, meta.FileHash, meta.DeviceID, meta.FileID)
+			return err
 		}
-		if !errors.Is(comparison, errVersionChunksDiffer) {
-			return comparison
+		if !errors.Is(cmpErr, errVersionChunksDiffer) {
+			return cmpErr
 		}
 	}
-	var maximum sql.NullInt64
-	if maximumVersionQueryError := databaseTransaction.QueryRow("SELECT MAX(version_number) FROM file_versions WHERE file_id = ?", metadata.FileID).Scan(&maximum); maximumVersionQueryError != nil {
-		return maximumVersionQueryError
+
+	var maxVer sql.NullInt64
+	if err := tx.QueryRow("SELECT MAX(version_number) FROM file_versions WHERE file_id = ?", meta.FileID).Scan(&maxVer); err != nil {
+		return err
 	}
-	next := current + 1
-	if maximum.Valid && int64(next) <= maximum.Int64 {
-		next = int(maximum.Int64) + 1
+	nextVer := activeVer + 1
+	if maxVer.Valid && int64(nextVer) <= maxVer.Int64 {
+		nextVer = int(maxVer.Int64) + 1
 	}
-	_, fileRecordSavingError := databaseTransaction.Exec(`INSERT INTO files (id, path, name, current_version, size, modified_by, last_synced_hash)
+
+	if _, err := tx.Exec(`INSERT INTO files (id, path, name, current_version, size, modified_by, last_synced_hash)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET current_version=excluded.current_version,
-        size=excluded.size, modified_by=excluded.modified_by, last_synced_hash=excluded.last_synced_hash, updated_at=CURRENT_TIMESTAMP`, metadata.FileID, metadata.FileID, metadata.FileName, next, metadata.FileSize, metadata.DeviceID, metadata.FileHash)
-	if fileRecordSavingError != nil {
-		return fileRecordSavingError
+        size=excluded.size, modified_by=excluded.modified_by, last_synced_hash=excluded.last_synced_hash, updated_at=CURRENT_TIMESTAMP`,
+		meta.FileID, meta.FileID, meta.FileName, nextVer, meta.FileSize, meta.DeviceID, meta.FileHash); err != nil {
+		return err
 	}
-	var parent interface{}
-	if known {
-		parent = current
+
+	var basedOn interface{}
+	if exists {
+		basedOn = activeVer
 	}
-	versionInsertResult, versionSavingError := databaseTransaction.Exec("INSERT INTO file_versions (file_id, version_number, based_on_version, device_id, content_hash) VALUES (?, ?, ?, ?, ?)", metadata.FileID, next, parent, metadata.DeviceID, metadata.FileHash)
-	if versionSavingError != nil {
-		return versionSavingError
+	res, err := tx.Exec("INSERT INTO file_versions (file_id, version_number, based_on_version, device_id, content_hash) VALUES (?, ?, ?, ?, ?)",
+		meta.FileID, nextVer, basedOn, meta.DeviceID, meta.FileHash)
+	if err != nil {
+		return err
 	}
-	versionID, versionIDReadingError := versionInsertResult.LastInsertId()
-	if versionIDReadingError != nil {
-		return versionIDReadingError
+	verID, err := res.LastInsertId()
+	if err != nil {
+		return err
 	}
-	for index, hash := range metadata.ChunkHashes {
-		if _, chunkSavingError := databaseTransaction.Exec("INSERT INTO chunks (file_version_id, chunk_index, chunk_hash) VALUES (?, ?, ?)", versionID, index, hash); chunkSavingError != nil {
-			return chunkSavingError
+	for idx, h := range meta.ChunkHashes {
+		if _, err := tx.Exec("INSERT INTO chunks (file_version_id, chunk_index, chunk_hash) VALUES (?, ?, ?)", verID, idx, h); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 // Rabindra Neupane
-// Preserve incoming contents outside the watched folder and leave both the
-// accepted file's metadata and its chunk cache unchanged. Repeated conflicts
-// with identical contents reuse the same copy instead of multiplying files.
-// Rabindra Neupane
-// preserveIncomingConflict saves the incoming version without replacing the local file.
-func (app *App) preserveIncomingConflict(metadata network.FileMetadata, verified string) error {
-	// Create the dedicated folder used to preserve incoming conflict copies.
-	folder := filepath.Join(filepath.Dir(app.syncFolderPath), "Synced Files Conflict")
-	if conflictFolderCreationError := os.MkdirAll(folder, 0755); conflictFolderCreationError != nil {
-		return conflictFolderCreationError
+// preserveIncomingConflict stores the incoming file inside Synced Files Conflict without altering local state.
+func (app *App) preserveIncomingConflict(meta network.FileMetadata, stagedFile string) error {
+	conflictRoot := filepath.Join(filepath.Dir(app.syncFolderPath), "Synced Files Conflict")
+	if err := os.MkdirAll(conflictRoot, 0755); err != nil {
+		return err
 	}
-	extension := filepath.Ext(metadata.FileName)
-	fileName := strings.TrimSuffix(metadata.FileName, extension) + ".conflict-" + metadata.FileHash + extension
-	destination := filepath.Join(folder, filepath.FromSlash(fileName))
-	if conflictSubdirError := os.MkdirAll(filepath.Dir(destination), 0755); conflictSubdirError != nil {
-		return conflictSubdirError
+
+	ext := filepath.Ext(meta.FileName)
+	copyName := strings.TrimSuffix(meta.FileName, ext) + ".conflict-" + meta.FileHash + ext
+	copyDest := filepath.Join(conflictRoot, filepath.FromSlash(copyName))
+	if err := os.MkdirAll(filepath.Dir(copyDest), 0755); err != nil {
+		return err
 	}
-	existingHash, conflictFileHashingError := hashStoredFile(destination)
-	if conflictFileHashingError == nil {
-		if existingHash != metadata.FileHash {
+
+	existingDigest, err := hashStoredFile(copyDest)
+	switch {
+	case err == nil:
+		if existingDigest != meta.FileHash {
 			return fmt.Errorf("existing conflict copy differs; preserve it before retrying")
 		}
-	} else if os.IsNotExist(conflictFileHashingError) {
-		if conflictCopyingError := copyRemoteBackup(verified, destination); conflictCopyingError != nil {
-			// copyRemoteBackup creates exclusively; never remove a preexisting file.
-			return fmt.Errorf("preserve incoming conflict: %w", conflictCopyingError)
+	case os.IsNotExist(err):
+		if copyErr := copyRemoteBackup(stagedFile, copyDest); copyErr != nil {
+			return fmt.Errorf("preserve incoming conflict: %w", copyErr)
 		}
-	} else {
-		return conflictFileHashingError
+	default:
+		return err
 	}
-	relative := filepath.Join("Synced Files Conflict", fileName)
-	fmt.Printf("Synchronization conflict for %q: kept current file; incoming copy saved at %q\n", metadata.FileName, relative)
-	return &network.SyncConflictError{ConflictFile: relative}
+
+	relCopy := filepath.Join("Synced Files Conflict", copyName)
+	fmt.Printf("Synchronization conflict for %q: kept current file; incoming copy saved at %q\n", meta.FileName, relCopy)
+	return &network.SyncConflictError{ConflictFile: relCopy}
 }
 
 // Rabindra Neupane
-// errVersionChunksDiffer reports that recorded hashes do not match current chunks.
+// errVersionChunksDiffer signals a mismatch between stored DB chunk hashes and current chunks.
 var errVersionChunksDiffer = errors.New("version chunk contents differ")
 
 // Rabindra Neupane
-// compareRecordedChunks verifies one stored version against ordered current chunks.
-func compareRecordedChunks(databaseTransaction *sql.Tx, versionID int64, chunks []Chunk) error {
-	// Query stored chunk indexes and hashes in order.
-	chunkRows, chunkQueryError := databaseTransaction.Query("SELECT chunk_index, chunk_hash FROM chunks WHERE file_version_id = ? ORDER BY chunk_index", versionID)
-	if chunkQueryError != nil {
-		return chunkQueryError
+// compareRecordedChunks checks ordered DB chunk hashes for a version against the supplied chunk slice.
+func compareRecordedChunks(tx *sql.Tx, versionID int64, chunks []Chunk) error {
+	rows, err := tx.Query("SELECT chunk_index, chunk_hash FROM chunks WHERE file_version_id = ? ORDER BY chunk_index", versionID)
+	if err != nil {
+		return err
 	}
-	defer chunkRows.Close()
-	count := 0
-	for chunkRows.Next() {
-		var index int
-		var hash string
-		if chunkScanningError := chunkRows.Scan(&index, &hash); chunkScanningError != nil {
-			return chunkScanningError
+	defer rows.Close()
+
+	pos := 0
+	for rows.Next() {
+		var idx int
+		var digest string
+		if scanErr := rows.Scan(&idx, &digest); scanErr != nil {
+			return scanErr
 		}
-		if count >= len(chunks) || index != count || hash != chunks[count].Hash {
+		if pos >= len(chunks) || idx != pos || digest != chunks[pos].Hash {
 			return fmt.Errorf("%w: chunk hashes differ", errVersionChunksDiffer)
 		}
-		count++
+		pos++
 	}
-	if chunkIterationError := chunkRows.Err(); chunkIterationError != nil {
-		return chunkIterationError
+	if err := rows.Err(); err != nil {
+		return err
 	}
-	if count != len(chunks) {
+	if pos != len(chunks) {
 		return fmt.Errorf("%w: chunk counts differ", errVersionChunksDiffer)
 	}
 	return nil
