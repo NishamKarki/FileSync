@@ -39,7 +39,10 @@ func pingHandler(w http.ResponseWriter, _ *http.Request, registry *DeviceRegistr
 	}
 	if registry != nil {
 		st := registry.Status()
-		reply.Coordinator = st.Coordinator
+		if st.DeviceName != "" {
+			reply.DeviceName = st.DeviceName
+		}
+		reply.Coordinator = st.Coordinator && st.Discoverable
 		if st.Coordinator {
 			reply.CAFingerprint = registry.CAFingerprint()
 		}

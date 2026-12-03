@@ -25,13 +25,24 @@ import (
 
 // Rabindra Neupane
 // DeviceSettings stores this installation's persistent identity and coordinator choice.
-type DeviceSettings struct {
-	RegistrationKey    string `json:"registrationKey"`
+type SavedClientProfile struct {
 	DeviceID           string `json:"deviceId"`
 	CoordinatorID      string `json:"coordinatorId,omitempty"`
 	CAFingerprint      string `json:"caFingerprint,omitempty"`
-	Coordinator        bool   `json:"coordinator"`
 	CoordinatorAddress string `json:"coordinatorAddress"`
+}
+
+type DeviceSettings struct {
+	RegistrationKey     string              `json:"registrationKey"`
+	DeviceID            string              `json:"deviceId"`
+	CoordinatorID       string              `json:"coordinatorId,omitempty"`
+	CAFingerprint       string              `json:"caFingerprint,omitempty"`
+	Coordinator         bool                `json:"coordinator"`
+	CoordinatorAddress  string              `json:"coordinatorAddress"`
+	CustomName          string              `json:"customName,omitempty"`
+	HiddenFromDiscovery bool                `json:"hiddenFromDiscovery,omitempty"`
+	PairingMinutes      int                 `json:"pairingMinutes,omitempty"`
+	SavedClient         *SavedClientProfile `json:"savedClient,omitempty"`
 }
 
 // Rabindra Neupane
@@ -49,6 +60,8 @@ type RegistrationStatus struct {
 	PairingAttemptsRemaining int    `json:"pairingAttemptsRemaining"`
 	PairingBlockedUntil      string `json:"pairingBlockedUntil,omitempty"`
 	LastError                string `json:"lastError"`
+	Discoverable             bool   `json:"discoverable"`
+	PairingMinutes           int    `json:"pairingMinutes"`
 }
 
 // Rabindra Neupane
@@ -61,28 +74,32 @@ const (
 	// Ask the user for a pairing code before registration can proceed.
 	RegistrationPairingNeeded RegistrationState = "pairing-required"
 	// Show that registration is currently in progress.
-	RegistrationRegistering   RegistrationState = "registering"
+	RegistrationRegistering RegistrationState = "registering"
 	// Mark the device as registered after the coordinator accepts it.
-	RegistrationRegistered    RegistrationState = "registered"
+	RegistrationRegistered RegistrationState = "registered"
 	// Show that an existing registration is attempting to reconnect.
-	RegistrationReconnecting  RegistrationState = "reconnecting"
+	RegistrationReconnecting RegistrationState = "reconnecting"
 	// Show that the coordinator revoked this device's registration.
-	RegistrationRevoked       RegistrationState = "revoked"
+	RegistrationRevoked RegistrationState = "revoked"
+	// Show that the client intentionally disconnected while keeping saved registration data.
+	RegistrationDisconnected RegistrationState = "disconnected"
+	// Show that automatic reconnection failed after max retries and awaits manual Reconnect.
+	RegistrationReconnectFailed RegistrationState = "reconnect-failed"
 )
 
 const (
 	// Tell the client a pairing code is required.
 	coordinatorErrorPairingRequired = "PAIRING_REQUIRED"
 	// Tell the client the submitted code was not accepted.
-	coordinatorErrorPairingInvalid  = "PAIRING_INVALID"
+	coordinatorErrorPairingInvalid = "PAIRING_INVALID"
 	// Tell the client its pairing attempts are temporarily blocked.
-	coordinatorErrorPairingBlocked  = "PAIRING_BLOCKED"
+	coordinatorErrorPairingBlocked = "PAIRING_BLOCKED"
 	// Tell the client the coordinator has revoked its registration.
-	coordinatorErrorDeviceRevoked   = "DEVICE_REVOKED"
+	coordinatorErrorDeviceRevoked = "DEVICE_REVOKED"
 	// Report a request that failed device authentication.
-	coordinatorErrorAuthentication  = "AUTHENTICATION_FAILED"
+	coordinatorErrorAuthentication = "AUTHENTICATION_FAILED"
 	// Report an unreachable or unresponsive coordinator.
-	coordinatorErrorUnavailable     = "COORDINATOR_UNAVAILABLE"
+	coordinatorErrorUnavailable = "COORDINATOR_UNAVAILABLE"
 	// Ask the user to review trust when the coordinator identity changes.
 	coordinatorErrorIdentityChanged = "COORDINATOR_IDENTITY_CHANGED"
 )
@@ -167,6 +184,7 @@ type DeviceRegistry struct {
 	doneSignal               chan struct{}
 	pendingPairingCode       string
 	pairingRetryPaused       bool
+	reconnectFailures        int
 	pairingAttemptsRemaining int
 	pairingBlockedUntil      time.Time
 	activePairingCode        string
@@ -262,6 +280,9 @@ func OpenDeviceRegistryWithConfigDir(applicationContext context.Context, databas
 	deviceName, deviceHostnameReadingError := os.Hostname()
 	if deviceHostnameReadingError != nil {
 		return nil, deviceHostnameReadingError
+	}
+	if customName := strings.TrimSpace(deviceSettings.CustomName); customName != "" {
+		deviceName = customName
 	}
 	// Create a cancellable context for the background registration service.
 	serviceContext, cancelService := context.WithCancel(applicationContext)
@@ -426,9 +447,25 @@ func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress
 	// Lock the registry while changing and saving its configuration.
 	registry.mutex.Lock()
 	defer registry.mutex.Unlock()
+	if isCoordinator && !registry.settings.Coordinator && (registry.registered || registry.registrationState == RegistrationRegistered) {
+		return fmt.Errorf("disconnect or forget the current coordinator before switching to Coordinator mode")
+	}
+	if !isCoordinator && registry.settings.Coordinator {
+		return fmt.Errorf("end the active coordinator session before switching to Client mode")
+	}
 	// Copy the current settings before applying the requested changes.
 	updatedSettings := registry.settings
 	roleOrCoordinatorChanged := isCoordinator != updatedSettings.Coordinator || coordinatorAddress != updatedSettings.CoordinatorAddress
+	// Preserve paired client credentials when switching to Coordinator so returning to Client doesn't require re-pairing.
+	if isCoordinator && !updatedSettings.Coordinator && updatedSettings.CoordinatorAddress != "" && updatedSettings.DeviceID != "" {
+		updatedSettings.SavedClient = &SavedClientProfile{
+			DeviceID:           updatedSettings.DeviceID,
+			CoordinatorID:      updatedSettings.CoordinatorID,
+			CAFingerprint:      updatedSettings.CAFingerprint,
+			CoordinatorAddress: updatedSettings.CoordinatorAddress,
+		}
+		registry.backupClientTLSMaterial()
+	}
 	// Clear the assigned ID when switching to a different coordinator.
 	if roleOrCoordinatorChanged {
 		updatedSettings.DeviceID = ""
@@ -479,12 +516,133 @@ func (registry *DeviceRegistry) Configure(isCoordinator bool, coordinatorAddress
 	}
 	registry.retryDelay = 5 * time.Second
 	registry.nextAttempt = time.Time{}
+	registry.reconnectFailures = 0
 	// Wake the background service without blocking if it is already awake.
 	select {
 	case registry.wakeSignal <- struct{}{}:
 	default:
 	}
 	// Return after the new configuration is saved and queued.
+	return nil
+}
+
+// Disconnect pauses client registration and heartbeats without erasing saved certificates or DeviceID.
+func (registry *DeviceRegistry) Disconnect() error {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	if registry.settings.Coordinator {
+		return fmt.Errorf("disconnect is only available in client mode")
+	}
+	if registry.settings.CoordinatorAddress == "" && registry.settings.DeviceID == "" {
+		return fmt.Errorf("not connected to a coordinator")
+	}
+	registry.pairingRetryPaused = true
+	registry.registered = false
+	registry.registrationState = RegistrationDisconnected
+	registry.lastError = "Disconnected from coordinator"
+	registry.generation++
+	select {
+	case registry.wakeSignal <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// RestoreClientOrReset switches back to Client mode and restores any saved Client pairing
+// credentials as Disconnected so the user can reconnect without re-entering a pairing code.
+func (registry *DeviceRegistry) RestoreClientOrReset() error {
+	registry.mutex.Lock()
+	if registry.settings.Coordinator {
+		registry.mutex.Unlock()
+		return fmt.Errorf("end the active coordinator session before switching to Client mode")
+	}
+	if !registry.settings.Coordinator && registry.settings.CoordinatorAddress != "" && registry.settings.DeviceID != "" {
+		registry.mutex.Unlock()
+		return nil
+	}
+	saved := registry.settings.SavedClient
+	if saved == nil || saved.CoordinatorAddress == "" || saved.DeviceID == "" {
+		registry.mutex.Unlock()
+		return registry.Configure(false, "", "")
+	}
+	if !registry.restoreClientTLSMaterial(saved.DeviceID, saved.CAFingerprint) {
+		updatedSettings := registry.settings
+		updatedSettings.SavedClient = nil
+		_ = registry.saveSettingsLocked(updatedSettings)
+		registry.settings = updatedSettings
+		registry.clearSavedClientTLSMaterial()
+		registry.mutex.Unlock()
+		return registry.Configure(false, "", "")
+	}
+
+	updatedSettings := registry.settings
+	updatedSettings.Coordinator = false
+	updatedSettings.CoordinatorAddress = saved.CoordinatorAddress
+	updatedSettings.DeviceID = saved.DeviceID
+	updatedSettings.CoordinatorID = saved.CoordinatorID
+	updatedSettings.CAFingerprint = saved.CAFingerprint
+	registry.activePairingCode = ""
+	registry.activePairingUntil = time.Time{}
+	registry.pairingAttempts = make(map[string]pairingAttempt)
+	if err := registry.saveSettingsLocked(updatedSettings); err != nil {
+		registry.mutex.Unlock()
+		return err
+	}
+	registry.settings = updatedSettings
+	registry.pendingPairingCode = ""
+	registry.pairingRetryPaused = true
+	registry.reconnectFailures = 0
+	registry.registered = false
+	registry.registrationState = RegistrationDisconnected
+	registry.lastError = "Disconnected from coordinator"
+	registry.generation++
+	select {
+	case registry.wakeSignal <- struct{}{}:
+	default:
+	}
+	registry.mutex.Unlock()
+	return nil
+}
+
+// ForgetClientRegistration clears both active and backed-up client registration data.
+func (registry *DeviceRegistry) ForgetClientRegistration() error {
+	registry.mutex.Lock()
+	updatedSettings := registry.settings
+	updatedSettings.SavedClient = nil
+	_ = registry.saveSettingsLocked(updatedSettings)
+	registry.settings = updatedSettings
+	registry.clearSavedClientTLSMaterial()
+	registry.mutex.Unlock()
+	return registry.Configure(false, "", "")
+}
+
+// StopCoordinator ends the active coordinator session and returns the node to an unstarted state.
+func (registry *DeviceRegistry) StopCoordinator() error {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	if !registry.settings.Coordinator {
+		return fmt.Errorf("coordinator mode is not currently active")
+	}
+	updatedSettings := registry.settings
+	updatedSettings.Coordinator = false
+	updatedSettings.CoordinatorAddress = ""
+	if err := registry.saveSettingsLocked(updatedSettings); err != nil {
+		return err
+	}
+	registry.settings = updatedSettings
+	registry.activePairingCode = ""
+	registry.activePairingUntil = time.Time{}
+	registry.pairingAttempts = make(map[string]pairingAttempt)
+	registry.pendingPairingCode = ""
+	registry.pairingRetryPaused = false
+	registry.registered = false
+	registry.registrationState = RegistrationNotConfigured
+	registry.lastError = "Coordinator session ended"
+	registry.generation++
+	select {
+	case registry.wakeSignal <- struct{}{}:
+	default:
+	}
 	return nil
 }
 
@@ -512,7 +670,47 @@ func (registry *DeviceRegistry) Status() RegistrationStatus {
 	if registry.pairingBlockedUntil.After(time.Now()) {
 		pairingBlockedUntil = registry.pairingBlockedUntil.UTC().Format(time.RFC3339)
 	}
-	return RegistrationStatus{DeviceID: registry.settings.DeviceID, DeviceName: registry.name, LocalAddress: registry.localAddress, Coordinator: registry.settings.Coordinator, CoordinatorAddress: coordinatorAddress, Configured: registry.settings.Coordinator || coordinatorAddress != "", Registered: registry.registered, State: string(registry.registrationState), RetryInSeconds: retryInSeconds, PairingAttemptsRemaining: registry.pairingAttemptsRemaining, PairingBlockedUntil: pairingBlockedUntil, LastError: registry.lastError}
+	pairingMinutes := registry.settings.PairingMinutes
+	if pairingMinutes != 1 && pairingMinutes != 2 && pairingMinutes != 5 {
+		pairingMinutes = 2
+	}
+	return RegistrationStatus{DeviceID: registry.settings.DeviceID, DeviceName: registry.name, LocalAddress: registry.localAddress, Coordinator: registry.settings.Coordinator, CoordinatorAddress: coordinatorAddress, Configured: registry.settings.Coordinator || coordinatorAddress != "", Registered: registry.registered, State: string(registry.registrationState), RetryInSeconds: retryInSeconds, PairingAttemptsRemaining: registry.pairingAttemptsRemaining, PairingBlockedUntil: pairingBlockedUntil, LastError: registry.lastError, Discoverable: !registry.settings.HiddenFromDiscovery, PairingMinutes: pairingMinutes}
+}
+
+// SetCoordinatorOptions updates custom device name, LAN discovery visibility, and pairing code timer.
+func (registry *DeviceRegistry) SetCoordinatorOptions(customName string, discoverable bool, pairingMinutes int) error {
+	trimmedName := strings.TrimSpace(customName)
+	if len(trimmedName) > 255 {
+		return fmt.Errorf("coordinator name must be 255 characters or fewer")
+	}
+	if pairingMinutes != 1 && pairingMinutes != 2 && pairingMinutes != 5 {
+		pairingMinutes = 2
+	}
+	resolvedName := trimmedName
+	if resolvedName == "" {
+		hostName, err := os.Hostname()
+		if err != nil {
+			return err
+		}
+		resolvedName = hostName
+	}
+
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+
+	updatedSettings := registry.settings
+	updatedSettings.CustomName = trimmedName
+	updatedSettings.HiddenFromDiscovery = !discoverable
+	updatedSettings.PairingMinutes = pairingMinutes
+	if err := registry.saveSettingsLocked(updatedSettings); err != nil {
+		return err
+	}
+	registry.settings = updatedSettings
+	registry.name = resolvedName
+	if updatedSettings.Coordinator && updatedSettings.DeviceID != "" && registry.database != nil {
+		_, _ = registry.database.Exec("UPDATE device_registry SET name = ? WHERE device_id = ?", resolvedName, updatedSettings.DeviceID)
+	}
+	return nil
 }
 
 // Rabindra Neupane

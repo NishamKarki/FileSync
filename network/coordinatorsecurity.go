@@ -267,6 +267,18 @@ func (registry *DeviceRegistry) StartPairing() (PairingStatus, error) {
 	return PairingStatus{Active: true, Code: pairingCode, ExpiresAt: registry.activePairingUntil.UTC().Format(time.RFC3339)}, nil
 }
 
+// StopPairing immediately closes the active coordinator pairing window and invalidates its code.
+func (registry *DeviceRegistry) StopPairing() (PairingStatus, error) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	if !registry.settings.Coordinator {
+		return PairingStatus{}, fmt.Errorf("only the coordinator can stop pairing")
+	}
+	registry.activePairingCode = ""
+	registry.activePairingUntil = time.Time{}
+	return PairingStatus{}, nil
+}
+
 // Rabindra Neupane
 // GetPairingStatus returns the current local coordinator pairing window.
 func (registry *DeviceRegistry) GetPairingStatus() PairingStatus {

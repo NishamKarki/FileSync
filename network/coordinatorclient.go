@@ -266,6 +266,7 @@ func (registry *DeviceRegistry) sendHeartbeat() {
 	if registrationError == nil {
 		registry.pendingPairingCode = ""
 		registry.pairingRetryPaused = false
+		registry.reconnectFailures = 0
 		registry.registered = true
 		registry.registrationState = RegistrationRegistered
 		registry.lastError = ""
@@ -308,8 +309,17 @@ func (registry *DeviceRegistry) sendHeartbeat() {
 		registry.registrationState = RegistrationPairingNeeded
 		registry.nextAttempt = time.Time{}
 	default:
-		// Retry temporary failures while the persistent identity remains saved.
+		// Retry temporary failures up to 3 attempts while the persistent identity remains saved.
 		if deviceSettings.DeviceID != "" {
+			registry.reconnectFailures++
+			if registry.reconnectFailures >= 3 {
+				registry.pairingRetryPaused = true
+				registry.registrationState = RegistrationReconnectFailed
+				registry.nextAttempt = time.Time{}
+				registry.lastError = "Reconnecting failed — coordinator could not be reached"
+				fmt.Println("Device registration:", registrationError)
+				return
+			}
 			registry.registrationState = RegistrationReconnecting
 		} else {
 			registry.registrationState = RegistrationRegistering

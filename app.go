@@ -695,6 +695,64 @@ func (app *App) ConfigureCoordinator(coordinator bool, address string, pairingCo
 	return nil
 }
 
+// DisconnectCoordinator pauses the client's coordinator connection while keeping saved registration data.
+func (app *App) DisconnectCoordinator() error {
+	if err := app.registrationStartupError(); err != nil {
+		return err
+	}
+	if err := app.deviceRegistry.Disconnect(); err != nil {
+		app.emitSystemLog("error", "Registration", "Disconnect failed: "+err.Error())
+		return err
+	}
+	app.emitSystemLog("info", "Registration", "Disconnected from coordinator (registration data kept)")
+	return nil
+}
+
+// ReconnectCoordinator resumes a paused client connection using saved registration data.
+func (app *App) ReconnectCoordinator() error {
+	if err := app.registrationStartupError(); err != nil {
+		return err
+	}
+	status := app.deviceRegistry.Status()
+	if status.Coordinator {
+		return fmt.Errorf("reconnect is only available in client mode")
+	}
+	if strings.TrimSpace(status.CoordinatorAddress) == "" {
+		return fmt.Errorf("no saved coordinator address to reconnect to")
+	}
+	if err := app.deviceRegistry.Configure(false, status.CoordinatorAddress, ""); err != nil {
+		app.emitSystemLog("error", "Registration", "Reconnect failed: "+err.Error())
+		return err
+	}
+	app.emitSystemLog("info", "Registration", "Reconnecting to coordinator "+status.CoordinatorAddress)
+	return nil
+}
+
+// SwitchToClientMode switches to Client mode and restores any saved Client registration if present.
+func (app *App) SwitchToClientMode() error {
+	if err := app.registrationStartupError(); err != nil {
+		return err
+	}
+	if err := app.deviceRegistry.RestoreClientOrReset(); err != nil {
+		app.emitSystemLog("error", "Registration", "Role configuration failed: "+err.Error())
+		return err
+	}
+	app.emitSystemLog("info", "Registration", "This device switched to client mode")
+	return nil
+}
+
+// ForgetCoordinatorRegistration clears saved client certificates, device ID, and coordinator address.
+func (app *App) ForgetCoordinatorRegistration() error {
+	if err := app.registrationStartupError(); err != nil {
+		return err
+	}
+	if err := app.deviceRegistry.ForgetClientRegistration(); err != nil {
+		return err
+	}
+	app.emitSystemLog("info", "Registration", "Forgot saved coordinator registration data")
+	return nil
+}
+
 // Rabindra Neupane
 // StartCoordinatorPairing activates a temporary pairing window on the local coordinator.
 func (app *App) StartCoordinatorPairing() (network.PairingStatus, error) {
@@ -708,6 +766,46 @@ func (app *App) StartCoordinatorPairing() (network.PairingStatus, error) {
 	}
 	app.emitSystemLog("info", "Pairing", "Secure pairing window opened for two minutes")
 	return status, nil
+}
+
+// StopCoordinatorPairing immediately closes the active pairing window on the local coordinator.
+func (app *App) StopCoordinatorPairing() (network.PairingStatus, error) {
+	if app.deviceRegistry == nil {
+		return network.PairingStatus{}, fmt.Errorf("device registration is unavailable")
+	}
+	status, err := app.deviceRegistry.StopPairing()
+	if err != nil {
+		app.emitSystemLog("error", "Pairing", "Could not close pairing window: "+err.Error())
+		return status, err
+	}
+	app.emitSystemLog("info", "Pairing", "Secure pairing window stopped by coordinator")
+	return status, nil
+}
+
+// StopCoordinator ends the active coordinator session on this device.
+func (app *App) StopCoordinator() error {
+	if err := app.registrationStartupError(); err != nil {
+		return err
+	}
+	if err := app.deviceRegistry.StopCoordinator(); err != nil {
+		app.emitSystemLog("error", "Registration", "Could not stop coordinator: "+err.Error())
+		return err
+	}
+	app.emitSystemLog("info", "Registration", "Coordinator session ended")
+	return nil
+}
+
+// SetCoordinatorOptions saves custom coordinator display name, LAN discovery visibility, and pairing timer.
+func (app *App) SetCoordinatorOptions(customName string, discoverable bool, pairingMinutes int) error {
+	if err := app.registrationStartupError(); err != nil {
+		return err
+	}
+	if err := app.deviceRegistry.SetCoordinatorOptions(customName, discoverable, pairingMinutes); err != nil {
+		app.emitSystemLog("error", "Registration", "Could not save coordinator options: "+err.Error())
+		return err
+	}
+	app.emitSystemLog("info", "Registration", fmt.Sprintf("Updated coordinator options (discoverable=%v, timer=%d min)", discoverable, pairingMinutes))
+	return nil
 }
 
 // Rabindra Neupane

@@ -425,6 +425,8 @@ export namespace network {
 	    pairingAttemptsRemaining: number;
 	    pairingBlockedUntil?: string;
 	    lastError: string;
+	    discoverable: boolean;
+	    pairingMinutes: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new RegistrationStatus(source);
@@ -444,6 +446,8 @@ export namespace network {
 	        this.pairingAttemptsRemaining = source["pairingAttemptsRemaining"];
 	        this.pairingBlockedUntil = source["pairingBlockedUntil"];
 	        this.lastError = source["lastError"];
+	        this.discoverable = source["discoverable"];
+	        this.pairingMinutes = source["pairingMinutes"];
 	    }
 	}
 

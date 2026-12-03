@@ -27,11 +27,15 @@ export function DeleteArchivedFilePermanently(arg1:number):Promise<void>;
 
 export function DeleteSyncedFolder(arg1:string):Promise<void>;
 
+export function DisconnectCoordinator():Promise<void>;
+
 export function DiscoverDevices():Promise<Array<network.Device>>;
 
 export function FetchMissingChunkFromPeers(arg1:context.Context,arg2:string,arg3:number,arg4:string):Promise<void>;
 
 export function FileWatcher(arg1:string):Promise<void>;
+
+export function ForgetCoordinatorRegistration():Promise<void>;
 
 export function GetArchiveSettings():Promise<main.ArchiveSettings>;
 
@@ -73,6 +77,8 @@ export function OpenWorkspaceFolder(arg1:string):Promise<void>;
 
 export function PullFile(arg1:string,arg2:string):Promise<main.SyncResult>;
 
+export function ReconnectCoordinator():Promise<void>;
+
 export function ReconstructFile(arg1:string):Promise<void>;
 
 export function RemoveRegisteredDevice(arg1:string):Promise<void>;
@@ -95,8 +101,16 @@ export function SetAutoSync(arg1:boolean,arg2:string):Promise<void>;
 
 export function SetChunkSize(arg1:number):Promise<void>;
 
+export function SetCoordinatorOptions(arg1:string,arg2:boolean,arg3:number):Promise<void>;
+
 export function SetTransferPaused(arg1:boolean):Promise<void>;
 
 export function StartCoordinatorPairing():Promise<network.PairingStatus>;
+
+export function StopCoordinator():Promise<void>;
+
+export function StopCoordinatorPairing():Promise<network.PairingStatus>;
+
+export function SwitchToClientMode():Promise<void>;
 
 export function SyncFile(arg1:string,arg2:string):Promise<main.SyncResult>;
