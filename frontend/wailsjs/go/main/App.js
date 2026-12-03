@@ -78,6 +78,10 @@ export function GetConflictDetails(arg1) {
   return window['go']['main']['App']['GetConflictDetails'](arg1);
 }
 
+export function GetConflictMetrics() {
+  return window['go']['main']['App']['GetConflictMetrics']();
+}
+
 export function GetConflicts() {
   return window['go']['main']['App']['GetConflicts']();
 }
@@ -98,6 +102,10 @@ export function GetRegistrationStatus() {
   return window['go']['main']['App']['GetRegistrationStatus']();
 }
 
+export function GetSyncMetrics() {
+  return window['go']['main']['App']['GetSyncMetrics']();
+}
+
 export function GetWorkspaceFolders() {
   return window['go']['main']['App']['GetWorkspaceFolders']();
 }
@@ -112,6 +120,10 @@ export function ListSyncedFiles() {
 
 export function MoveSyncedEntry(arg1, arg2) {
   return window['go']['main']['App']['MoveSyncedEntry'](arg1, arg2);
+}
+
+export function OpenSyncedFile(arg1) {
+  return window['go']['main']['App']['OpenSyncedFile'](arg1);
 }
 
 export function OpenSyncedFilesFolder() {
@@ -132,6 +144,10 @@ export function ReconstructFile(arg1) {
 
 export function RemoveRegisteredDevice(arg1) {
   return window['go']['main']['App']['RemoveRegisteredDevice'](arg1);
+}
+
+export function RenameSyncedEntry(arg1, arg2) {
+  return window['go']['main']['App']['RenameSyncedEntry'](arg1, arg2);
 }
 
 export function ResolveConflict(arg1, arg2) {

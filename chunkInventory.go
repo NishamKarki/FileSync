@@ -2,6 +2,7 @@
 package main
 
 import (
+	"FileSyncWails/network"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -87,11 +88,16 @@ func (app *App) scheduleLocalChunkInventoryReport() {
 // Rabindra Neupane
 // FetchMissingChunkFromPeers downloads one missing chunk from a peer and saves it locally.
 func (app *App) FetchMissingChunkFromPeers(requestContext context.Context, fileName string, chunkIndex int, chunkHash string) error {
+	_, err := app.fetchMissingChunkFromPeers(requestContext, fileName, chunkIndex, chunkHash)
+	return err
+}
+
+func (app *App) fetchMissingChunkFromPeers(requestContext context.Context, fileName string, chunkIndex int, chunkHash string) (network.Device, error) {
 	if fileName == "" || filepath.Base(fileName) != fileName || chunkIndex < 0 {
-		return fmt.Errorf("invalid missing chunk target")
+		return network.Device{}, fmt.Errorf("invalid missing chunk target")
 	}
 	if app.deviceRegistry == nil {
-		return fmt.Errorf("chunk retrieval requires device registration")
+		return network.Device{}, fmt.Errorf("chunk retrieval requires device registration")
 	}
 	if requestContext == nil {
 		requestContext = app.ctx
@@ -101,44 +107,44 @@ func (app *App) FetchMissingChunkFromPeers(requestContext context.Context, fileN
 	}
 
 	// Ask the coordinator for a peer copy of this chunk and check its hash.
-	chunkData, _, chunkRetrievalError := app.deviceRegistry.RetrieveChunk(requestContext, chunkHash)
+	chunkData, sourceDevice, chunkRetrievalError := app.deviceRegistry.RetrieveChunk(requestContext, chunkHash)
 	if chunkRetrievalError != nil {
-		return fmt.Errorf("retrieve missing chunk: %w", chunkRetrievalError)
+		return network.Device{}, fmt.Errorf("retrieve missing chunk: %w", chunkRetrievalError)
 	}
 	retrievedHash := sha256.Sum256(chunkData)
 	if hex.EncodeToString(retrievedHash[:]) != chunkHash {
-		return fmt.Errorf("retrieved chunk hash does not match requested hash")
+		return network.Device{}, fmt.Errorf("retrieved chunk hash does not match requested hash")
 	}
 
 	// Stage the verified bytes first so a partial chunk never appears in cache.
 	fileChunkDirectory := filepath.Join(app.chunkStoragePath, fileName)
 	// Create the cache folder for the file being rebuilt.
 	if directoryCreationError := os.MkdirAll(fileChunkDirectory, 0755); directoryCreationError != nil {
-		return fmt.Errorf("create missing chunk directory: %w", directoryCreationError)
+		return network.Device{}, fmt.Errorf("create missing chunk directory: %w", directoryCreationError)
 	}
 	temporaryChunkFile, temporaryCreationError := os.CreateTemp(fileChunkDirectory, ".chunk-*")
 	if temporaryCreationError != nil {
-		return fmt.Errorf("stage missing chunk: %w", temporaryCreationError)
+		return network.Device{}, fmt.Errorf("stage missing chunk: %w", temporaryCreationError)
 	}
 	temporaryChunkPath := temporaryChunkFile.Name()
 	defer os.Remove(temporaryChunkPath)
 	if _, chunkWritingError := temporaryChunkFile.Write(chunkData); chunkWritingError != nil {
 		temporaryChunkFile.Close()
-		return fmt.Errorf("write missing chunk: %w", chunkWritingError)
+		return network.Device{}, fmt.Errorf("write missing chunk: %w", chunkWritingError)
 	}
 	if temporaryClosingError := temporaryChunkFile.Close(); temporaryClosingError != nil {
-		return fmt.Errorf("close missing chunk: %w", temporaryClosingError)
+		return network.Device{}, fmt.Errorf("close missing chunk: %w", temporaryClosingError)
 	}
 
 	// Move the verified chunk into place and update our local chunk index.
 	finalChunkPath := filepath.Join(fileChunkDirectory, fmt.Sprintf("chunk_%d.chunk", chunkIndex))
 	// Publish the verified chunk after the temporary write succeeds.
 	if chunkRenameError := os.Rename(temporaryChunkPath, finalChunkPath); chunkRenameError != nil {
-		return fmt.Errorf("install missing chunk: %w", chunkRenameError)
+		return network.Device{}, fmt.Errorf("install missing chunk: %w", chunkRenameError)
 	}
 	if app.chunkIndex != nil {
 		app.chunkIndex.Add(chunkHash, finalChunkPath)
 	}
 	app.scheduleLocalChunkInventoryReport()
-	return nil
+	return sourceDevice, nil
 }

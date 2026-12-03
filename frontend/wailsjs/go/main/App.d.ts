@@ -43,6 +43,8 @@ export function GetChunkSize():Promise<number>;
 
 export function GetConflictDetails(arg1:number):Promise<main.ConflictDetails>;
 
+export function GetConflictMetrics():Promise<Array<main.ConflictMetricRecord>>;
+
 export function GetConflicts():Promise<Array<main.ConflictRecord>>;
 
 export function GetCoordinatorPairingStatus():Promise<network.PairingStatus>;
@@ -53,6 +55,8 @@ export function GetRegisteredDevices():Promise<Array<network.Device>>;
 
 export function GetRegistrationStatus():Promise<network.RegistrationStatus>;
 
+export function GetSyncMetrics():Promise<Array<main.SyncMetricRecord>>;
+
 export function GetWorkspaceFolders():Promise<Array<main.WorkspaceFolderInfo>>;
 
 export function HandleFileEvent(arg1:fsnotify.Event):Promise<void>;
@@ -60,6 +64,8 @@ export function HandleFileEvent(arg1:fsnotify.Event):Promise<void>;
 export function ListSyncedFiles():Promise<Array<main.SyncedFile>>;
 
 export function MoveSyncedEntry(arg1:string,arg2:string):Promise<string>;
+
+export function OpenSyncedFile(arg1:string):Promise<void>;
 
 export function OpenSyncedFilesFolder():Promise<void>;
 
@@ -70,6 +76,8 @@ export function PullFile(arg1:string,arg2:string):Promise<main.SyncResult>;
 export function ReconstructFile(arg1:string):Promise<void>;
 
 export function RemoveRegisteredDevice(arg1:string):Promise<void>;
+
+export function RenameSyncedEntry(arg1:string,arg2:string):Promise<string>;
 
 export function ResolveConflict(arg1:number,arg2:string):Promise<main.ConflictResolution>;
 

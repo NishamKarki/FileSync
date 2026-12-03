@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // Rabindra Neupane
@@ -166,6 +168,10 @@ func (app *App) applyIncomingTransfer(meta network.FileMetadata, chunkRoot strin
 
 	app.rememberRemoteHash(targetFile, meta.FileHash)
 	app.scheduleLocalChunkInventoryReport()
+	app.emitSystemLog("info", "Receive", "Received "+meta.FileName)
+	if app.ctx != nil && app.ctx.Value("events") != nil {
+		runtime.EventsEmit(app.ctx, "file-received", meta.FileName)
+	}
 	fmt.Printf("Received and verified %s in Synced Files (sender version %d; recorded with receiver's local sequence)\n", meta.FileName, meta.Version)
 	return nil
 }
@@ -226,7 +232,7 @@ func (app *App) recordReceivedVersion(tx *sql.Tx, meta network.FileMetadata) err
 			if _, err := tx.Exec("UPDATE file_versions SET content_hash=? WHERE id=?", meta.FileHash, verRowID); err != nil {
 				return err
 			}
-			_, err := tx.Exec("UPDATE files SET size=?, last_synced_hash=?, modified_by=? WHERE id=?", meta.FileSize, meta.FileHash, meta.DeviceID, meta.FileID)
+			_, err := tx.Exec("UPDATE files SET size=?, last_synced_hash=?, modified_by=?, last_sync_chunk_size=? WHERE id=?", meta.FileSize, meta.FileHash, meta.DeviceID, meta.ChunkSize, meta.FileID)
 			return err
 		}
 		if !errors.Is(cmpErr, errVersionChunksDiffer) {
@@ -243,11 +249,11 @@ func (app *App) recordReceivedVersion(tx *sql.Tx, meta network.FileMetadata) err
 		nextVer = int(maxVer.Int64) + 1
 	}
 
-	if _, err := tx.Exec(`INSERT INTO files (id, path, name, current_version, size, modified_by, last_synced_hash)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+	if _, err := tx.Exec(`INSERT INTO files (id, path, name, current_version, size, modified_by, last_synced_hash, last_sync_chunk_size)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET current_version=excluded.current_version,
-        size=excluded.size, modified_by=excluded.modified_by, last_synced_hash=excluded.last_synced_hash, updated_at=CURRENT_TIMESTAMP`,
-		meta.FileID, meta.FileID, meta.FileName, nextVer, meta.FileSize, meta.DeviceID, meta.FileHash); err != nil {
+        size=excluded.size, modified_by=excluded.modified_by, last_synced_hash=excluded.last_synced_hash, last_sync_chunk_size=excluded.last_sync_chunk_size, updated_at=CURRENT_TIMESTAMP`,
+		meta.FileID, meta.FileID, meta.FileName, nextVer, meta.FileSize, meta.DeviceID, meta.FileHash, meta.ChunkSize); err != nil {
 		return err
 	}
 

@@ -51,6 +51,10 @@ func InitDatabase(syncFolderPath string) (*sql.DB, error) {
 			return nil, err
 		}
 	}
+	if err := addColumnIfMissing(conn, "files", "last_sync_chunk_size", "INTEGER"); err != nil {
+		conn.Close()
+		return nil, err
+	}
 	return conn, nil
 }
 
@@ -65,6 +69,7 @@ func createTables(db *sql.DB) error {
 			size INTEGER,
 			modified_by TEXT,
 			last_synced_hash TEXT,
+			last_sync_chunk_size INTEGER,
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		);`,
 		`CREATE TABLE IF NOT EXISTS file_versions (

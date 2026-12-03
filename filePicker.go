@@ -197,6 +197,68 @@ func (app *App) MoveSyncedEntry(sourceRelPath string, targetFolderRelPath string
 	return movedSlash, nil
 }
 
+// RenameSyncedEntry renames a file or folder within its current directory inside Synced Files.
+func (app *App) RenameSyncedEntry(relPath string, newName string) (string, error) {
+	if app.syncFolderPath == "" {
+		return "", fmt.Errorf("Synced Files is not ready")
+	}
+	srcRel, err := validateSyncedRelativePath(relPath)
+	if err != nil {
+		return "", fmt.Errorf("invalid source path")
+	}
+	trimmed := strings.TrimSpace(newName)
+	if trimmed == "" || trimmed == "." || trimmed == ".." || strings.ContainsAny(trimmed, `<>:"/\|?*`) {
+		return "", fmt.Errorf("invalid file or folder name")
+	}
+
+	srcFull := filepath.Join(app.syncFolderPath, filepath.FromSlash(srcRel))
+	srcStat, err := os.Stat(srcFull)
+	if err != nil {
+		return "", fmt.Errorf("source not found: %w", err)
+	}
+	if !srcStat.IsDir() {
+		if origExt := filepath.Ext(srcRel); origExt != "" && !strings.HasSuffix(strings.ToLower(trimmed), strings.ToLower(origExt)) {
+			trimmed += origExt
+		}
+	}
+
+	parentDir := filepath.Dir(srcFull)
+	dstFull := filepath.Join(parentDir, trimmed)
+	if filepath.Clean(srcFull) == filepath.Clean(dstFull) {
+		return srcRel, nil
+	}
+	if _, statErr := os.Stat(dstFull); statErr == nil && !strings.EqualFold(srcFull, dstFull) {
+		return "", fmt.Errorf("an item named %q already exists", trimmed)
+	}
+
+	if srcStat.IsDir() {
+		_ = filepath.WalkDir(srcFull, func(p string, _ os.DirEntry, walkErr error) error {
+			if walkErr == nil {
+				suppressArchiveForPath(p)
+			}
+			return nil
+		})
+	} else {
+		suppressArchiveForPath(srcFull)
+	}
+
+	if err := os.Rename(srcFull, dstFull); err != nil {
+		return "", fmt.Errorf("rename %s: %w", srcRel, err)
+	}
+	renamedRel, err := filepath.Rel(app.syncFolderPath, dstFull)
+	if err != nil {
+		return "", err
+	}
+	renamedSlash := filepath.ToSlash(renamedRel)
+	app.rescheduleMovedEntry(dstFull, srcStat.IsDir())
+
+	if app.ctx != nil && app.ctx.Value("events") != nil {
+		runtime.EventsEmit(app.ctx, "file-change", fmt.Sprintf("Renamed %s to %s", srcRel, renamedSlash))
+	}
+	app.emitSystemLog("info", "Workspace", fmt.Sprintf("Renamed %s -> %s", srcRel, renamedSlash))
+	return renamedSlash, nil
+}
+
 func resolveUniqueMoveTarget(parentDir, baseName, initialDest string) string {
 	if _, err := os.Stat(initialDest); err != nil {
 		return initialDest
@@ -374,10 +436,53 @@ func (app *App) addSelectedFileToDir(sourcePath string, targetDir string) string
 // Rabindra Neupane
 // SyncedFile describes an entry inside Synced Files.
 type SyncedFile struct {
-	Name     string `json:"name"`
-	Size     int64  `json:"size"`
-	Modified string `json:"modified"`
-	IsDir    bool   `json:"isDir"`
+	Name              string `json:"name"`
+	Size              int64  `json:"size"`
+	Modified          string `json:"modified"`
+	IsDir             bool   `json:"isDir"`
+	LastSyncChunkSize int64  `json:"lastSyncChunkSize"`
+}
+
+// lastSyncChunkSizes collects each file's most recent synced chunk size from SQLite,
+// falling back to historical sync metrics or multi-chunk cache files when absent.
+func (app *App) lastSyncChunkSizes() map[string]int64 {
+	chunkSizes := make(map[string]int64)
+	if metrics, err := app.GetSyncMetrics(); err == nil {
+		for _, record := range metrics {
+			if record.Outcome == "synced" && record.ChunkSizeBytes > 0 {
+				chunkSizes[filepath.ToSlash(record.File)] = record.ChunkSizeBytes
+			}
+		}
+	}
+	if app.db != nil {
+		if rows, err := app.db.Query("SELECT id, COALESCE(last_sync_chunk_size, 0) FROM files"); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var fileID string
+				var chunkSize int64
+				if scanErr := rows.Scan(&fileID, &chunkSize); scanErr == nil && chunkSize > 0 {
+					chunkSizes[fileID] = chunkSize
+				}
+			}
+		}
+	}
+	return chunkSizes
+}
+
+// inferredCachedChunkSize returns chunk_0 size when at least two cached chunks exist for relSlash.
+func (app *App) inferredCachedChunkSize(relSlash string) int64 {
+	if app.chunkStoragePath == "" {
+		return 0
+	}
+	chunkDir := filepath.Join(app.chunkStoragePath, filepath.FromSlash(relSlash))
+	if _, err := os.Stat(filepath.Join(chunkDir, "chunk_1.chunk")); err != nil {
+		return 0
+	}
+	info, err := os.Stat(filepath.Join(chunkDir, "chunk_0.chunk"))
+	if err != nil {
+		return 0
+	}
+	return info.Size()
 }
 
 // Rabindra Neupane
@@ -386,6 +491,7 @@ func (app *App) ListSyncedFiles() ([]SyncedFile, error) {
 	if app.syncFolderPath == "" {
 		return nil, fmt.Errorf("Synced Files is not ready")
 	}
+	chunkSizes := app.lastSyncChunkSizes()
 	entries := make([]SyncedFile, 0)
 	dirBytes := make(map[string]int64)
 
@@ -424,11 +530,19 @@ func (app *App) ListSyncedFiles() ([]SyncedFile, error) {
 				dirBytes[anc] += size
 			}
 		}
+		var lastSyncChunkSize int64
+		if !d.IsDir() {
+			lastSyncChunkSize = chunkSizes[relSlash]
+			if lastSyncChunkSize <= 0 {
+				lastSyncChunkSize = app.inferredCachedChunkSize(relSlash)
+			}
+		}
 		entries = append(entries, SyncedFile{
-			Name:     relSlash,
-			Size:     size,
-			Modified: stat.ModTime().UTC().Format(time.RFC3339Nano),
-			IsDir:    d.IsDir(),
+			Name:              relSlash,
+			Size:              size,
+			Modified:          stat.ModTime().UTC().Format(time.RFC3339Nano),
+			IsDir:             d.IsDir(),
+			LastSyncChunkSize: lastSyncChunkSize,
 		})
 		return nil
 	})
@@ -554,6 +668,33 @@ func (app *App) OpenWorkspaceFolder(folderKey string) error {
 // OpenSyncedFilesFolder opens Synced Files in the native file manager.
 func (app *App) OpenSyncedFilesFolder() error {
 	return app.OpenWorkspaceFolder("synced")
+}
+
+// OpenSyncedFile launches a regular file inside Synced Files using the host OS default application.
+func (app *App) OpenSyncedFile(fileName string) error {
+	if app.syncFolderPath == "" {
+		return fmt.Errorf("Synced Files is not ready")
+	}
+	cleanRel, err := validateSyncedRelativePath(fileName)
+	if err != nil {
+		return fmt.Errorf("select a valid file name")
+	}
+	fullPath := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRel))
+	stat, err := os.Stat(fullPath)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", cleanRel, err)
+	}
+	if stat.IsDir() {
+		return fmt.Errorf("%s is a folder", cleanRel)
+	}
+	bin, args, err := folderLaunchCommand(goruntime.GOOS, fullPath)
+	if err != nil {
+		return err
+	}
+	if err := exec.Command(bin, args...).Start(); err != nil {
+		return fmt.Errorf("open %s: %w", cleanRel, err)
+	}
+	return nil
 }
 
 // SaveSyncedFileToComputer exports a workspace file or zipped folder to a user-selected path.

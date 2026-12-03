@@ -13,7 +13,9 @@ import {
     DeleteSyncedFolder,
     ListSyncedFiles,
     MoveSyncedEntry,
+    OpenSyncedFile,
     OpenSyncedFilesFolder,
+    RenameSyncedEntry,
     SaveSyncedFileToComputer,
     DiscoverDevices,
     SendFile,
@@ -52,7 +54,6 @@ import {
     Folder,
     FolderPlus,
     FolderSync,
-    MoreHorizontal,
     Network,
     Plus,
     RefreshCw,
@@ -239,7 +240,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                                     <th>Status</th>
                                     <th>Size</th>
                                     <th>Modified</th>
-                                    <th><span class="sr-only">File actions</span></th>
+                                    <th>Chunk Size</th>
                                 </tr>
                             </thead>
                             <tbody id="synced-file-list"></tbody>
@@ -2510,6 +2511,13 @@ function formatFileSize(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatChunkSize(bytes?: number): string {
+    if (!bytes || bytes <= 0) return '—';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KiB`;
+    return `${(bytes / (1024 * 1024)).toFixed(bytes % (1024 * 1024) === 0 ? 0 : 1)} MiB`;
+}
+
 // Rabindra Neupane
 function formatModifiedTime(rawTs: string): string {
     const dt = new Date(rawTs);
@@ -2718,10 +2726,41 @@ async function deleteSingleFolder(folderName: string) {
     }
 }
 
+// renameSingleEntry prompts for a new name and renames the selected file or folder in place.
+async function renameSingleEntry(fileName: string, isFolder: boolean) {
+    const currentName = baseNameOf(fileName);
+    const dotIndex = !isFolder ? currentName.lastIndexOf('.') : -1;
+    const ext = dotIndex > 0 ? currentName.slice(dotIndex) : '';
+    const stem = ext ? currentName.slice(0, dotIndex) : currentName;
+    const promptLabel = ext
+        ? `Rename file "${currentName}" (keeps ${ext}) to:`
+        : `Rename ${isFolder ? 'folder' : 'file'} "${currentName}" to:`;
+    const nextName = window.prompt(promptLabel, stem);
+    if (nextName === null) return;
+    let trimmed = nextName.trim();
+    if (!trimmed) return;
+    if (ext && !trimmed.toLowerCase().endsWith(ext.toLowerCase())) {
+        trimmed = `${trimmed}${ext}`;
+    }
+    if (trimmed === currentName) return;
+    try {
+        const renamedPath = await RenameSyncedEntry(fileName, trimmed);
+        if (selectedFileNames.has(fileName)) {
+            selectedFileNames.delete(fileName);
+            selectedFileNames.add(renamedPath);
+        }
+        fileListSignature = '';
+        await refreshSyncedFiles();
+        if (recentFileActivity) recentFileActivity.textContent = `Renamed ${currentName} to ${baseNameOf(renamedPath)}.`;
+    } catch (renameError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Could not rename ${currentName}: ${renameError}`;
+    }
+}
+
 // openFileActionsMenu displays single-file or folder actions without clipping inside the table.
-function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string, isFolder = false) {
-    // Treat a second click on the same row menu as a close action.
-    if (activeFileActionsButton === actionButton) {
+function openFileActionsMenu(actionButton: HTMLButtonElement | null, fileName: string, isFolder = false, anchorPoint?: { x: number; y: number }) {
+    // Treat a second click on the same row menu button as a close action.
+    if (!anchorPoint && actionButton && activeFileActionsButton === actionButton) {
         closeFileActionsMenu();
         return;
     }
@@ -2753,6 +2792,9 @@ function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string, 
                     if (recentFileActivity) recentFileActivity.textContent = `Could not open Synced Files: ${folderError}`;
                 });
             }),
+            createFileActionButton('Rename folder', !hasWailsGo() || transferInProgress, 'Wait for the current transfer to finish.', () => {
+                void renameSingleEntry(fileName, true);
+            }),
             createFileActionButton('Download as ZIP', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
                 void saveSingleFileToComputer(fileName);
             }),
@@ -2762,6 +2804,11 @@ function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string, 
         );
     } else {
         menu.append(
+            createFileActionButton('Open file', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+                void OpenSyncedFile(fileName).catch(openError => {
+                    if (recentFileActivity) recentFileActivity.textContent = `Could not open ${baseNameOf(fileName)}: ${openError}`;
+                });
+            }),
             createFileActionButton('Sync now', !canSync, 'Choose an online destination to sync this file.', () => {
                 selectSingleFile(fileName);
                 void transferSelectedFiles(false);
@@ -2779,6 +2826,9 @@ function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string, 
                     if (recentFileActivity) recentFileActivity.textContent = `Could not open Synced Files: ${folderError}`;
                 });
             }),
+            createFileActionButton('Rename file', !hasWailsGo() || transferInProgress, 'Wait for the current transfer to finish.', () => {
+                void renameSingleEntry(fileName, false);
+            }),
             createFileActionButton('Save to computer', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
                 void saveSingleFileToComputer(fileName);
             }),
@@ -2788,13 +2838,15 @@ function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string, 
         );
     }
     document.body.appendChild(menu);
-    // Measure the trigger so the menu can open beside it.
-    const buttonBounds = actionButton.getBoundingClientRect();
+    // Measure the trigger so the menu can open beside it or at the pointer coordinates.
+    const buttonBounds = actionButton?.getBoundingClientRect();
     // Measure the menu before positioning it within the viewport.
     const menuBounds = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(buttonBounds.right - menuBounds.width, window.innerWidth - menuBounds.width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(buttonBounds.bottom + 6, window.innerHeight - menuBounds.height - 8))}px`;
-    actionButton.setAttribute('aria-expanded', 'true');
+    const rawLeft = anchorPoint ? anchorPoint.x : (buttonBounds ? buttonBounds.right - menuBounds.width : 8);
+    const rawTop = anchorPoint ? anchorPoint.y : (buttonBounds ? buttonBounds.bottom + 6 : 8);
+    menu.style.left = `${Math.max(8, Math.min(rawLeft, window.innerWidth - menuBounds.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(rawTop, window.innerHeight - menuBounds.height - 8))}px`;
+    actionButton?.setAttribute('aria-expanded', 'true');
     activeFileActionsMenu = menu;
     activeFileActionsButton = actionButton;
     menu.querySelector<HTMLButtonElement>('.file-actions-item:not(:disabled)')?.focus();
@@ -2996,12 +3048,18 @@ async function refreshSyncedFiles() {
                     nameCell.appendChild(folderButton);
                 } else {
                     nameCell.textContent = displayLabel;
+                    nameCell.title = 'Click to select, double-click to open';
                     nameCell.addEventListener('click', () => {
                         if (suppressNextRowClick) {
                             suppressNextRowClick = false;
                             return;
                         }
                         toggleSelection(!selectedFileNames.has(syncedFile.name));
+                    });
+                    nameCell.addEventListener('dblclick', () => {
+                        void OpenSyncedFile(syncedFile.name).catch(openError => {
+                            if (recentFileActivity) recentFileActivity.textContent = `Could not open ${syncedFile.name}: ${openError}`;
+                        });
                     });
                 }
 
@@ -3013,8 +3071,9 @@ async function refreshSyncedFiles() {
                 const syncStatus = fileStatuses[syncedFile.name] || 'Local only';
                 // Format the file's byte count for the table.
                 const sizeText = formatFileSize(syncedFile.size);
-                // Show the file's status, size, and modified time in separate cells.
-                for (const [columnIndex, cellText] of [syncStatus, sizeText, formatModifiedTime(syncedFile.modified)].entries()) {
+                const chunkSizeText = isFolder ? '—' : formatChunkSize(syncedFile.lastSyncChunkSize);
+                // Show the file's status, size, modified time, and last sync chunk size in separate cells.
+                for (const [columnIndex, cellText] of [syncStatus, sizeText, formatModifiedTime(syncedFile.modified), chunkSizeText].entries()) {
                     // Create a cell for this column value.
                     const tableCell = document.createElement('td');
                     if (columnIndex === 0) {
@@ -3028,24 +3087,17 @@ async function refreshSyncedFiles() {
                     }
                     fileRow.appendChild(tableCell);
                 }
-                // Add a compact overflow trigger for file or folder actions.
-                const actionsCell = document.createElement('td');
-                actionsCell.className = 'file-actions-cell';
-                // Create the button that opens the actions for this row.
-                const actionsButton = document.createElement('button');
-                actionsButton.type = 'button';
-                actionsButton.className = 'file-actions-trigger';
-                actionsButton.setAttribute('aria-label', `Actions for ${syncedFile.name}`);
-                actionsButton.setAttribute('aria-haspopup', 'menu');
-                actionsButton.setAttribute('aria-expanded', 'false');
-                actionsButton.appendChild(createLucideIcon(MoreHorizontal, { size: 16 }));
-                actionsButton.addEventListener('click', clickEvent => {
-                    // Prevent the table selection handler from changing the selected items.
-                    clickEvent.stopPropagation();
-                    openFileActionsMenu(actionsButton, syncedFile.name, isFolder);
+                fileRow.addEventListener('contextmenu', contextEvent => {
+                    contextEvent.preventDefault();
+                    contextEvent.stopPropagation();
+                    if (!selectedFileNames.has(syncedFile.name)) {
+                        selectSingleFile(syncedFile.name);
+                    }
+                    openFileActionsMenu(null, syncedFile.name, isFolder, {
+                        x: contextEvent.clientX,
+                        y: contextEvent.clientY,
+                    });
                 });
-                actionsCell.appendChild(actionsButton);
-                fileRow.appendChild(actionsCell);
                 fileTableBody.appendChild(fileRow);
             }
             // Explain an empty filtered result without treating the workspace itself as empty.
@@ -3322,6 +3374,8 @@ refreshFilesButton?.addEventListener('click', async () => {
     if (customDateRange) customDateRange.hidden = true;
     updateFileFilterSummary();
     syncAllFilterDropdowns();
+    selectedFileNames.clear();
+    updateFileSelection();
     fileListSignature = '';
     try {
         // Yield twice so Windows WebView paints the folder-wide progress state before the Go call returns.
@@ -3582,6 +3636,12 @@ if (hasWailsRuntime()) {
         addRecentActivity(modifiedFile);
         appendActivityFeedEntry('Watcher', modifiedFile);
         appendSystemLog('info', `File watcher event: ${modifiedFile}`);
+    });
+
+    EventsOn('file-received', (fileName: string) => {
+        void refreshSyncedFiles();
+        addRecentActivity(`Received ${fileName}`);
+        appendActivityFeedEntry('Receive', `Received ${fileName}`);
     });
 
     // Show the final outcome of a background sync.

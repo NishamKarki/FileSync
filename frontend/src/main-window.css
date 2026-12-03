@@ -777,7 +777,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .file-table th:nth-child(3), .file-table td:nth-child(3) { width: 96px; }
 .file-table th:nth-child(4), .file-table td:nth-child(4) { width: 72px; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .file-table th:nth-child(5), .file-table td:nth-child(5) { width: 152px; color: var(--text-muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-table th:nth-child(6), .file-table td:nth-child(6) { width: 42px; padding-inline: 0; text-align: center; }
+.file-table th:nth-child(6), .file-table td:nth-child(6) { width: 92px; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .file-filter-empty { height: 64px !important; color: var(--text-muted) !important; text-align: center; }
 .sr-only {
     position: absolute;

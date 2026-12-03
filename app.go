@@ -388,6 +388,9 @@ func (app *App) finishOutgoingSync(fileName string, meta network.FileMetadata, r
 		}
 		res.BaseUpdated = true
 	}
+	if _, err := app.db.Exec("UPDATE files SET last_sync_chunk_size = ? WHERE id = ?", meta.ChunkSize, fileName); err != nil {
+		return nil, fmt.Errorf("saving last sync chunk size failed: %w", err)
+	}
 	fmt.Printf("Verified sync of %s: %d/%d chunks, %d chunk data bytes (excluding metadata/HTTP)\n", fileName, res.ChunksSent, res.TotalChunks, res.ChunkBytesSent)
 	return res, nil
 }
