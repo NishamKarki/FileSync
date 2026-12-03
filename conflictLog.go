@@ -121,11 +121,15 @@ func MarkConflictResolved(db *sql.DB, entry ConflictRecord, resolution string) e
 		return fmt.Errorf("conflict %d was not found or is already resolved", entry.ID)
 	}
 
-	if _, err := tx.Exec(
-		"UPDATE files SET last_synced_hash = ? WHERE id = ?",
-		entry.IncomingHash, entry.FileID,
-	); err != nil {
-		return err
+	// Advance the shared base only when the user accepted the incoming version,
+	// so Keep mine / Keep both still surface a conflict on the peer if synced before both sides match.
+	if resolution == UseIncomingChoice {
+		if _, err := tx.Exec(
+			"UPDATE files SET last_synced_hash = ? WHERE id = ?",
+			entry.IncomingHash, entry.FileID,
+		); err != nil {
+			return err
+		}
 	}
 
 	return tx.Commit()

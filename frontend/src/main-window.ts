@@ -1859,14 +1859,33 @@ function updateTransferActionAvailability() {
     }
 }
 
+let currentChunkSizeBytes = 4096;
+
+function formatChunkSizeLabel(chunkSizeBytes: number): string {
+    if (chunkSizeBytes >= 1024 * 1024) {
+        const mib = chunkSizeBytes / (1024 * 1024);
+        return `${Number.isInteger(mib) ? mib : mib.toFixed(1)} MiB`;
+    }
+    if (chunkSizeBytes >= 1024) {
+        const kib = chunkSizeBytes / 1024;
+        return `${Number.isInteger(kib) ? kib : kib.toFixed(1)} KiB`;
+    }
+    return `${chunkSizeBytes} B`;
+}
+
 // Rabindra Neupane
 // Highlights the active chunk size pill and updates the KiB readout label.
 function updateChunkSizeDisplay(chunkSizeBytes: number) {
+    const changed = chunkSizeBytes !== currentChunkSizeBytes;
+    currentChunkSizeBytes = chunkSizeBytes;
     // Show the active chunk size in KiB.
-    if (chunkSizeReadout) chunkSizeReadout.textContent = `Chunk: ${Math.round(chunkSizeBytes / 1024)} KiB`;
+    if (chunkSizeReadout) chunkSizeReadout.textContent = `Chunk: ${formatChunkSizeLabel(chunkSizeBytes)}`;
     chunkPills.forEach(chunkPill => {
         chunkPill.classList.toggle('is-active', Number(chunkPill.dataset.chunkSize) === chunkSizeBytes);
     });
+    if (changed) {
+        void refreshSyncedFiles();
+    }
 }
 
 // Rabindra Neupane
@@ -2907,7 +2926,7 @@ async function refreshSyncedFiles() {
                 && matchesFileSize(syncedFile.size);
         });
         // Compare the data and filter settings before rebuilding the table.
-        const tableSignature = JSON.stringify({ syncedFiles, fileStatuses, currentFolderPath, fileSearchTerm, fileStatusFilter, fileDateFilter, fileTypeFilter, fileSizeFilter, customDateStart: fileDateStartInput?.value, customDateEnd: fileDateEndInput?.value });
+        const tableSignature = JSON.stringify({ syncedFiles, fileStatuses, currentFolderPath, currentChunkSizeBytes, fileSearchTerm, fileStatusFilter, fileDateFilter, fileTypeFilter, fileSizeFilter, customDateStart: fileDateStartInput?.value, customDateEnd: fileDateEndInput?.value });
         if (tableSignature !== fileListSignature) {
             // Find the table body that receives the filtered rows.
             const fileTableBody = document.getElementById('synced-file-list');
@@ -3106,7 +3125,7 @@ async function refreshSyncedFiles() {
                 const noMatchesRow = document.createElement('tr');
                 // Create the cell that explains that no files matched.
                 const noMatchesCell = document.createElement('td');
-                noMatchesCell.colSpan = 6;
+                noMatchesCell.colSpan = 7;
                 noMatchesCell.className = 'file-filter-empty';
                 noMatchesCell.textContent = hasActiveFilter
                     ? 'No files match the current search and filter.'
@@ -3656,6 +3675,12 @@ if (hasWailsRuntime()) {
     EventsOn('conflict-detected', (fileName: string) => {
         appendActivityFeedEntry('Conflict', `Conflict detected for ${fileName}`);
         appendSystemLog('warn', `Synchronization conflict detected for ${fileName}`);
+        void refreshSyncedFiles();
+    });
+
+    EventsOn('conflict-resolved', (fileName: string) => {
+        appendActivityFeedEntry('Conflict', `Resolved conflict for ${fileName}`);
+        void refreshSyncedFiles();
     });
 
     EventsOn('settings-updated', () => {
@@ -3664,6 +3689,10 @@ if (hasWailsRuntime()) {
         appendSystemLog('info', 'Workspace settings updated');
     });
 }
+
+window.addEventListener('filesync:conflict-resolved', () => {
+    void refreshSyncedFiles();
+});
 
 window.addEventListener('filesync:settings-updated', () => {
     void refreshWorkspaceControlsFromSettings();
