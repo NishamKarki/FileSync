@@ -25,22 +25,24 @@ const (
 
 // incomingTransfer tracks a staged receiver-side transfer session and caches its final outcome for safe retries.
 type incomingTransfer struct {
-	mu           sync.RWMutex
-	senderKey    string
-	metadata     FileMetadata
-	root         string
-	reusedChunks []bool
-	completed    bool
-	conflictFile string
-	keepLocal    bool
-	expires      time.Time
+	mu             sync.RWMutex
+	senderKey      string
+	metadata       FileMetadata
+	root           string
+	reusedChunks   []bool
+	receivedMu     sync.Mutex
+	receivedChunks map[int]int
+	completed      bool
+	conflictFile   string
+	keepLocal      bool
+	expires        time.Time
 }
 
 // transferReceiver manages staged chunked transfers across HTTP handlers.
 type transferReceiver struct {
 	mutex            sync.Mutex
 	projectRoot      string
-	reconstruct      func(FileMetadata, string) error
+	reconstruct      func(FileMetadata, string, ReceivedTransferStats) error
 	transferAccepted func()
 	registry         *DeviceRegistry
 	chunkIndex       *ChunkFileIndex
@@ -49,7 +51,7 @@ type transferReceiver struct {
 	cleanupInterval  time.Duration
 }
 
-func newTransferReceiver(root string, reconstruct func(FileMetadata, string) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex) *transferReceiver {
+func newTransferReceiver(root string, reconstruct func(FileMetadata, string, ReceivedTransferStats) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex) *transferReceiver {
 	return &transferReceiver{
 		projectRoot:      root,
 		reconstruct:      reconstruct,
@@ -63,7 +65,7 @@ func newTransferReceiver(root string, reconstruct func(FileMetadata, string) err
 }
 
 // NewTransferHandlerWithContext registers /transfer/start, /transfer/chunk, and /transfer/complete and starts background cleanup.
-func NewTransferHandlerWithContext(ctx context.Context, root string, reconstruct func(FileMetadata, string) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex) http.Handler {
+func NewTransferHandlerWithContext(ctx context.Context, root string, reconstruct func(FileMetadata, string, ReceivedTransferStats) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex) http.Handler {
 	rx := newTransferReceiver(root, reconstruct, transferAccepted, registry, chunkIndex)
 	if ctx != nil {
 		go rx.cleanupLoop(ctx)
@@ -239,11 +241,12 @@ func (rx *transferReceiver) start(w http.ResponseWriter, r *http.Request) {
 		ttl = defaultTransferStagingTTL
 	}
 	rx.transfers[transferID] = &incomingTransfer{
-		senderKey:    peerID,
-		metadata:     meta,
-		root:         stageRoot,
-		reusedChunks: reused,
-		expires:      time.Now().Add(ttl),
+		senderKey:      peerID,
+		metadata:       meta,
+		root:           stageRoot,
+		reusedChunks:   reused,
+		receivedChunks: make(map[int]int),
+		expires:        time.Now().Add(ttl),
 	}
 	writeTransferJSON(w, TransferPlan{TransferID: transferID, NeededChunks: missing})
 }
@@ -340,6 +343,11 @@ func (rx *transferReceiver) chunk(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Cannot save chunk", http.StatusInternalServerError)
 		return
 	}
+
+	// Count each verified chunk once even when the sender retries an upload.
+	session.receivedMu.Lock()
+	session.receivedChunks[idx] = len(payload)
+	session.receivedMu.Unlock()
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -401,7 +409,13 @@ func (rx *transferReceiver) complete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Reconstruction unavailable", http.StatusInternalServerError)
 		return
 	}
-	if applyErr := rx.reconstruct(session.metadata, session.root); applyErr != nil {
+	// Count network data while the session lock keeps uploads out.
+	stats := ReceivedTransferStats{ChunksReceived: len(session.receivedChunks)}
+	for _, size := range session.receivedChunks {
+		stats.BytesReceived += int64(size)
+	}
+
+	if applyErr := rx.reconstruct(session.metadata, session.root, stats); applyErr != nil {
 		var keepErr *KeepLocalError
 		var conflictErr *SyncConflictError
 		switch {
@@ -458,6 +472,8 @@ func (rx *transferReceiver) materializeAndVerifyStaging(w http.ResponseWriter, r
 				if peerBytes, _, peerErr := rx.registry.RetrieveChunk(r.Context(), wantHash); peerErr == nil {
 					if os.WriteFile(blkPath, peerBytes, 0644) == nil {
 						if _, recheckErr := readVerifiedChunk(blkPath, session.metadata, idx); recheckErr == nil {
+							// Count a verified peer fetch as network data for this chunk.
+							session.receivedChunks[idx] = len(peerBytes)
 							continue
 						}
 					}

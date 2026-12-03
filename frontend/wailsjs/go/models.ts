@@ -259,6 +259,32 @@ export namespace main {
 	        this.errors = source["errors"];
 	    }
 	}
+	export class ReceiveMetricRecord {
+	    time: string;
+	    file: string;
+	    mode: string;
+	    fileSizeBytes: number;
+	    chunkSizeBytes: number;
+	    totalChunks: number;
+	    chunksReceived: number;
+	    bytesReceived: number;
+
+	    static createFrom(source: any = {}) {
+	        return new ReceiveMetricRecord(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.time = source["time"];
+	        this.file = source["file"];
+	        this.mode = source["mode"];
+	        this.fileSizeBytes = source["fileSizeBytes"];
+	        this.chunkSizeBytes = source["chunkSizeBytes"];
+	        this.totalChunks = source["totalChunks"];
+	        this.chunksReceived = source["chunksReceived"];
+	        this.bytesReceived = source["bytesReceived"];
+	    }
+	}
 	
 	export class SyncMetricRecord {
 	    time: string;

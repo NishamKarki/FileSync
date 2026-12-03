@@ -1,10 +1,7 @@
 // Author: Santosh Tripathee
-// Sync Insights page. It shows the numbers FileSync already logs:
-// sync_metrics.csv for files this device sent, and conflict_metrics.csv for
-// files this device received. Everything comes from GetSyncMetrics and
-// GetConflictMetrics in insights.go, nothing is made up on this page.
+// Sync Insights shows outgoing transfers, verified receipts, and conflict checks.
 
-import { GetConflictMetrics, GetSyncMetrics } from '../wailsjs/go/main/App';
+import { GetConflictMetrics, GetReceiveMetrics, GetSyncMetrics } from '../wailsjs/go/main/App';
 import { Activity, ArrowLeft, RefreshCw, createLucideIcon } from './icons';
 
 import './insights-page.css';
@@ -38,6 +35,18 @@ interface ConflictRow {
     detectionMs: number;
 }
 
+// One verified receipt from the local receive log.
+interface ReceiveRow {
+    time: string;
+    file: string;
+    mode: string;
+    fileSizeBytes: number;
+    chunkSizeBytes: number;
+    totalChunks: number;
+    chunksReceived: number;
+    bytesReceived: number;
+}
+
 type InsightsView = 'sent' | 'received';
 
 // the chunk sizes we always show in the comparison, even before they are tested
@@ -50,7 +59,9 @@ let pageEl: HTMLDivElement | null = null;
 let syncRows: SyncRow[] = [];
 let conflictRows: ConflictRow[] = [];
 let currentView: InsightsView = 'sent';
-let selectedFile = '';
+let receiveRows: ReceiveRow[] = [];
+const selectedFiles: Record<InsightsView, string> = { sent: '', received: '' };
+let metricsErrors: string[] = [];
 let countFrame = 0;
 
 const bindingsAvailable = () => Boolean((window as { go?: unknown }).go);
@@ -108,22 +119,27 @@ function closeInsights() {
     navButton?.removeAttribute('aria-current');
 }
 
-// read both logs from Go; in the browser preview there is no Go, so the page stays empty
+// Load each log independently so an unreadable log doesn't hide the other data.
 async function loadMetrics() {
+    metricsErrors = [];
     if (!bindingsAvailable()) {
         syncRows = [];
+        receiveRows = [];
         conflictRows = [];
         return;
     }
-    try {
-        const [sentRows, receivedRows] = await Promise.all([GetSyncMetrics(), GetConflictMetrics()]);
-        syncRows = (sentRows ?? []) as SyncRow[];
-        conflictRows = (receivedRows ?? []) as ConflictRow[];
-    } catch (loadError) {
-        console.error('Could not read the performance logs:', loadError);
-        syncRows = [];
-        conflictRows = [];
-    }
+
+    const [sent, received, conflicts] = await Promise.allSettled([
+        GetSyncMetrics(),
+        GetReceiveMetrics(),
+        GetConflictMetrics(),
+    ]);
+    syncRows = sent.status === 'fulfilled' ? sent.value ?? [] : [];
+    receiveRows = received.status === 'fulfilled' ? received.value ?? [] : [];
+    conflictRows = conflicts.status === 'fulfilled' ? conflicts.value ?? [] : [];
+    if (sent.status === 'rejected') metricsErrors.push('sent transfers');
+    if (received.status === 'rejected') metricsErrors.push('received transfers');
+    if (conflicts.status === 'rejected') metricsErrors.push('conflict checks');
 }
 
 // file names come from disk, so escape them before they go into HTML
@@ -160,27 +176,17 @@ function savedPercent(row: SyncRow): number {
 
 // chunk syncs that finished (whole-file sends and failed ones are left out)
 function chunkSyncs(): SyncRow[] {
-    return syncRows.filter((row) => row.mode === 'incremental' && row.outcome !== 'failed');
+    return syncRows.filter((row) => row.mode === 'incremental' && row.outcome === 'synced');
 }
 
-// file names newest first, each name once
-function sentFileNames(): string[] {
-    const names: string[] = [];
-    const finishedSyncs = chunkSyncs();
-    for (let rowIndex = finishedSyncs.length - 1; rowIndex >= 0; rowIndex--) {
-        const fileName = finishedSyncs[rowIndex].file;
-        if (!names.includes(fileName)) names.push(fileName);
-    }
-    return names;
-}
-
-function latestChunkSync(fileName: string): SyncRow | undefined {
-    const matchingRows = chunkSyncs().filter((row) => row.file === fileName);
-    return matchingRows[matchingRows.length - 1];
+// List each file once, starting with its newest entry.
+function fileNamesByRecency(rows: { time: string; file: string }[]): string[] {
+    const newestFirst = [...rows].reverse().sort((first, second) => Date.parse(second.time) - Date.parse(first.time));
+    return [...new Set(newestFirst.map((row) => row.file).filter(Boolean))];
 }
 
 function latestWholeFileSend(fileName: string): SyncRow | undefined {
-    const matchingRows = syncRows.filter((row) => row.mode === 'whole-file' && row.outcome !== 'failed' && row.file === fileName);
+    const matchingRows = syncRows.filter((row) => row.mode === 'whole-file' && row.outcome === 'synced' && row.file === fileName);
     return matchingRows[matchingRows.length - 1];
 }
 
@@ -284,7 +290,7 @@ function historyCard(): string {
     const linePath = points.map((point, pointIndex) => `${pointIndex === 0 ? 'M' : 'L'} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(' ');
     const areaPath = `${linePath} L 400 100 L 0 100 Z`;
     // highlight the newest point of the file picked at the top
-    const selectedIndex = recentRows.map((row) => row.file).lastIndexOf(selectedFile);
+    const selectedIndex = recentRows.map((row) => row.file).lastIndexOf(selectedFiles.sent);
     const dots = points.map((point, pointIndex) => {
         const isSelected = pointIndex === selectedIndex;
         return `<i class="ins-dot${isSelected ? ' ins-dot-on' : ''}" style="left: ${(point.x / 4).toFixed(2)}%; top: ${point.y.toFixed(1)}%; --d: ${Math.round(300 + pointIndex * 150)}ms" title="${escapeText(point.row.file)}: ${savedPercent(point.row).toFixed(1)}%"></i>`;
@@ -320,7 +326,7 @@ function shortName(fileName: string): string {
 
 // card E: where the time went, next to a whole-file send of the same file
 function timeCard(row: SyncRow): string {
-    const wholeSend = latestWholeFileSend(row.file);
+    const wholeSend = row.mode === 'incremental' ? latestWholeFileSend(row.file) : undefined;
     const capsules = [
         { label: 'Prepare', ms: row.prepareMs, kind: 'blue' },
         { label: 'Transfer', ms: row.transferMs, kind: 'blue' },
@@ -336,7 +342,7 @@ function timeCard(row: SyncRow): string {
         </div>`).join('');
     return `
         <section class="ins-card ins-span-4 ins-tint-blue" style="--i: 4">
-            <div class="ins-card-head"><span>Sync time</span><small>${wholeSend ? 'chunk sync vs whole file' : 'no whole-file send of this file yet'}</small></div>
+            <div class="ins-card-head"><span>Sync time</span><small>${row.mode === 'whole-file' ? 'Whole-file transfer' : wholeSend ? 'chunk sync vs whole file' : 'no whole-file send of this file yet'}</small></div>
             <div class="ins-capsules">${capsuleHTML}</div>
         </section>`;
 }
@@ -358,51 +364,23 @@ function detailsCard(row: SyncRow): string {
         </section>`;
 }
 
-// fixed bar heights that look like a fingerprint; they only show same vs changed
-function fingerprintBars(seed: number, colorClass: string, rowIndex: number): string {
-    let pseudoRandom = seed * 9301 + 49297;
-    const bars: string[] = [];
-    for (let barIndex = 0; barIndex < 32; barIndex++) {
-        pseudoRandom = (pseudoRandom * 9301 + 49297) % 233280;
-        const barHeight = 30 + Math.round(pseudoRandom / 233280 * 70);
-        bars.push(`<i class="${colorClass}" style="height: ${barHeight}%; --d: ${rowIndex * 220 + barIndex * 18}ms"></i>`);
-    }
-    return bars.join('');
-}
+// Show the latest recorded conflict decision for the selected incoming file.
+function conflictCheckCard(fileName: string): string {
+    const latestCheck = conflictRows.findLast((row) => row.file === fileName);
+    if (!latestCheck) return '';
 
-// card G: the newest conflict check this device made on a received file
-function conflictCheckCard(): string {
-    const latestCheck = conflictRows[conflictRows.length - 1];
-    if (!latestCheck) {
-        return `<section class="ins-card ins-span-5 ins-tint-green ins-receiver" style="--i: 6"><div class="ins-card-head"><span>Conflict check on this device</span></div><p class="ins-empty">No files received yet. When another device sends a file here, its conflict check shows up.</p></section>`;
-    }
-    const decision = latestCheck.decision;
-    const isConflict = decision === 'conflict';
-    // which fingerprints match depends on the decision the app made
-    const yourSeed = decision === 'accept-remote' ? 1 : decision === 'in-sync' ? 2 : 3;
-    const incomingSeed = decision === 'keep-local' ? 1 : 2;
-    const yourTag = decision === 'accept-remote' ? ['Same as base', 'ins-tag-green'] : decision === 'in-sync' ? ['Same as incoming', 'ins-tag-green'] : ['Changed here', 'ins-tag-red'];
-    const incomingTag = decision === 'keep-local' ? ['Same as base', 'ins-tag-green'] : ['Changed on sender', 'ins-tag-blue'];
-    const verdicts: Record<string, [string, string]> = {
-        'conflict': ['CONFLICT FOUND', 'Both copies changed. Nothing was overwritten.'],
-        'accept-remote': ['NO CONFLICT', 'Only the sender changed it. Your copy was updated.'],
-        'in-sync': ['ALREADY IN SYNC', 'Both copies were already the same.'],
-        'keep-local': ['KEPT YOURS', 'Only your copy changed, so it was kept.'],
+    const verdicts: Record<string, string> = {
+        'conflict': 'FileSync found different versions and flagged a conflict.',
+        'accept-remote': 'The conflict check allowed the incoming version.',
+        'in-sync': 'The local and incoming versions matched.',
+        'keep-local': 'The conflict check kept the local version.',
     };
-    const [kicker, verdictText] = verdicts[decision] ?? ['CHECKED', decision];
     return `
-        <section class="ins-card ins-span-5 ${isConflict ? 'ins-tint-red' : 'ins-tint-green'} ins-receiver" style="--i: 6">
-            <div class="ins-card-head"><span>Conflict check on this device</span><small title="${escapeText(latestCheck.file)}">${escapeText(shortName(latestCheck.file))} · ${formatBytes(latestCheck.fileSizeBytes)}</small></div>
-            <div class="ins-check">
-                <div class="ins-fingerprints">
-                    <div class="ins-fp"><div class="ins-fp-head"><span>Base (last synced)</span><b class="ins-tag">Reference</b></div><div class="ins-fp-bars">${fingerprintBars(1, 'ins-fp-gray', 0)}</div></div>
-                    <div class="ins-fp"><div class="ins-fp-head"><span>Your copy</span><b class="ins-tag ${yourTag[1]}">${yourTag[0]}</b></div><div class="ins-fp-bars">${fingerprintBars(yourSeed, yourSeed === 1 ? 'ins-fp-gray' : yourSeed === 2 ? 'ins-fp-blue' : 'ins-fp-red', 1)}</div></div>
-                    <div class="ins-fp"><div class="ins-fp-head"><span>Incoming file</span><b class="ins-tag ${incomingTag[1]}">${incomingTag[0]}</b></div><div class="ins-fp-bars">${fingerprintBars(incomingSeed, incomingSeed === 1 ? 'ins-fp-gray' : 'ins-fp-blue', 2)}</div></div>
-                </div>
-                <div class="ins-check-side">
-                    <div class="ins-stopwatch"><span>Check time</span><strong>${countUp(latestCheck.detectionMs, 3)}<small> ms</small></strong></div>
-                    <div class="ins-verdict ${isConflict ? 'ins-verdict-red' : 'ins-verdict-green'}"><b>${kicker}</b><span>${verdictText}</span></div>
-                </div>
+        <section class="ins-card ins-span-5 ins-tint-green">
+            <div class="ins-card-head"><span>Latest conflict check</span><small>${escapeText(formatTime(latestCheck.time))}</small></div>
+            <div class="ins-check-side">
+                <div class="ins-stopwatch"><span>Check time</span><strong>${countUp(latestCheck.detectionMs, 3)}<small> ms</small></strong></div>
+                <div class="ins-verdict ${latestCheck.decision === 'conflict' ? 'ins-verdict-red' : 'ins-verdict-green'}"><span>${escapeText(verdicts[latestCheck.decision] ?? latestCheck.decision)}</span></div>
             </div>
         </section>`;
 }
@@ -438,18 +416,18 @@ function chunkSizeCard(): string {
         </section>`;
 }
 
-// card I: how many received files had a conflict, and how fast the checks were
+// Summarize the conflict checks recorded on this device.
 function conflictSummaryCard(): string {
     const totalChecks = conflictRows.length;
     const conflictCount = conflictRows.filter((row) => row.decision === 'conflict').length;
     const averageMs = totalChecks ? conflictRows.reduce((total, row) => total + row.detectionMs, 0) / totalChecks : 0;
     const slowestMs = totalChecks ? Math.max(...conflictRows.map((row) => row.detectionMs)) : 0;
     return `
-        <section class="ins-card ins-span-3 ins-tint-green ins-receiver" style="--i: 8">
-            <div class="ins-card-head"><span>Received files</span><small>conflict_metrics.csv</small></div>
+        <section class="ins-card ins-span-3 ins-tint-green" style="--i: 8">
+            <div class="ins-card-head"><span>Conflict checks</span></div>
             <div class="ins-summary">
                 <div class="ins-ring-box ins-ring-small">
-                    <svg width="100" height="100" viewBox="0 0 104 104" role="img" aria-label="Conflicts among received files">${gradient('insRingConflict', '#e11d48', '#9333ea')}${ring(42, 11, totalChecks ? conflictCount / totalChecks : 0, 'insRingConflict', 104)}</svg>
+                    <svg width="100" height="100" viewBox="0 0 104 104" role="img" aria-label="Conflicts among incoming transfer checks">${gradient('insRingConflict', '#e11d48', '#9333ea')}${ring(42, 11, totalChecks ? conflictCount / totalChecks : 0, 'insRingConflict', 104)}</svg>
                     <div class="ins-ring-label"><strong>${countUp(conflictCount, 0)}</strong><small>of ${totalChecks}</small></div>
                 </div>
                 <div class="ins-summary-text">
@@ -461,23 +439,70 @@ function conflictSummaryCard(): string {
         </section>`;
 }
 
+// Label full-file payloads separately from incremental chunk transfers.
+function transferStatsCard(row: SyncRow | ReceiveRow): string {
+    const sent = 'chunkBytesSent' in row;
+    const wholeFile = row.mode === 'whole-file';
+    const failed = sent && row.outcome === 'failed';
+    const byteCount = sent ? row.chunkBytesSent : row.bytesReceived;
+    const transferredChunks = sent ? row.chunksSent : row.chunksReceived;
+    const statusLabels: Record<string, string> = {
+        synced: 'Verified on peer',
+        conflict: 'Conflict on peer',
+        'keep-local': 'Peer kept its copy',
+        failed: 'Transfer failed',
+    };
+    const status = sent ? statusLabels[row.outcome] ?? row.outcome : 'Verified on this device';
+    const stats = [
+        { label: sent ? 'Payload sent' : 'Payload received', value: failed ? 'Unavailable' : formatBytes(byteCount) },
+        wholeFile
+            ? { label: 'Chunks in file', value: row.totalChunks.toLocaleString() }
+            : { label: sent ? 'Chunks sent' : 'Chunks received', value: failed ? 'Unavailable' : `${transferredChunks.toLocaleString()} of ${row.totalChunks.toLocaleString()}` },
+        { label: 'File size', value: formatBytes(row.fileSizeBytes) },
+        { label: 'Chunk size', value: formatChunkSize(row.chunkSizeBytes) },
+    ];
+    return `
+        <section class="ins-card ins-span-4 ${sent ? 'ins-tint-blue' : 'ins-tint-green'}">
+            <div class="ins-card-head"><span>${wholeFile ? 'Whole-file transfer' : 'Incremental transfer'}</span><small>${escapeText(status)}</small></div>
+            <div class="ins-details">${stats.map(({ label, value }) => `<div class="ins-detail"><i class="ins-detail-dot ins-dot-blue"></i><span>${label}</span><strong>${value}</strong></div>`).join('')}</div>
+        </section>`;
+}
+
 function renderPage() {
     if (!pageEl) return;
-    const fileNames = sentFileNames();
-    if (!fileNames.includes(selectedFile)) selectedFile = fileNames[0] ?? '';
-    const currentRow = selectedFile ? latestChunkSync(selectedFile) : undefined;
 
-    const fileOptions = fileNames.map((fileName) => `<option value="${escapeText(fileName)}"${fileName === selectedFile ? ' selected' : ''}>${escapeText(fileName)}</option>`).join('');
-    const subtitle = currentView === 'received'
-        ? `Files received on this device · ${conflictRows.length} checks logged`
-        : currentRow ? `${escapeText(currentRow.file)} · ${formatTime(currentRow.time)}` : 'No chunk syncs logged yet';
+    // Use the selected direction's own files and remember each selection.
+    const receiving = currentView === 'received';
+    const fileNames = fileNamesByRecency(receiving ? [...receiveRows, ...conflictRows] : syncRows);
+    if (!fileNames.includes(selectedFiles[currentView])) selectedFiles[currentView] = fileNames[0] ?? '';
+    const selected = selectedFiles[currentView];
+    const fileOptions = fileNames.map((fileName) => `<option value="${escapeText(fileName)}"${fileName === selected ? ' selected' : ''}>${escapeText(fileName)}</option>`).join('');
 
-    const senderCards = currentRow
-        ? dataSavedCard(currentRow) + chunkTilesCard(currentRow) + shareCard(currentRow) + historyCard() + timeCard(currentRow) + detailsCard(currentRow)
-        : `<section class="ins-card ins-span-12 ins-tint-blue" style="--i: 0"><div class="ins-card-head"><span>Nothing sent yet</span></div><p class="ins-empty">Select a file in Sync Workspace and press Sync Now. Every send is logged and shows up here.</p></section>`;
+    // Show actual receipt data when available and keep historical conflict checks readable.
+    const sentRow = syncRows.findLast((row) => row.file === selected);
+    const receivedRow = receiveRows.findLast((row) => row.file === selected);
+    const selectedTime = receiving
+        ? receivedRow?.time ?? conflictRows.findLast((row) => row.file === selected)?.time
+        : sentRow?.time;
+    const subtitle = selectedTime
+        ? `${escapeText(selected)} · ${escapeText(formatTime(selectedTime))}`
+        : receiving ? 'No incoming transfers logged yet' : 'No outgoing transfers logged yet';
 
-    // adding data at the start makes every chunk change, which fixed-size chunks can't handle yet
-    const everyChunkChanged = currentView === 'sent' && Boolean(currentRow && currentRow.totalChunks > 1 && currentRow.chunksSent >= currentRow.totalChunks);
+    let cards: string;
+    if (receiving) {
+        const receipt = receivedRow ? transferStatsCard(receivedRow)
+            : `<section class="ins-card ins-span-4 ins-tint-green"><div class="ins-card-head"><span>No verified receipt recorded</span></div><p class="ins-empty">Chunk and byte totals appear after an incoming file is verified and saved on this device.</p></section>`;
+        cards = receipt + conflictCheckCard(selected) + conflictSummaryCard();
+    } else if (sentRow) {
+        cards = transferStatsCard(sentRow);
+        if (sentRow.outcome === 'synced' && sentRow.mode === 'incremental') {
+            cards += dataSavedCard(sentRow) + chunkTilesCard(sentRow) + shareCard(sentRow);
+        }
+        if (sentRow.outcome === 'synced') cards += timeCard(sentRow) + detailsCard(sentRow);
+        if (chunkSyncs().length > 0) cards += historyCard() + chunkSizeCard();
+    } else {
+        cards = `<section class="ins-card ins-span-12 ins-tint-blue"><div class="ins-card-head"><span>Nothing sent yet</span></div><p class="ins-empty">Send a file from Sync Workspace to see its transfer here.</p></section>`;
+    }
 
     pageEl.innerHTML = `
         <header class="ins-header">
@@ -486,9 +511,9 @@ function renderPage() {
                 <div><h1>Sync Insights</h1><p><i class="ins-live-dot"></i>${subtitle}</p></div>
             </div>
             <div class="ins-controls">
-                <div class="ins-toggle" role="group" aria-label="Which log to show">
-                    <button type="button" data-view="sent" class="${currentView === 'sent' ? 'ins-on' : ''}">Sent</button>
-                    <button type="button" data-view="received" class="${currentView === 'received' ? 'ins-on' : ''}">Received</button>
+                <div class="ins-toggle" role="group" aria-label="Transfer direction">
+                    <button type="button" data-view="sent" aria-pressed="${!receiving}" class="${!receiving ? 'ins-on' : ''}">Sent</button>
+                    <button type="button" data-view="received" aria-pressed="${receiving}" class="${receiving ? 'ins-on' : ''}">Received</button>
                 </div>
                 <label class="ins-file-pick" for="insights-file">File
                     <select id="insights-file" ${fileNames.length ? '' : 'disabled'}>${fileOptions || '<option>No files yet</option>'}</select>
@@ -497,37 +522,32 @@ function renderPage() {
                 <button id="insights-replay" class="ins-replay" type="button">Replay</button>
             </div>
         </header>
-        <div class="ins-grid${currentView === 'received' ? ' ins-view-received' : ''}">
-            ${senderCards}
-            ${conflictCheckCard()}
-            ${chunkSizeCard()}
-            ${conflictSummaryCard()}
-        </div>
-        <div class="ins-toast${everyChunkChanged ? ' ins-toast-show' : ''}" role="status">
-            <button id="insights-toast-close" class="ins-toast-close" type="button" aria-label="Close message">×</button>
-            <b>Still a work in progress</b>
-            <span>Every chunk of this file changed, which happens when data is added at the start. Fixed-size chunks all shift, so nothing is saved yet. Content-defined chunking (FastCDC) is our planned fix.</span>
+        <div class="ins-grid">
+            ${metricsErrors.length ? `<section class="ins-card ins-span-12 ins-tint-red" role="status">Could not load ${metricsErrors.join(', ')}.</section>` : ''}
+            ${cards}
         </div>`;
 
+    // Reconnect the controls after rendering the selected direction.
     pageEl.querySelector('#insights-back')?.appendChild(createLucideIcon(ArrowLeft, { size: 16 }));
-    pageEl.querySelector('#insights-refresh')?.appendChild(createLucideIcon(RefreshCw, { size: 15 }));
+    const refreshButton = pageEl.querySelector<HTMLButtonElement>('#insights-refresh');
+    refreshButton?.appendChild(createLucideIcon(RefreshCw, { size: 15 }));
     pageEl.querySelector('#insights-back')?.addEventListener('click', closeInsights);
     pageEl.querySelector('#insights-replay')?.addEventListener('click', playAnimations);
-    pageEl.querySelector('#insights-toast-close')?.addEventListener('click', () => {
-        pageEl?.querySelector('.ins-toast')?.classList.remove('ins-toast-show');
-    });
-    pageEl.querySelector('#insights-refresh')?.addEventListener('click', async () => {
+    refreshButton?.addEventListener('click', async () => {
+        refreshButton.disabled = true;
         await loadMetrics();
         renderPage();
     });
     pageEl.querySelector<HTMLSelectElement>('#insights-file')?.addEventListener('change', (changeEvent) => {
-        selectedFile = (changeEvent.target as HTMLSelectElement).value;
+        selectedFiles[currentView] = (changeEvent.target as HTMLSelectElement).value;
         renderPage();
+        pageEl?.querySelector<HTMLSelectElement>('#insights-file')?.focus();
     });
     pageEl.querySelectorAll<HTMLButtonElement>('.ins-toggle button').forEach((toggleButton) => {
         toggleButton.addEventListener('click', () => {
             currentView = toggleButton.dataset.view === 'received' ? 'received' : 'sent';
             renderPage();
+            pageEl?.querySelector<HTMLButtonElement>('.ins-toggle .ins-on')?.focus();
         });
     });
     playAnimations();

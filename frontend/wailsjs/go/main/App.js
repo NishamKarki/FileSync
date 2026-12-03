@@ -102,6 +102,10 @@ export function GetFileSyncStatuses() {
   return window['go']['main']['App']['GetFileSyncStatuses']();
 }
 
+export function GetReceiveMetrics() {
+  return window['go']['main']['App']['GetReceiveMetrics']();
+}
+
 export function GetRegisteredDevices() {
   return window['go']['main']['App']['GetRegisteredDevices']();
 }

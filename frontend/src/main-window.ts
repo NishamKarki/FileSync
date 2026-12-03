@@ -290,7 +290,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                         <p id="sync-destination-status" role="status">Choose an online destination.</p>
                     </div>
                     <label class="auto-sync-toggle">
-                        <input id="auto-sync-toggle" type="checkbox">
+                        <input id="auto-sync-toggle" type="checkbox" disabled>
                         <span>Auto-sync on change</span>
                     </label>
                     <div class="destination-controls">
@@ -341,7 +341,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                     </div>
                     <details id="transfer-queue" class="transfer-queue" hidden>
                         <summary><span id="transfer-queue-count">Queue</span></summary>
-                        <ul id="transfer-queue-list"></ul>
+                        <ul id="transfer-queue-list" tabindex="0" aria-label="Recent and queued transfers"></ul>
                     </details>
                 </section>
             </main>
@@ -460,15 +460,15 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                 <section class="registered-devices-section">
                     <div class="registered-devices-heading">
                         <div>
-                            <h3>Registered devices</h3>
-                            <p>Select an online peer as your sync target. <span id="registered-devices-status" class="registered-devices-status"></span></p>
+                            <h3 id="registered-devices-heading">Registered devices</h3>
+                            <p>Choose your sync destination in Sync Workspace. <span id="registered-devices-status" class="registered-devices-status"></span></p>
                         </div>
                         <button id="registered-devices-button" class="btn-secondary refresh-button" type="button">
                             <span id="refresh-devices-icon" class="icon-slot-16 refresh-icon"></span>
                             <span class="refresh-label">Refresh</span>
                         </button>
                     </div>
-                    <div id="connected-devices">
+                    <div id="connected-devices" role="region" aria-labelledby="registered-devices-heading">
                         <p>Registered devices will appear after coordinator setup.</p>
                     </div>
                 </section>
@@ -723,12 +723,9 @@ function selectSyncDestination(selectedValue: string) {
         if (destinationStatusElement) {
             destinationStatusElement.textContent = `Selected: All online peers (${onlinePeerCount})`;
         }
-        document.querySelectorAll<HTMLElement>('#connected-devices .device').forEach(deviceCard => {
-            deviceCard.classList.remove('selected-device');
-        });
         renderPeerPicker(latestRegisteredDevices);
         updateTransferActionAvailability();
-        void syncAutoSyncSetting();
+        if (autoSyncCheckbox?.checked) void syncAutoSyncSetting();
         return;
     }
     // Find the chosen peer only if it is still online.
@@ -741,12 +738,9 @@ function selectSyncDestination(selectedValue: string) {
             ? `Selected: ${selectedDevice.name || 'Unknown device'} (${selectedDeviceAddress})`
             : 'Choose an online destination.';
     }
-    document.querySelectorAll<HTMLElement>('#connected-devices .device').forEach(deviceCard => {
-        deviceCard.classList.toggle('selected-device', deviceCard.dataset.deviceId === selectedDeviceID);
-    });
     renderPeerPicker(latestRegisteredDevices);
     updateTransferActionAvailability();
-    void syncAutoSyncSetting();
+    if (autoSyncCheckbox?.checked) void syncAutoSyncSetting();
 }
 
 // Rabindra Neupane
@@ -922,6 +916,43 @@ function formatLastSeen(lastSeen: string): string {
     }).format(dt);
 }
 
+// Find the scroll area and keep three complete registered device cards in view.
+const registeredDeviceList = document.getElementById('connected-devices');
+const registeredDeviceListObserver = new ResizeObserver(sizeRegisteredDeviceList);
+window.addEventListener('beforeunload', () => registeredDeviceListObserver.disconnect());
+
+// Measure complete cards, including any wrapped details and coordinator controls.
+function sizeRegisteredDeviceList() {
+    if (!registeredDeviceList) return;
+
+    // Leave short lists at their natural height.
+    const devices = registeredDeviceList.children;
+    const hasOverflow = devices.length > 3;
+    registeredDeviceList.tabIndex = hasOverflow ? 0 : -1;
+    if (!hasOverflow) {
+        registeredDeviceList.style.maxHeight = '';
+        return;
+    }
+    if (registeredDeviceList.clientWidth === 0) return;
+
+    // Add the current scroll position so the cap stays fixed when the user scrolls.
+    const thirdCardBottom = devices[2].getBoundingClientRect().bottom;
+    const listTop = registeredDeviceList.getBoundingClientRect().top;
+    const visibleHeight = thirdCardBottom - listTop + registeredDeviceList.scrollTop;
+    registeredDeviceList.style.maxHeight = `${Math.ceil(visibleHeight)}px`;
+}
+
+// Measure new cards after a refresh and watch for layout changes.
+function observeRegisteredDeviceList() {
+    if (!registeredDeviceList) return;
+    registeredDeviceListObserver.disconnect();
+    registeredDeviceListObserver.observe(registeredDeviceList);
+    for (const device of Array.from(registeredDeviceList.children).slice(0, 3)) {
+        registeredDeviceListObserver.observe(device);
+    }
+    sizeRegisteredDeviceList();
+}
+
 // Rabindra Neupane
 // Renders discovered coordinators or registered peer cards in the Connections tab.
 function renderDevices(devices: ListedDevice[]) {
@@ -930,9 +961,8 @@ function renderDevices(devices: ListedDevice[]) {
     // Find the list corresponding to discovery or registered devices.
     const devicesContainer = document.getElementById(containerID);
     if (!devicesContainer) return;
-    // Remember the selection before rebuilding the device cards.
-    const previousSelectedAddress = selectedDeviceAddress;
-    if (!showingDiscovery) selectedDeviceAddress = null;
+    // Keep the scroll position when refreshing the registered list.
+    const previousScrollTop = devicesContainer.scrollTop;
     devicesContainer.replaceChildren();
     // Hide this device and list online peers before offline ones.
     const peerDevices = devices
@@ -941,20 +971,21 @@ function renderDevices(devices: ListedDevice[]) {
     if (peerDevices.length === 0) {
         if (!showingDiscovery) renderSyncDestinations([]);
         devicesContainer.textContent = showingDiscovery ? 'No coordinator found. Start one on another computer or enter its address manually.' : 'No other registered devices yet.';
+        if (!showingDiscovery) observeRegisteredDeviceList();
         return;
     }
     // Render a device card for each peer in the current list.
     for (const peerDevice of peerDevices) {
         // Format the network endpoint for this device.
         const deviceAddress = listedDeviceAddress(peerDevice);
-        // Create the action for choosing this device.
-        const deviceButton = document.createElement('button');
-        deviceButton.type = 'button';
-        deviceButton.className = 'device';
-        deviceButton.dataset.deviceId = peerDevice.id;
-        deviceButton.disabled = !peerDevice.online;
-        if (peerDevice.lastSeen) deviceButton.title = `Last seen: ${formatLastSeen(peerDevice.lastSeen)}\nDevice ID: ${peerDevice.id}`;
+        // Keep discovered coordinators clickable so clients can choose where to pair.
+        const tooltip = peerDevice.lastSeen ? `Last seen: ${formatLastSeen(peerDevice.lastSeen)}\nDevice ID: ${peerDevice.id}` : '';
         if (showingDiscovery) {
+            const deviceButton = document.createElement('button');
+            deviceButton.type = 'button';
+            deviceButton.className = 'device';
+            deviceButton.disabled = !peerDevice.online;
+            if (tooltip) deviceButton.title = tooltip;
             appendDetailRows(deviceButton, [
                 ['Coordinator', peerDevice.name || 'Unknown device'],
                 ['Address', deviceAddress],
@@ -980,34 +1011,23 @@ function renderDevices(devices: ListedDevice[]) {
             devicesContainer.appendChild(deviceButton);
             continue;
         }
-        appendDetailRows(deviceButton, [
+        // Show registered peers as information cards. The workspace picker sets the sync destination.
+        const deviceCard = document.createElement('div');
+        deviceCard.className = 'registered-device-card';
+        // Shade offline peers while keeping their details and management action available.
+        deviceCard.classList.toggle('is-offline', !peerDevice.online);
+        if (tooltip) deviceCard.title = tooltip;
+        appendDetailRows(deviceCard, [
             ['Device name', peerDevice.name || 'Unknown device'],
             ['Device ID', peerDevice.id || 'Not assigned'],
             ['Address', deviceAddress],
             ['Status', peerDevice.online ? 'Online' : 'Offline'],
             ['Role', peerDevice.coordinator ? 'Coordinator' : 'Client']
         ]);
-        // Check whether this device matches the current sync selection.
-        const isDeviceSelected = selectedDeviceID ? peerDevice.id === selectedDeviceID : deviceAddress === previousSelectedAddress;
-        if (isDeviceSelected && peerDevice.online) {
-            selectedDeviceAddress = deviceAddress;
-            deviceButton.classList.add('selected-device');
-        }
-        deviceButton.addEventListener('click', () => {
-            if (!peerDevice.online) return;
-            // Toggle off the destination if the user selects the same device again.
-            const deselectingDevice = selectedDeviceID === peerDevice.id;
-            selectedDeviceID = deselectingDevice ? null : (peerDevice.id || null);
-            selectedDeviceAddress = deselectingDevice ? null : deviceAddress;
-            devicesContainer.querySelectorAll('.device').forEach(deviceElement => deviceElement.classList.remove('selected-device'));
-            if (!deselectingDevice) deviceButton.classList.add('selected-device');
-            renderSyncDestinations(peerDevices);
-            void syncAutoSyncSetting();
-        });
         // Group the registered device card and its management actions.
         const deviceEntry = document.createElement('div');
         deviceEntry.className = 'device-entry';
-        deviceEntry.appendChild(deviceButton);
+        deviceEntry.appendChild(deviceCard);
         if (ownDeviceIsCoordinator && !peerDevice.coordinator) {
             // Create the action that revokes this peer's registration.
             const removeButton = document.createElement('button');
@@ -1039,7 +1059,12 @@ function renderDevices(devices: ListedDevice[]) {
         }
         devicesContainer.appendChild(deviceEntry);
     }
-    if (!showingDiscovery) renderSyncDestinations(peerDevices);
+    if (!showingDiscovery) {
+        // Measure the new cards before restoring the list's position.
+        observeRegisteredDeviceList();
+        devicesContainer.scrollTop = previousScrollTop;
+        renderSyncDestinations(peerDevices);
+    }
 }
 
 // Rabindra Neupane
@@ -1382,6 +1407,7 @@ async function refreshRegistration() {
                 devicesContainer.textContent = isLocalRegistrationError(registrationError)
                     ? 'Registered devices are unavailable because local registration failed to start.'
                     : 'Coordinator unavailable. Registration will retry automatically.';
+                observeRegisteredDeviceList();
             }
         }
         updateTransferActionAvailability();
@@ -2099,7 +2125,7 @@ type TransferProgressEvent = {
 
 type TransferQueueEntry = {
     label: string;
-    state: string;
+    state: 'Queued' | 'Sending' | 'Complete' | 'Cancelled' | 'Failed';
 };
 
 // Find the active transfer card.
@@ -2127,6 +2153,8 @@ const transferQueueCount = document.querySelector<HTMLElement>('#transfer-queue-
 // Find where each queued job's current state is listed.
 const transferQueueList = document.querySelector<HTMLUListElement>('#transfer-queue-list');
 let transferQueueEntries: TransferQueueEntry[] = [];
+// Keep completed, failed, and cancelled transfers from this session, newest first.
+const recentTransfers: TransferQueueEntry[] = [];
 let activeOutgoingTransfer: (Pick<TransferProgressEvent, 'fileName' | 'address'> & {
     cancellation?: Promise<boolean>;
     lastProgress?: TransferProgressEvent;
@@ -2181,14 +2209,17 @@ function renderTransferProgress(progress: TransferProgressEvent) {
     }
 }
 
-// Renders each queued file so users can follow multi-file transfers.
+// Renders recent results and waiting transfers in the dock's expandable list.
 function renderTransferQueue() {
     // Show waiting files as separate cards below the active transfer.
     renderQueuedTransferCards();
     if (!transferQueue || !transferQueueList || !transferQueueCount) return;
-    transferQueue.hidden = transferQueueEntries.length === 0;
-    transferQueueCount.textContent = transferQueueEntries.length === 1 ? '1 transfer' : `${transferQueueEntries.length} transfers`;
-    transferQueueList.replaceChildren(...transferQueueEntries.map(queueEntry => {
+    const entries = [...recentTransfers, ...transferQueueEntries];
+    transferQueue.hidden = entries.length === 0;
+    transferQueueCount.textContent = entries.length === 1 ? '1 transfer' : `${entries.length} transfers`;
+    // Keep the user's scroll position as transfer results arrive.
+    const scrollTop = transferQueueList.scrollTop;
+    transferQueueList.replaceChildren(...entries.map(queueEntry => {
         // Create one list item for each transfer in the summary.
         const item = document.createElement('li');
         // Create the label that identifies the queued file.
@@ -2196,10 +2227,12 @@ function renderTransferQueue() {
         // Create the label for this job's current state.
         const state = document.createElement('span');
         name.textContent = queueEntry.label;
+        name.title = queueEntry.label;
         state.textContent = queueEntry.state;
         item.append(name, state);
         return item;
     }));
+    transferQueueList.scrollTop = scrollTop;
 }
 
 // Displays one progress card per waiting file while keeping the active card at the top.
@@ -2232,10 +2265,17 @@ function renderQueuedTransferCards() {
 }
 
 // Updates one queue item after its transfer state changes.
-function setTransferQueueState(label: string, state: string) {
-    // Find the matching job before updating its displayed state.
-    const queueEntry = transferQueueEntries.find(entry => entry.label === label);
-    if (queueEntry) queueEntry.state = state;
+function setTransferQueueState(label: string, state: Exclude<TransferQueueEntry['state'], 'Queued'>) {
+    // Find the active or waiting job before changing its state.
+    const queueIndex = transferQueueEntries.findIndex(entry => entry.label === label);
+    const queueEntry = transferQueueEntries[queueIndex];
+    if (!queueEntry) return;
+    queueEntry.state = state;
+    // Move finished jobs to the front of the session history.
+    if (state !== 'Sending') {
+        transferQueueEntries.splice(queueIndex, 1);
+        recentTransfers.unshift(queueEntry);
+    }
     renderTransferQueue();
 }
 
@@ -2294,10 +2334,14 @@ function updateTransferActionAvailability() {
         actionButton.title = hint;
     }
     if (autoSyncCheckbox) {
-        autoSyncCheckbox.disabled = !localRegistrationIsReady || !hasDestination;
-        autoSyncCheckbox.title = autoSyncCheckbox.disabled
-            ? 'Choose an online destination after connecting this device'
-            : 'Automatically sync future file changes to the selected destination';
+        // Auto-sync can watch future changes before a file or destination is selected.
+        autoSyncCheckbox.disabled = !hasWailsGo();
+        const tooltip = hasSpecificDestination
+            ? 'Enable auto-sync for the selected device'
+            : 'Enable auto-sync for all online peers';
+        autoSyncCheckbox.title = tooltip;
+        const label = autoSyncCheckbox.labels?.[0];
+        if (label) label.title = tooltip;
     }
 }
 
@@ -2347,9 +2391,9 @@ async function applyChunkSize(chunkSizeBytes: number) {
 // Rabindra Neupane
 // Sends the auto-sync toggle state and current target peer to Go.
 async function syncAutoSyncSetting() {
-    if (!autoSyncCheckbox) return;
-    // Translate the selected destination into the value expected by Go.
-    const syncTarget = selectedDeviceID === '__all__' ? 'all' : (selectedDeviceAddress ?? '');
+    if (!autoSyncCheckbox || !hasWailsGo()) return;
+    // Use the existing all-peers target when the workspace has no selected device.
+    const syncTarget = selectedDeviceID === '__all__' ? 'all' : (selectedDeviceAddress ?? 'all');
     try {
         await SetAutoSync(autoSyncCheckbox.checked, syncTarget);
     } catch (autoSyncError) {
@@ -2384,6 +2428,21 @@ window.addEventListener('filesync-settings-changed', () => { void refreshWorkspa
 const syncNowButton = document.querySelector<HTMLButtonElement>('#sync-now-button');
 // Find the benchmark action that sends the complete file.
 const wholeFileButton = document.querySelector<HTMLButtonElement>('#send-whole-file-button');
+
+// Dismiss diagnostics on an outside press while leaving controls inside the popup usable.
+const transferDiagnostics = document.querySelector<HTMLDetailsElement>('#transfer-diagnostics');
+document.addEventListener('pointerdown', event => {
+    if (transferDiagnostics?.open && event.target instanceof Node && !transferDiagnostics.contains(event.target)) {
+        transferDiagnostics.open = false;
+    }
+}, { capture: true });
+transferDiagnostics?.addEventListener('keydown', event => {
+    // Return keyboard focus to the toggle when Escape closes the popup.
+    if (event.key === 'Escape' && transferDiagnostics.open) {
+        transferDiagnostics.open = false;
+        transferDiagnostics.querySelector('summary')?.focus();
+    }
+});
 
 // Rabindra Neupane
 // Sends all selected files to the chosen peer (or every online peer) in incremental or whole-file mode.
@@ -3256,33 +3315,33 @@ function openFileActionsMenu(actionButton: HTMLButtonElement | null, fileName: s
     menu.setAttribute('aria-label', `Actions for ${fileName}`);
     if (isFolder) {
         menu.append(
-            createFileActionButton('Open folder', false, '', () => {
+            createFileActionButton('Open', false, '', () => {
                 currentFolderPath = fileName;
                 fileListSignature = '';
                 void refreshSyncedFiles();
             }),
-            createFileActionButton('Sync folder now', !canSync, 'Choose an online destination to sync this folder.', () => {
+            createFileActionButton('Sync now', !canSync, 'Choose an online destination to sync this folder.', () => {
                 selectSingleFile(fileName);
                 void transferSelectedFiles(false);
             }),
-            createFileActionButton('Open Synced Files folder', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+            createFileActionButton('Open Synced Files', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
                 void OpenSyncedFilesFolder().catch(folderError => {
                     if (recentFileActivity) recentFileActivity.textContent = `Could not open Synced Files: ${folderError}`;
                 });
             }),
-            createFileActionButton('Rename folder', !hasWailsGo() || transferInProgress, 'Wait for the current transfer to finish.', () => {
+            createFileActionButton('Rename', !hasWailsGo() || transferInProgress, 'Wait for the current transfer to finish.', () => {
                 void renameSingleEntry(fileName, true);
             }),
             createFileActionButton('Download as ZIP', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
                 void saveSingleFileToComputer(fileName);
             }),
-            createFileActionButton('Delete folder', transferInProgress, 'Wait for the current transfer to finish.', () => {
+            createFileActionButton('Move to archive', transferInProgress, 'Wait for the current transfer to finish.', () => {
                 void deleteSingleFolder(fileName);
             }),
         );
     } else {
         menu.append(
-            createFileActionButton('Open file', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+            createFileActionButton('Open', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
                 void OpenSyncedFile(fileName).catch(openError => {
                     if (recentFileActivity) recentFileActivity.textContent = `Could not open ${baseNameOf(fileName)}: ${openError}`;
                 });
@@ -3291,26 +3350,26 @@ function openFileActionsMenu(actionButton: HTMLButtonElement | null, fileName: s
                 selectSingleFile(fileName);
                 void transferSelectedFiles(false);
             }),
-            createFileActionButton('Fetch latest from peer', !canFetch, 'Choose one specific online device to fetch this file.', () => {
+            createFileActionButton('Fetch from peer', !canFetch, 'Choose one specific online device to fetch this file.', () => {
                 selectSingleFile(fileName);
                 void pullSingleFile(fileName);
             }),
-            createFileActionButton('Reconstruct and verify', transferInProgress, 'Wait for the current transfer to finish.', () => {
+            createFileActionButton('Rebuild & verify', transferInProgress, 'Wait for the current transfer to finish.', () => {
                 selectSingleFile(fileName);
                 void reconstructSingleFile(fileName);
             }),
-            createFileActionButton('Open Synced Files folder', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+            createFileActionButton('Open Synced Files', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
                 void OpenSyncedFilesFolder().catch(folderError => {
                     if (recentFileActivity) recentFileActivity.textContent = `Could not open Synced Files: ${folderError}`;
                 });
             }),
-            createFileActionButton('Rename file', !hasWailsGo() || transferInProgress, 'Wait for the current transfer to finish.', () => {
+            createFileActionButton('Rename', !hasWailsGo() || transferInProgress, 'Wait for the current transfer to finish.', () => {
                 void renameSingleEntry(fileName, false);
             }),
-            createFileActionButton('Save to computer', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+            createFileActionButton('Save as…', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
                 void saveSingleFileToComputer(fileName);
             }),
-            createFileActionButton('Delete from workspace (archive first)', transferInProgress, 'Wait for the current transfer to finish.', () => {
+            createFileActionButton('Move to archive', transferInProgress, 'Wait for the current transfer to finish.', () => {
                 void archiveSingleFile(fileName);
             }),
         );
@@ -4121,10 +4180,11 @@ if (hasWailsRuntime()) {
         appendSystemLog('info', `File watcher event: ${modifiedFile}`);
     });
 
-    EventsOn('file-received', (fileName: string) => {
+    // Show the verified receiver summary and refresh its workspace.
+    EventsOn('file-received', (receiptSummary: string) => {
         void refreshSyncedFiles();
-        addRecentActivity(`Received ${fileName}`);
-        appendActivityFeedEntry('Receive', `Received ${fileName}`);
+        addRecentActivity(receiptSummary);
+        appendActivityFeedEntry('Receive', receiptSummary);
     });
 
     // Show the final outcome of a background sync.

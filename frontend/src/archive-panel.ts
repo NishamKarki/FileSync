@@ -12,6 +12,7 @@ import { main } from '../wailsjs/go/models';
 import { EventsOn } from '../wailsjs/runtime/runtime';
 import { Archive, X, createLucideIcon } from './icons';
 import { setupInsightsPage } from './insights-page';
+import { showConfirmDialog } from './ui-dialog';
 
 import './archive-panel.css';
 
@@ -215,12 +216,11 @@ function buildArchiveRow(entry: main.ArchivedFile): HTMLElement {
     }
     restoreBtn.addEventListener('click', () => { void handleRestore(entry, restoreBtn); });
 
-    const deleteBtn = buildTextNode('button', 'archive-delete', entry.canDeletePermanently ? 'Delete' : 'Locked') as HTMLButtonElement;
+    // Keep the delete action visible while the archive protects this copy.
+    const deleteBtn = buildTextNode('button', 'archive-delete', 'Delete permanently') as HTMLButtonElement;
     deleteBtn.type = 'button';
-    if (!entry.canDeletePermanently) {
-        deleteBtn.disabled = true;
-        deleteBtn.title = `Locked until ${new Date(entry.retainUntil).toLocaleDateString()}`;
-    }
+    deleteBtn.disabled = !entry.canDeletePermanently;
+    deleteBtn.title = lockEl.textContent ?? '';
     deleteBtn.addEventListener('click', () => { void handleDelete(entry, deleteBtn); });
 
     const btnGroup = document.createElement('div');
@@ -247,15 +247,23 @@ function buildStatusBadge(entry: main.ArchivedFile): HTMLElement {
     }
 }
 
+// Show the retention date alongside any problem with the archived copy.
 function formatRetentionNotice(entry: main.ArchivedFile): string {
-    if (entry.status === 'missing') return 'Archived copy was removed outside FileSync';
-    if (entry.status === 'changed') return 'Archived copy was changed outside FileSync, so restore is blocked';
-    const rem = entry.daysUntilUnlock;
-    const unit = `${rem} ${rem === 1 ? 'day' : 'days'}`;
-    if (entry.autoDelete) {
-        return rem > 0 ? `Deletes automatically in ${unit}` : 'Deletes automatically soon';
+    const notices: string[] = [];
+    if (entry.status === 'missing') notices.push('Archived copy was removed outside FileSync');
+    if (entry.status === 'changed') notices.push('Archived copy was changed outside FileSync, so restore is blocked');
+
+    // Format the backend deadline in the device's local time.
+    const deadline = new Date(entry.retainUntil);
+    if (!entry.canDeletePermanently && !Number.isNaN(deadline.getTime())) {
+        const date = deadline.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
+        notices.push(entry.autoDelete ? `Auto-delete scheduled for ${date}` : `Locked until ${date}`);
+    } else if (!entry.canDeletePermanently) {
+        notices.push('Locked');
+    } else if (entry.autoDelete) {
+        notices.push('Deletes automatically soon');
     }
-    return rem > 0 ? `Permanent delete unlocks in ${unit}` : 'Kept until deleted';
+    return notices.join(' · ') || 'Kept until deleted';
 }
 
 async function handleRestore(entry: main.ArchivedFile, btn: HTMLButtonElement) {
@@ -270,17 +278,26 @@ async function handleRestore(entry: main.ArchivedFile, btn: HTMLButtonElement) {
     await renderArchiveList();
 }
 
+// Confirm the named archive copy before requesting permanent deletion.
 async function handleDelete(entry: main.ArchivedFile, btn: HTMLButtonElement) {
-    if (btn.dataset.confirming !== 'yes') {
-        btn.dataset.confirming = 'yes';
-        btn.textContent = 'Confirm delete';
-        btn.classList.add('archive-delete-confirm');
-        return;
-    }
+    if (btn.disabled) return;
+
+    // Explain the effect on the local archive before asking for confirmation.
+    const description = entry.reason === 'folder deleted' ? 'This folder and its contents' : 'This file';
+    const confirmed = await showConfirmDialog({
+        title: 'Delete permanently?',
+        message: `Remove “${entry.fileName}” from the archive on this device? ${description} can no longer be restored from this archive. Other devices keep their copies.`,
+        confirmLabel: 'Delete permanently',
+        variant: 'danger',
+    });
+    if (!confirmed) return;
+
+    // Prevent repeat requests while the archive removes the copy.
     btn.disabled = true;
+    btn.textContent = 'Deleting…';
     try {
         await DeleteArchivedFilePermanently(entry.id);
-        setArchiveStatus(`Deleted ${entry.fileName} from the archive. Record kept.`, false);
+        setArchiveStatus(`Permanently deleted ${entry.fileName} from this device’s archive.`, false);
     } catch (err) {
         setArchiveStatus(`Couldn't delete ${entry.fileName}: ${err}`, true);
     }

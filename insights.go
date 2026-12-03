@@ -1,7 +1,5 @@
 // Author: Santosh Tripathee
-// Sync Insights: reads the two performance logs so the Insights page can show them.
-// sync_metrics.csv has one row for every file this device sent.
-// conflict_metrics.csv has one row for every file this device received.
+// Sync Insights reads this device's outgoing transfers, verified receipts, and conflict checks.
 
 package main
 
@@ -38,6 +36,19 @@ type SyncMetricRecord struct {
 	Outcome           string  `json:"outcome"`
 }
 
+// Rabindra Neupane
+// ReceiveMetricRecord describes one verified incoming file.
+type ReceiveMetricRecord struct {
+	Time           string `json:"time"`
+	File           string `json:"file"`
+	Mode           string `json:"mode"`
+	FileSizeBytes  int64  `json:"fileSizeBytes"`
+	ChunkSizeBytes int64  `json:"chunkSizeBytes"`
+	TotalChunks    int64  `json:"totalChunks"`
+	ChunksReceived int64  `json:"chunksReceived"`
+	BytesReceived  int64  `json:"bytesReceived"`
+}
+
 // ConflictMetricRecord is one row of conflict_metrics.csv.
 type ConflictMetricRecord struct {
 	Time          string  `json:"time"`
@@ -72,6 +83,32 @@ func (app *App) GetSyncMetrics() ([]SyncMetricRecord, error) {
 			CPUMs:             parseLogNumber(logRow["cpu_ms"]),
 			ChunkStorageBytes: parseLogInteger(logRow["chunk_storage_bytes"]),
 			Outcome:           logRow["outcome"],
+		})
+	}
+	return records, nil
+}
+
+// Rabindra Neupane
+// GetReceiveMetrics returns the newest verified receipts, oldest first.
+func (app *App) GetReceiveMetrics() ([]ReceiveMetricRecord, error) {
+	// Read the local receipt log and report errors to Sync Insights.
+	logRows, readError := app.readPerformanceLog(receiveMetricsFilename)
+	if readError != nil {
+		return nil, readError
+	}
+
+	// Convert each CSV row to the types used by the desktop.
+	records := make([]ReceiveMetricRecord, 0, len(logRows))
+	for _, logRow := range logRows {
+		records = append(records, ReceiveMetricRecord{
+			Time:           logRow["time"],
+			File:           logRow["file"],
+			Mode:           logRow["mode"],
+			FileSizeBytes:  parseLogInteger(logRow["file_size_bytes"]),
+			ChunkSizeBytes: parseLogInteger(logRow["chunk_size_bytes"]),
+			TotalChunks:    parseLogInteger(logRow["total_chunks"]),
+			ChunksReceived: parseLogInteger(logRow["chunks_received"]),
+			BytesReceived:  parseLogInteger(logRow["bytes_received"]),
 		})
 	}
 	return records, nil

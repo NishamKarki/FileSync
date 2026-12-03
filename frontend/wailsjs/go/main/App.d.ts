@@ -55,6 +55,8 @@ export function GetCoordinatorPairingStatus():Promise<network.PairingStatus>;
 
 export function GetFileSyncStatuses():Promise<Record<string, string>>;
 
+export function GetReceiveMetrics():Promise<Array<main.ReceiveMetricRecord>>;
+
 export function GetRegisteredDevices():Promise<Array<network.Device>>;
 
 export function GetRegistrationStatus():Promise<network.RegistrationStatus>;

@@ -1217,8 +1217,34 @@ body.is-resizing-sidebar {
 .client-pairing-fields { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
 .client-pairing-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin-top: 4px; }
 .client-pairing-actions > button { flex: 1 1 0; width: auto; min-width: 0; white-space: nowrap; }
-.client-connected-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin-top: 6px; }
-.client-connected-actions > button { flex: 1 1 0; width: auto; min-width: 0; white-space: nowrap; text-align: center; }
+/* Size the action row against the card, including when the sidebar is resized. */
+#client-connected-panel { container: connected-client / inline-size; }
+.client-connected-actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 6px;
+}
+.client-connected-actions > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    min-height: 34px;
+    height: auto;
+    padding: 6px 8px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 18px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+}
+/* Stack the buttons when three labels and their padding no longer fit. */
+@container connected-client (width < 288px) {
+    .client-connected-actions { grid-template-columns: minmax(0, 1fr); }
+}
 .link-action-button {
     align-self: flex-start;
     background: transparent;
@@ -1933,24 +1959,48 @@ body.is-resizing-sidebar {
     transform: rotate(90deg);
 }
 
-.transfer-queue ul {
+/* Keep the file table usable when a short window has an expanded queue. */
+#sync-dashboard-panel:has(.transfer-queue[open]) { overflow-y: auto; }
+#sync-dashboard-panel:has(.transfer-queue[open]) .file-details { min-height: 140px; }
+/* Scroll compact activity messages without growing the transfer dock's workspace. */
+#workspace-activity-anchor .activity-body { max-height: 58px; overflow-y: auto; }
+/* Show up to ten transfer rows and scroll the remaining entries inside the list. */
+#transfer-queue-list {
+    --transfer-row-height: 28px;
+    --transfer-row-gap: 4px;
     display: grid;
-    gap: 4px;
+    grid-auto-rows: var(--transfer-row-height);
+    gap: var(--transfer-row-gap);
+    max-height: min(calc(10 * var(--transfer-row-height) + 9 * var(--transfer-row-gap)), 48vh);
     margin: 7px 0 0;
     padding: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scrollbar-gutter: stable;
     list-style: none;
 }
-
-.transfer-queue li {
+#transfer-queue-list:focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 2px;
+}
+#transfer-queue-list li {
     display: flex;
+    min-width: 0;
+    align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 5px 7px;
+    padding: 0 7px;
     border-radius: 5px;
     background: var(--bg-base);
 }
-
-.transfer-queue li span:last-child {
+#transfer-queue-list li span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+#transfer-queue-list li span:last-child {
+    flex-shrink: 0;
     color: var(--text-quaternary);
 }
 
@@ -2593,10 +2643,9 @@ body.is-resizing-sidebar {
 /* Give the registered devices list its own scroll area. */
 /* device list, scrolls when long */
 #connected-devices {
-    max-height: 560px;
     padding-right: 6px;
     overflow-y: auto;
-    overscroll-behavior: contain;
+    overscroll-behavior-y: contain;
     scrollbar-gutter: stable;
     transition: opacity 150ms ease;
     color: var(--text-muted);
@@ -2644,7 +2693,7 @@ body.is-resizing-sidebar {
 }
 
 /* one device card */
-.device {
+.device, .registered-device-card {
     width: 100%;
     padding: 10px 12px;
     line-height: 1.45;
@@ -2655,11 +2704,12 @@ body.is-resizing-sidebar {
     text-align: left;
 }
 
-/* device picked as the sync target */
-.device.selected-device {
-    border-color: var(--accent-blue);
-    background: color-mix(in srgb, var(--accent-blue) 9%, transparent);
+/* Give offline cards a muted surface and keep the status and details readable. */
+.registered-device-card.is-offline {
+    background: color-mix(in srgb, var(--bg-base) 86%, var(--text-quaternary));
+    border-color: var(--border-faint);
 }
+.registered-device-card.is-offline .registration-detail-value { color: var(--text-muted); }
 
 /* label / value rows in a device card */
 .registration-detail-row {

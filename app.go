@@ -878,16 +878,13 @@ func (app *App) shutdown(ctx context.Context) {
 // Reconstruction implementation: Nisham Karki
 // Network integration: Rabindra Neupane
 // completeIncomingTransfer applies a receiver transfer after chunk verification.
-func (app *App) completeIncomingTransfer(metadata network.FileMetadata, chunkRoot string) error {
+func (app *App) completeIncomingTransfer(metadata network.FileMetadata, chunkRoot string, stats network.ReceivedTransferStats) error {
 	// Apply the verified staged chunks through receiver conflict handling.
-	applyError := app.applyIncomingTransfer(metadata, chunkRoot)
+	applyError := app.applyIncomingTransfer(metadata, chunkRoot, stats)
 	if applyError != nil {
 		app.emitSystemLog("error", "Receiver", fmt.Sprintf("Incoming %s could not be applied: %v", metadata.FileName, applyError))
-		return applyError
 	}
-	// Report success only after the receiver applies the verified snapshot.
-	app.emitSystemLog("info", "Receiver", fmt.Sprintf("Received and SHA-256 verified %s (%d chunks)", metadata.FileName, len(metadata.ChunkHashes)))
-	return nil
+	return applyError
 }
 
 // Rabindra Neupane
@@ -1068,7 +1065,9 @@ func (app *App) PullFile(address string, fileName string) (*SyncResult, error) {
 		outcome.ChunkBytesSent += int64(len(fetched))
 	}
 
-	if applyErr := app.applyIncomingTransfer(meta, stageRoot); applyErr != nil {
+	// Pass the downloaded chunk count to the receiver activity log.
+	stats := network.ReceivedTransferStats{ChunksReceived: outcome.ChunksSent, BytesReceived: outcome.ChunkBytesSent}
+	if applyErr := app.applyIncomingTransfer(meta, stageRoot, stats); applyErr != nil {
 		var conflictErr *network.SyncConflictError
 		var keepErr *network.KeepLocalError
 		switch {

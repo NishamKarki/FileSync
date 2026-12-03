@@ -62,7 +62,7 @@ func (app *App) matchesRemoteFile(path string) bool {
 // Remote application and watcher coordination: Rabindra Neupane.
 // applyIncomingTransfer reconstructs an incoming file in isolation, checks conflicts,
 // and commits both the workspace file and its SQLite metadata atomically.
-func (app *App) applyIncomingTransfer(meta network.FileMetadata, chunkRoot string) error {
+func (app *App) applyIncomingTransfer(meta network.FileMetadata, chunkRoot string, stats network.ReceivedTransferStats) error {
 	app.fileProcessingMutex.Lock()
 	defer app.fileProcessingMutex.Unlock()
 
@@ -168,11 +168,20 @@ func (app *App) applyIncomingTransfer(meta network.FileMetadata, chunkRoot strin
 
 	app.rememberRemoteHash(targetFile, meta.FileHash)
 	app.scheduleLocalChunkInventoryReport()
-	app.emitSystemLog("info", "Receive", "Received "+meta.FileName)
-	if app.ctx != nil && app.ctx.Value("events") != nil {
-		runtime.EventsEmit(app.ctx, "file-received", meta.FileName)
+
+	// Record only verified files that were saved to the workspace.
+	app.logReceiveMetrics(meta, stats)
+	// Use the same receipt in System Logs and Activity History.
+	totalChunks := len(meta.ChunkHashes)
+	message := fmt.Sprintf("%s: Received %d of %d chunks (%d bytes). File verified.", meta.FileName, stats.ChunksReceived, totalChunks, stats.BytesReceived)
+	if stats.WholeFile {
+		message = fmt.Sprintf("%s: Received whole file (%d bytes). Verified %d local chunks.", meta.FileName, stats.BytesReceived, totalChunks)
 	}
-	fmt.Printf("Received and verified %s in Synced Files (sender version %d; recorded with receiver's local sequence)\n", meta.FileName, meta.Version)
+	app.emitSystemLog("info", "Receive", message)
+	if app.ctx != nil && app.ctx.Value("events") != nil {
+		runtime.EventsEmit(app.ctx, "file-received", message)
+	}
+	fmt.Println(message)
 	return nil
 }
 
