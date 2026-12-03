@@ -18,5 +18,4 @@
 *.pem
 *.key
 /Performance Logs/
-.agents/skills-lock.json
-.agents/rules/
+

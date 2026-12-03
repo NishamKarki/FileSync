@@ -2,6 +2,7 @@
    Obsidian-slate native <dialog> styling for Archived files */
 
 /* Size the archive dialog within the viewport. */
+/* archive popup (native dialog so esc works) */
 .archive-dialog {
     width: min(780px, calc(100vw - 32px));
     max-height: min(740px, calc(100vh - 48px));
@@ -17,26 +18,31 @@
     transform: translateY(0) scale(1);
     transition: opacity 140ms ease, transform 140ms ease, display 140ms allow-discrete, overlay 140ms allow-discrete;
 }
+/* small fade in when it opens */
 @starting-style {
     .archive-dialog[open] {
         opacity: 0;
         transform: translateY(6px) scale(0.985);
     }
 }
+/* hide it when closed */
 .archive-dialog:not([open]) {
     display: none;
 }
 /* Dim the workspace while the archive is open. */
+/* blur the app behind it */
 .archive-dialog::backdrop {
     background: rgba(8, 10, 14, 0.74);
     backdrop-filter: blur(5px);
 }
 
+/* title, tiles, then the list */
 .archive-panel-shell {
     display: flex;
     flex-direction: column;
     max-height: min(740px, calc(100vh - 48px));
 }
+/* title bar */
 .archive-panel-title {
     display: flex;
     align-items: flex-start;
@@ -51,6 +57,7 @@
     align-items: flex-start;
     gap: 10px;
 }
+/* blue icon, moved down 2px to line up */
 .archive-title-icon {
     margin-top: 2px;
     color: #3b82f6;
@@ -61,11 +68,13 @@
     font-weight: 600;
     color: #f3f4f6;
 }
+/* subtitle (how long files are kept) */
 #archive-panel-subtitle {
     margin: 3px 0 0;
     color: #9ca3af;
     font-size: 12px;
 }
+/* close button (x) */
 .archive-close {
     display: grid;
     place-items: center;
@@ -89,6 +98,7 @@
     gap: 10px;
     padding: 14px 18px;
 }
+/* one tile: label on top, number below */
 .archive-tile {
     padding: 10px 12px;
     background: #0c0e12;
@@ -97,6 +107,7 @@
 }
 .archive-tile p { margin: 0; }
 .archive-tile p:first-child { color: #9ca3af; font-size: 11px; font-weight: 500; }
+/* keep numbers the same width so they don't jump */
 .archive-tile p:last-child {
     margin-top: 2px;
     font-size: 17px;
@@ -104,6 +115,7 @@
     font-variant-numeric: tabular-nums;
 }
 
+/* last check tile with the Check now button */
 .archive-check-tile {
     display: flex;
     align-items: center;
@@ -125,8 +137,10 @@
     background: rgba(255, 255, 255, 0.06);
 }
 
+/* green number for verified */
 .archive-good { color: #34d399; }
 
+/* message after restore/delete, green ok, red error */
 #archive-panel-status {
     margin: 0 18px;
     font-size: 12.5px;
@@ -136,6 +150,7 @@
 #archive-panel-status.archive-status-error { color: #fca5a5; }
 
 /* Let the archive rows scroll independently of the header. */
+/* only the list scrolls */
 .archive-list {
     overflow-y: auto;
     border-top: 1px solid rgba(255, 255, 255, 0.06);
@@ -149,6 +164,7 @@
     padding: 12px 18px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
+/* file type box on the left (DOCX, TXT...) */
 .archive-type {
     flex: 0 0 40px;
     height: 40px;
@@ -163,11 +179,13 @@
     font-weight: 700;
     letter-spacing: 0.04em;
 }
+/* red when the copy changed or is missing */
 .archive-type-problem {
     border-color: color-mix(in srgb, #ef4444 45%, transparent);
     color: #fca5a5;
 }
 
+/* name, size, date. long names wrap here */
 .archive-details { flex: 1; min-width: 0; }
 /* Wrap the name and status badge together on narrow windows. */
 .archive-name-line {
@@ -188,6 +206,7 @@
     font-size: 12px;
     font-variant-numeric: tabular-nums;
 }
+/* locked until / deletes on line */
 .archive-lock {
     margin: 3px 0 0;
     color: #6b7280;
@@ -205,18 +224,22 @@
     font-weight: 600;
     white-space: nowrap;
 }
+/* green = verified */
 .archive-badge-good {
     background: color-mix(in srgb, #10b981 16%, transparent);
     color: #34d399;
 }
+/* blue = just info */
 .archive-badge-info {
     background: color-mix(in srgb, #3b82f6 16%, transparent);
     color: #60a5fa;
 }
+/* amber = check this */
 .archive-badge-warn {
     background: color-mix(in srgb, #f59e0b 16%, transparent);
     color: #fbbf24;
 }
+/* red = problem */
 .archive-badge-bad {
     background: color-mix(in srgb, #ef4444 16%, transparent);
     color: #fca5a5;
@@ -224,6 +247,7 @@
 
 /* Restore and Delete buttons */
 .archive-actions { display: flex; gap: 8px; }
+/* Restore, blue main button */
 .archive-primary {
     height: 30px;
     padding: 0 12px;
@@ -236,6 +260,7 @@
 }
 .archive-primary:hover:not(:disabled) { background: #2563eb; }
 
+/* Delete, plain on purpose */
 .archive-delete {
     height: 30px;
     padding: 0 11px;
@@ -248,11 +273,13 @@
 }
 .archive-delete:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
 /* Make permanent deletion visually distinct during confirmation. */
+/* turns red on first click, click again to delete */
 .archive-delete-confirm {
     border-color: color-mix(in srgb, #ef4444 55%, transparent);
     color: #fca5a5;
     background: color-mix(in srgb, #ef4444 14%, #181c25);
 }
+/* locked/busy buttons look faded */
 .archive-primary:disabled,
 .archive-delete:disabled {
     background: transparent;
@@ -261,6 +288,7 @@
     cursor: default;
 }
 
+/* when the archive is empty */
 .archive-empty {
     padding: 32px 18px;
     text-align: center;
@@ -273,6 +301,7 @@
     font-weight: 600;
 }
 
+/* small window: tiles stack */
 @media (max-width: 600px) {
     .archive-summary { grid-template-columns: 1fr; }
     .archive-row { flex-wrap: wrap; }
