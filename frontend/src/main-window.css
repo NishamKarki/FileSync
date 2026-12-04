@@ -1213,7 +1213,9 @@ body.is-resizing-sidebar {
 .file-table th:nth-child(6), .file-table td:nth-child(6) { width: 92px; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* Show an empty row when no files match the filters. */
 .file-filter-empty { height: 64px !important; color: var(--text-muted) !important; text-align: center; }
-.setup-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.setup-heading-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.setup-heading-row h3 { margin: 0; flex: 1 1 auto; min-width: 0; line-height: 1.25; }
+.setup-heading-row .link-action-button { white-space: nowrap; flex-shrink: 0; padding-top: 2px; }
 .client-pairing-fields { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
 .client-pairing-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin-top: 4px; }
 .client-pairing-actions > button { flex: 1 1 0; width: auto; min-width: 0; white-space: nowrap; }

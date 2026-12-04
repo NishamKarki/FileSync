@@ -222,6 +222,10 @@ body.insights-open .dashboard-tab.active-tab {
     box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
     transition-delay: 0s;
 }
+/* Received view: the sender cards fade back, the receiver cards stay bright */
+.ins-play .ins-view-received .ins-card:not(.ins-receiver) {
+    opacity: 0.28;
+}
 .ins-tint-blue { --tint: rgba(37, 99, 235, 0.30); }
 .ins-tint-indigo { --tint: rgba(79, 70, 229, 0.30); }
 .ins-tint-red { --tint: rgba(225, 29, 72, 0.30); }
@@ -612,7 +616,62 @@ body.insights-open .dashboard-tab.active-tab {
 .ins-dot-red { background: #e11d48; box-shadow: 0 0 8px #e11d48; }
 .ins-dot-green { background: #10b981; box-shadow: 0 0 8px #10b981; }
 
-/* Show the conflict decision beside its measured check time. */
+/* conflict check: fingerprint bars that draw in, a stopwatch and the verdict */
+.ins-check {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    gap: 14px;
+}
+.ins-fingerprints {
+    flex: 1.5;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+.ins-fp-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #c7cbea;
+}
+.ins-fp-bars {
+    height: 22px;
+    padding: 4px 6px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.24);
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+}
+.ins-fp-bars i {
+    flex: 1;
+    border-radius: 1px;
+    opacity: 0.1;
+    transition: opacity 0.2s;
+    transition-delay: var(--d, 0ms);
+}
+.ins-play .ins-fp-bars i {
+    opacity: 1;
+}
+.ins-fp-gray { background: #8188c4; }
+.ins-fp-blue { background: #3b82f6; }
+.ins-fp-red { background: #dc2626; }
+.ins-tag {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(148, 163, 255, 0.18);
+    color: #c7cbea;
+}
+.ins-tag-green { background: rgba(16, 185, 129, 0.22); color: #34d399; }
+.ins-tag-red { background: rgba(220, 38, 38, 0.25); color: #fca5a5; }
+.ins-tag-blue { background: rgba(37, 99, 235, 0.25); color: #93c5fd; }
 .ins-check-side {
     flex: 1;
     min-width: 0;
@@ -655,6 +714,11 @@ body.insights-open .dashboard-tab.active-tab {
 .ins-play .ins-verdict {
     opacity: 1;
     transform: none;
+}
+.ins-verdict b {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.1em;
 }
 .ins-verdict-green { background: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(13, 148, 136, 0.18)); }
 .ins-verdict-red { background: linear-gradient(135deg, rgba(220, 38, 38, 0.42), rgba(225, 29, 72, 0.2)); }
@@ -727,4 +791,54 @@ body.insights-open .dashboard-tab.active-tab {
 .ins-summary-text b {
     font-size: 15px;
     color: #fff;
+}
+
+/* message that slides up when every chunk of the file changed */
+.ins-toast {
+    position: fixed;
+    right: 24px;
+    bottom: 22px;
+    z-index: 31;
+    width: 380px;
+    max-width: calc(100% - 48px);
+    box-sizing: border-box;
+    padding: 14px 16px;
+    border-radius: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: #d6d9f5;
+    background: linear-gradient(135deg, rgba(40, 20, 60, 0.97), rgba(30, 26, 70, 0.97));
+    border: 1px solid rgba(225, 29, 72, 0.6);
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55), 0 0 24px rgba(225, 29, 72, 0.3);
+    opacity: 0;
+    transform: translateY(24px);
+    pointer-events: none;
+    transition: opacity 0.4s ease, transform 0.4s ease;
+}
+.ins-toast-close {
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #fff;
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+}
+.ins-toast b {
+    font-size: 13px;
+    color: #fff;
+}
+.ins-play .ins-toast-show {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+    transition-delay: 1.4s;
 }

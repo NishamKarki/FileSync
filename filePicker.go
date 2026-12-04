@@ -464,6 +464,7 @@ func (app *App) lastSyncChunkSizes() map[string]int64 {
 					chunkSizes[fileID] = chunkSize
 				}
 			}
+			_ = rows.Err()
 		}
 	}
 	return chunkSizes
