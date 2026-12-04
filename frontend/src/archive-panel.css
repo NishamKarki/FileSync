@@ -272,13 +272,6 @@
     font-weight: 500;
 }
 .archive-delete:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
-/* Make permanent deletion visually distinct during confirmation. */
-/* turns red on first click, click again to delete */
-.archive-delete-confirm {
-    border-color: color-mix(in srgb, #ef4444 55%, transparent);
-    color: #fca5a5;
-    background: color-mix(in srgb, #ef4444 14%, #181c25);
-}
 /* locked/busy buttons look faded */
 .archive-primary:disabled,
 .archive-delete:disabled {

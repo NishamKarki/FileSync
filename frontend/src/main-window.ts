@@ -13,7 +13,9 @@ import {
     DeleteSyncedFolder,
     ListSyncedFiles,
     MoveSyncedEntry,
+    OpenSyncedFile,
     OpenSyncedFilesFolder,
+    RenameSyncedEntry,
     SaveSyncedFileToComputer,
     DiscoverDevices,
     SendFile,
@@ -27,10 +29,17 @@ import {
     SetTransferPaused,
     GetFileSyncStatuses,
     ConfigureCoordinator,
+    SwitchToClientMode,
+    DisconnectCoordinator,
+    ForgetCoordinatorRegistration,
+    ReconnectCoordinator,
     GetRegistrationStatus,
     GetRegisteredDevices,
     StartCoordinatorPairing,
+    StopCoordinator,
+    StopCoordinatorPairing,
     GetCoordinatorPairingStatus,
+    SetCoordinatorOptions,
     RemoveRegisteredDevice
 } from '../wailsjs/go/main/App';
 
@@ -52,7 +61,6 @@ import {
     Folder,
     FolderPlus,
     FolderSync,
-    MoreHorizontal,
     Network,
     Plus,
     RefreshCw,
@@ -70,6 +78,7 @@ import { setupConflictPanel } from './conflict-panel';
 // Santosh Tripathee - archive panel and settings page
 import { setupArchivePanel } from './archive-panel';
 import { setupSettingsPage } from './settings-page';
+import { showConfirmDialog, showPromptDialog, showToast } from './ui-dialog';
 import {
     type SystemLogLevel,
     appendActivityFeedEntry,
@@ -125,7 +134,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                 </div>
             </details>
             <section class="local-node-card" aria-label="Open this device's connection settings" role="button" tabindex="0">
-                <span class="local-node-label">LOCAL NODE</span>
+                <span class="local-node-label">THIS DEVICE</span>
                 <strong id="sidebar-device-name">Loading device...</strong>
                 <span id="sidebar-device-address">Checking connection...</span>
                 <span id="sidebar-role" class="role-badge">Client</span>
@@ -239,7 +248,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                                     <th>Status</th>
                                     <th>Size</th>
                                     <th>Modified</th>
-                                    <th><span class="sr-only">File actions</span></th>
+                                    <th>Chunk Size</th>
                                 </tr>
                             </thead>
                             <tbody id="synced-file-list"></tbody>
@@ -281,7 +290,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                         <p id="sync-destination-status" role="status">Choose an online destination.</p>
                     </div>
                     <label class="auto-sync-toggle">
-                        <input id="auto-sync-toggle" type="checkbox">
+                        <input id="auto-sync-toggle" type="checkbox" disabled>
                         <span>Auto-sync on change</span>
                     </label>
                     <div class="destination-controls">
@@ -332,58 +341,113 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                     </div>
                     <details id="transfer-queue" class="transfer-queue" hidden>
                         <summary><span id="transfer-queue-count">Queue</span></summary>
-                        <ul id="transfer-queue-list"></ul>
+                        <ul id="transfer-queue-list" tabindex="0" aria-label="Recent and queued transfers"></ul>
                     </details>
                 </section>
             </main>
             <main id="connections-panel" class="app-tab-panel" aria-labelledby="connections-tab" hidden>
                 <div class="connections-heading">
-                    <p>Configure this node, pair clients, and manage registered devices on your local network.</p>
+                    <p>Configure this device, pair clients, and manage registered devices on your local network.</p>
                 </div>
                 <div class="connection-panel">
-                    <fieldset class="role-options">
-                        <legend>Node role</legend>
-                        <label class="role-card">
-                            <input type="radio" id="coordinator-mode" name="device-role">
-                            <span><strong>Coordinator</strong><small>Manages device registry, pairing window, and chunk inventory.</small></span>
-                        </label>
-                        <label class="role-card">
-                            <input type="radio" id="client-mode" name="device-role" checked>
-                            <span><strong>Client</strong><small>Pairs with a coordinator using mutual TLS certificates.</small></span>
-                        </label>
-                    </fieldset>
+                    <div id="role-selector-bar" class="role-selector-bar">
+                        <div class="role-selector-copy">
+                            <div class="role-selector-title-row">
+                                <label for="node-role-select">Device role</label>
+                                <span id="node-role-badge" class="role-badge">Select a role</span>
+                            </div>
+                            <span id="node-role-hint" class="role-selector-hint">Choose Client to pair with a coordinator, or Coordinator to host a sync group.</span>
+                        </div>
+                        <select id="node-role-select" aria-label="Device role">
+                            <option value="" selected>Select a role...</option>
+                            <option value="client">Client</option>
+                            <option value="coordinator">Coordinator</option>
+                        </select>
+                    </div>
                     <div class="setup-column">
                         <div id="client-connection-controls" class="setup-card">
                             <div class="setup-heading">
-                                <h3>Connect to a coordinator</h3>
-                                <p>Discover a coordinator on your LAN or enter its address.</p>
-                            </div>
-                            <div class="field-group">
-                                <label for="coordinator-address">Coordinator address</label>
-                                <input id="coordinator-address" placeholder="192.168.1.10:8080" autocomplete="off">
+                                <div class="setup-heading-row">
+                                    <h3>Connect to a coordinator</h3>
+                                    <button id="change-coordinator-button" class="link-action-button" type="button" hidden>← Return</button>
+                                </div>
+                                <p>Find a coordinator on your LAN to enter a pairing code.</p>
                             </div>
                             <button id="find-coordinator-button" class="btn-secondary" type="button">
                                 <span id="search-coord-icon" class="icon-slot-16"></span>
                                 <span>Find Coordinator</span>
                             </button>
                             <div id="coordinator-search-results" aria-live="polite"></div>
-                            <div class="field-group">
-                                <label id="pairing-code-label" for="pairing-code">Six-digit pairing code</label>
-                                <input id="pairing-code" maxlength="6" inputmode="numeric" placeholder="000 000" autocomplete="one-time-code">
+                            <button id="toggle-manual-coordinator-button" class="link-action-button" type="button">Enter address manually</button>
+                            <div id="client-pairing-fields" class="client-pairing-fields" hidden>
+                                <div class="field-group">
+                                    <label for="coordinator-address">Coordinator address</label>
+                                    <input id="coordinator-address" placeholder="192.168.1.10:8080" autocomplete="off">
+                                </div>
+                                <div class="field-group">
+                                    <label id="pairing-code-label" for="pairing-code">Six-digit pairing code</label>
+                                    <input id="pairing-code" maxlength="6" inputmode="numeric" placeholder="000 000" autocomplete="one-time-code">
+                                </div>
+                                <p class="connection-guidance">Ask the coordinator to open a pairing window, then enter the code.</p>
+                                <div id="pairing-lockout" class="pairing-lockout" aria-live="assertive" hidden></div>
+                                <div class="client-pairing-actions">
+                                    <button id="save-coordinator-button" class="btn-primary" type="button">Connect</button>
+                                </div>
                             </div>
-                            <p class="connection-guidance">Ask the coordinator to open a pairing window, then enter the code.</p>
-                            <div id="pairing-lockout" class="pairing-lockout" aria-live="assertive" hidden></div>
                         </div>
-                        <button id="save-coordinator-button" class="btn-primary" type="button">Connect</button>
-                        <div id="coordinator-pairing-controls" class="setup-card" hidden>
+                        <div id="client-connected-panel" class="setup-card" hidden>
+                            <div class="setup-heading">
+                                <h3 id="client-connected-title">Connected to coordinator</h3>
+                                <p id="client-connected-subtitle">This device is paired and ready to sync.</p>
+                            </div>
+                            <div id="client-connected-details"></div>
+                            <div class="client-connected-actions">
+                                <button id="reconnect-coordinator-button" class="btn-primary" type="button" hidden>Reconnect</button>
+                                <button id="disconnect-coordinator-button" class="btn-secondary" type="button">Disconnect</button>
+                                <button id="connected-change-coordinator-button" class="btn-secondary" type="button" title="Switch to a different coordinator">Switch</button>
+                                <button id="forget-registration-button" class="btn-danger-outline" type="button" title="Forget saved registration data">Forget</button>
+                            </div>
+                        </div>
+                        <div id="coordinator-start-card" class="setup-card coordinator-start-card" hidden>
+                            <div class="setup-heading">
+                                <h3>Coordinator setup</h3>
+                            </div>
+                            <div class="coordinator-start-body">
+                                <div class="field-group">
+                                    <label>Address</label>
+                                    <div class="copy-address-row">
+                                        <code id="coordinator-address-preview">Detecting...</code>
+                                        <button id="copy-coordinator-address-button" class="btn-secondary" type="button">Copy</button>
+                                    </div>
+                                </div>
+                                <div class="field-group">
+                                    <label for="coordinator-custom-name">Name</label>
+                                    <input id="coordinator-custom-name" maxlength="80" placeholder="RabindraPC" autocomplete="off">
+                                </div>
+                                <label class="coordinator-checkbox-row">
+                                    <input id="coordinator-discoverable" type="checkbox" checked>
+                                    <span>Discoverable on LAN</span>
+                                </label>
+                                <label class="coordinator-checkbox-row">
+                                    <input id="coordinator-auto-pair" type="checkbox">
+                                    <span>Auto-open pairing code on start</span>
+                                </label>
+                            </div>
+                        </div>
+                        <div id="coordinator-pairing-controls" class="setup-card coordinator-pairing-card" hidden>
                             <div class="setup-heading">
                                 <h3>Pairing / Add Clients</h3>
                                 <p>Open a 2-minute window so one or more devices can pair with this code.</p>
                             </div>
-                            <button id="start-pairing-button" class="btn-secondary" type="button">Allow New Devices for 2 Minutes</button>
+                            <button id="start-pairing-button" class="btn-primary" type="button">Allow New Devices for 2 Minutes</button>
                             <div id="pairing-status" class="pairing-code-card" aria-live="polite">
                                 <strong id="pairing-code-display">Pairing closed</strong>
                                 <span id="pairing-countdown">Create a code when clients are ready.</span>
+                            </div>
+                            <button id="stop-pairing-button" class="coordinator-stop-pairing-btn is-hidden-slot" type="button" disabled>Stop Code</button>
+                            <div class="coordinator-session-footer">
+                                <span class="coordinator-session-label">Coordinator session</span>
+                                <button id="stop-coordinator-button" class="btn-danger-outline" type="button">End Coordinator Session</button>
                             </div>
                         </div>
                     </div>
@@ -396,15 +460,15 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                 <section class="registered-devices-section">
                     <div class="registered-devices-heading">
                         <div>
-                            <h3>Registered devices</h3>
-                            <p>Select an online peer as your sync target. <span id="registered-devices-status" class="registered-devices-status"></span></p>
+                            <h3 id="registered-devices-heading">Registered devices</h3>
+                            <p>Choose your sync destination in Sync Workspace. <span id="registered-devices-status" class="registered-devices-status"></span></p>
                         </div>
                         <button id="registered-devices-button" class="btn-secondary refresh-button" type="button">
                             <span id="refresh-devices-icon" class="icon-slot-16 refresh-icon"></span>
                             <span class="refresh-label">Refresh</span>
                         </button>
                     </div>
-                    <div id="connected-devices">
+                    <div id="connected-devices" role="region" aria-labelledby="registered-devices-heading">
                         <p>Registered devices will appear after coordinator setup.</p>
                     </div>
                 </section>
@@ -516,16 +580,13 @@ document.getElementById('open-connections-button')?.addEventListener('click', ()
 function openLocalNodeSettings() {
     // Show the Connections view before locating its role selector.
     showDashboardTab('connections');
-    // Choose the role reported by the backend instead of a pending unsaved UI selection.
-    const roleInput = document.querySelector<HTMLInputElement>(ownDeviceIsCoordinator ? '#coordinator-mode' : '#client-mode');
-    // Find the selected role's card so it can be brought into view.
-    const roleCard = roleInput?.closest<HTMLElement>('.role-card');
-    // Scroll the selected role into view and briefly highlight it for orientation.
+    const roleSelect = document.querySelector<HTMLSelectElement>('#node-role-select');
+    const roleBar = roleSelect?.closest<HTMLElement>('.role-selector-bar');
     window.requestAnimationFrame(() => {
-        roleCard?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        roleCard?.classList.add('role-card-target');
-        roleInput?.focus({ preventScroll: true });
-        window.setTimeout(() => roleCard?.classList.remove('role-card-target'), 1400);
+        roleBar?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        roleBar?.classList.add('role-card-target');
+        roleSelect?.focus({ preventScroll: true });
+        window.setTimeout(() => roleBar?.classList.remove('role-card-target'), 1400);
     });
 }
 
@@ -635,6 +696,10 @@ let lastLoggedRegistrationState = '';
 let latestRegisteredDevices: ListedDevice[] = [];
 let registrationRetryUntil = 0;
 let localRegistrationIsReady = false;
+let clientPairingFieldsOpen = false;
+let latestRegistrationState = 'not-configured';
+let latestCoordinatorAddress = '';
+let latestDiscoverable = true;
 
 type ListedDevice = { id: string; name: string; ip: string; port: number; online: boolean; lastSeen?: string; coordinator?: boolean };
 
@@ -658,12 +723,9 @@ function selectSyncDestination(selectedValue: string) {
         if (destinationStatusElement) {
             destinationStatusElement.textContent = `Selected: All online peers (${onlinePeerCount})`;
         }
-        document.querySelectorAll<HTMLElement>('#connected-devices .device').forEach(deviceCard => {
-            deviceCard.classList.remove('selected-device');
-        });
         renderPeerPicker(latestRegisteredDevices);
         updateTransferActionAvailability();
-        void syncAutoSyncSetting();
+        if (autoSyncCheckbox?.checked) void syncAutoSyncSetting();
         return;
     }
     // Find the chosen peer only if it is still online.
@@ -676,12 +738,9 @@ function selectSyncDestination(selectedValue: string) {
             ? `Selected: ${selectedDevice.name || 'Unknown device'} (${selectedDeviceAddress})`
             : 'Choose an online destination.';
     }
-    document.querySelectorAll<HTMLElement>('#connected-devices .device').forEach(deviceCard => {
-        deviceCard.classList.toggle('selected-device', deviceCard.dataset.deviceId === selectedDeviceID);
-    });
     renderPeerPicker(latestRegisteredDevices);
     updateTransferActionAvailability();
-    void syncAutoSyncSetting();
+    if (autoSyncCheckbox?.checked) void syncAutoSyncSetting();
 }
 
 // Rabindra Neupane
@@ -857,6 +916,43 @@ function formatLastSeen(lastSeen: string): string {
     }).format(dt);
 }
 
+// Find the scroll area and keep three complete registered device cards in view.
+const registeredDeviceList = document.getElementById('connected-devices');
+const registeredDeviceListObserver = new ResizeObserver(sizeRegisteredDeviceList);
+window.addEventListener('beforeunload', () => registeredDeviceListObserver.disconnect());
+
+// Measure complete cards, including any wrapped details and coordinator controls.
+function sizeRegisteredDeviceList() {
+    if (!registeredDeviceList) return;
+
+    // Leave short lists at their natural height.
+    const devices = registeredDeviceList.children;
+    const hasOverflow = devices.length > 3;
+    registeredDeviceList.tabIndex = hasOverflow ? 0 : -1;
+    if (!hasOverflow) {
+        registeredDeviceList.style.maxHeight = '';
+        return;
+    }
+    if (registeredDeviceList.clientWidth === 0) return;
+
+    // Add the current scroll position so the cap stays fixed when the user scrolls.
+    const thirdCardBottom = devices[2].getBoundingClientRect().bottom;
+    const listTop = registeredDeviceList.getBoundingClientRect().top;
+    const visibleHeight = thirdCardBottom - listTop + registeredDeviceList.scrollTop;
+    registeredDeviceList.style.maxHeight = `${Math.ceil(visibleHeight)}px`;
+}
+
+// Measure new cards after a refresh and watch for layout changes.
+function observeRegisteredDeviceList() {
+    if (!registeredDeviceList) return;
+    registeredDeviceListObserver.disconnect();
+    registeredDeviceListObserver.observe(registeredDeviceList);
+    for (const device of Array.from(registeredDeviceList.children).slice(0, 3)) {
+        registeredDeviceListObserver.observe(device);
+    }
+    sizeRegisteredDeviceList();
+}
+
 // Rabindra Neupane
 // Renders discovered coordinators or registered peer cards in the Connections tab.
 function renderDevices(devices: ListedDevice[]) {
@@ -865,9 +961,8 @@ function renderDevices(devices: ListedDevice[]) {
     // Find the list corresponding to discovery or registered devices.
     const devicesContainer = document.getElementById(containerID);
     if (!devicesContainer) return;
-    // Remember the selection before rebuilding the device cards.
-    const previousSelectedAddress = selectedDeviceAddress;
-    if (!showingDiscovery) selectedDeviceAddress = null;
+    // Keep the scroll position when refreshing the registered list.
+    const previousScrollTop = devicesContainer.scrollTop;
     devicesContainer.replaceChildren();
     // Hide this device and list online peers before offline ones.
     const peerDevices = devices
@@ -876,39 +971,39 @@ function renderDevices(devices: ListedDevice[]) {
     if (peerDevices.length === 0) {
         if (!showingDiscovery) renderSyncDestinations([]);
         devicesContainer.textContent = showingDiscovery ? 'No coordinator found. Start one on another computer or enter its address manually.' : 'No other registered devices yet.';
+        if (!showingDiscovery) observeRegisteredDeviceList();
         return;
     }
     // Render a device card for each peer in the current list.
     for (const peerDevice of peerDevices) {
         // Format the network endpoint for this device.
         const deviceAddress = listedDeviceAddress(peerDevice);
-        // Create the action for choosing this device.
-        const deviceButton = document.createElement('button');
-        deviceButton.type = 'button';
-        deviceButton.className = 'device';
-        deviceButton.dataset.deviceId = peerDevice.id;
-        deviceButton.disabled = !peerDevice.online;
-        if (peerDevice.lastSeen) deviceButton.title = `Last seen: ${formatLastSeen(peerDevice.lastSeen)}\nDevice ID: ${peerDevice.id}`;
+        // Keep discovered coordinators clickable so clients can choose where to pair.
+        const tooltip = peerDevice.lastSeen ? `Last seen: ${formatLastSeen(peerDevice.lastSeen)}\nDevice ID: ${peerDevice.id}` : '';
         if (showingDiscovery) {
+            const deviceButton = document.createElement('button');
+            deviceButton.type = 'button';
+            deviceButton.className = 'device';
+            deviceButton.disabled = !peerDevice.online;
+            if (tooltip) deviceButton.title = tooltip;
             appendDetailRows(deviceButton, [
                 ['Coordinator', peerDevice.name || 'Unknown device'],
                 ['Address', deviceAddress],
                 ['Status', 'Available — click to select']
             ]);
             deviceButton.addEventListener('click', () => {
-                // Find the coordinator role control before selecting Client.
-                const coordinatorModeCheckbox = document.querySelector<HTMLInputElement>('#coordinator-mode');
-                // Find the client role control for the selected coordinator.
-                const clientModeCheckbox = document.querySelector<HTMLInputElement>('#client-mode');
+                const roleSelect = document.querySelector<HTMLSelectElement>('#node-role-select');
                 // Find the address field to fill with this discovery result.
                 const coordinatorAddressInput = document.querySelector<HTMLInputElement>('#coordinator-address');
-                if (!coordinatorModeCheckbox || !coordinatorAddressInput) return;
-                coordinatorModeCheckbox.checked = false;
-                if (clientModeCheckbox) clientModeCheckbox.checked = true;
+                if (!roleSelect || !coordinatorAddressInput) return;
+                roleSelect.value = 'client';
                 coordinatorAddressInput.disabled = false;
                 coordinatorAddressInput.value = deviceAddress;
+                clientPairingFieldsOpen = true;
                 registrationSettingsEdited = true;
                 updateCoordinatorSecurityControls(false);
+                const pairingCodeField = document.querySelector<HTMLInputElement>('#pairing-code');
+                pairingCodeField?.focus();
                 // Find where to prompt the user to finish connecting.
                 const registrationStatusElement = document.getElementById('registration-status');
                 if (registrationStatusElement) registrationStatusElement.textContent = 'Coordinator selected. Enter its pairing code and click Connect.';
@@ -916,34 +1011,23 @@ function renderDevices(devices: ListedDevice[]) {
             devicesContainer.appendChild(deviceButton);
             continue;
         }
-        appendDetailRows(deviceButton, [
+        // Show registered peers as information cards. The workspace picker sets the sync destination.
+        const deviceCard = document.createElement('div');
+        deviceCard.className = 'registered-device-card';
+        // Shade offline peers while keeping their details and management action available.
+        deviceCard.classList.toggle('is-offline', !peerDevice.online);
+        if (tooltip) deviceCard.title = tooltip;
+        appendDetailRows(deviceCard, [
             ['Device name', peerDevice.name || 'Unknown device'],
             ['Device ID', peerDevice.id || 'Not assigned'],
             ['Address', deviceAddress],
             ['Status', peerDevice.online ? 'Online' : 'Offline'],
             ['Role', peerDevice.coordinator ? 'Coordinator' : 'Client']
         ]);
-        // Check whether this device matches the current sync selection.
-        const isDeviceSelected = selectedDeviceID ? peerDevice.id === selectedDeviceID : deviceAddress === previousSelectedAddress;
-        if (isDeviceSelected && peerDevice.online) {
-            selectedDeviceAddress = deviceAddress;
-            deviceButton.classList.add('selected-device');
-        }
-        deviceButton.addEventListener('click', () => {
-            if (!peerDevice.online) return;
-            // Toggle off the destination if the user selects the same device again.
-            const deselectingDevice = selectedDeviceID === peerDevice.id;
-            selectedDeviceID = deselectingDevice ? null : (peerDevice.id || null);
-            selectedDeviceAddress = deselectingDevice ? null : deviceAddress;
-            devicesContainer.querySelectorAll('.device').forEach(deviceElement => deviceElement.classList.remove('selected-device'));
-            if (!deselectingDevice) deviceButton.classList.add('selected-device');
-            renderSyncDestinations(peerDevices);
-            void syncAutoSyncSetting();
-        });
         // Group the registered device card and its management actions.
         const deviceEntry = document.createElement('div');
         deviceEntry.className = 'device-entry';
-        deviceEntry.appendChild(deviceButton);
+        deviceEntry.appendChild(deviceCard);
         if (ownDeviceIsCoordinator && !peerDevice.coordinator) {
             // Create the action that revokes this peer's registration.
             const removeButton = document.createElement('button');
@@ -951,7 +1035,13 @@ function renderDevices(devices: ListedDevice[]) {
             removeButton.className = 'remove-device-button';
             removeButton.append(createLucideIcon(Trash2, { size: 13 }), document.createTextNode('Remove device'));
             removeButton.addEventListener('click', async () => {
-                if (!window.confirm(`Remove ${peerDevice.name || 'this device'} from the coordinator?`)) return;
+                const confirmed = await showConfirmDialog({
+                    title: 'Remove Registered Device?',
+                    message: `Remove ${peerDevice.name || 'this device'} from the coordinator? It will need a new pairing code to reconnect.`,
+                    confirmLabel: 'Remove Device',
+                    variant: 'danger',
+                });
+                if (!confirmed) return;
                 removeButton.disabled = true;
                 try {
                     await RemoveRegisteredDevice(peerDevice.id);
@@ -961,7 +1051,7 @@ function renderDevices(devices: ListedDevice[]) {
                     }
                     await refreshRegistration();
                 } catch (removalError) {
-                    window.alert(`Cannot remove device: ${removalError}`);
+                    showToast({ title: 'Cannot remove device', message: String(removalError), variant: 'error' });
                     removeButton.disabled = false;
                 }
             });
@@ -969,7 +1059,12 @@ function renderDevices(devices: ListedDevice[]) {
         }
         devicesContainer.appendChild(deviceEntry);
     }
-    if (!showingDiscovery) renderSyncDestinations(peerDevices);
+    if (!showingDiscovery) {
+        // Measure the new cards before restoring the list's position.
+        observeRegisteredDeviceList();
+        devicesContainer.scrollTop = previousScrollTop;
+        renderSyncDestinations(peerDevices);
+    }
 }
 
 // Rabindra Neupane
@@ -1107,13 +1202,24 @@ function renderRegistrationStatus(
         'reconnecting': registrationStatus.retryInSeconds > 0
             ? `Coordinator unavailable — retrying in ${registrationStatus.retryInSeconds} seconds`
             : 'Coordinator unavailable — retrying',
-        'revoked': 'Registration removed — pair this device again'
+        'revoked': 'Registration removed — pair this device again',
+        'disconnected': 'Disconnected — registration data kept',
+        'reconnect-failed': 'Reconnecting failed — coordinator unreachable'
     };
+    const selectedRoleValue = document.querySelector<HTMLSelectElement>('#node-role-select')?.value ?? '';
+    const roleSelected = selectedRoleValue === 'client' || selectedRoleValue === 'coordinator';
+    const displayRole = !roleSelected && registrationStatus.state === 'not-configured'
+        ? 'Not selected'
+        : registrationStatus.coordinator
+            ? 'Coordinator'
+            : 'Client';
     // Choose the display message for the current registration state.
-    const statusLabel = stateMessages[registrationStatus.state]
-        ?? (registrationStatus.lastError ? friendlyConnectionError(registrationStatus.lastError) : 'Connecting');
+    const statusLabel = !roleSelected && registrationStatus.state === 'not-configured'
+        ? 'Select a role to continue'
+        : stateMessages[registrationStatus.state]
+            ?? (registrationStatus.lastError ? friendlyConnectionError(registrationStatus.lastError) : 'Connecting');
     appendDetailRows(registrationContainer, [
-        ['Role', registrationStatus.coordinator ? 'Coordinator' : 'Client'],
+        ['Role', displayRole],
         ['Device name', registrationStatus.deviceName || 'Unknown device'],
         ['Coordinator', registrationStatus.coordinator ? registrationStatus.coordinatorAddress || 'This device' : registrationStatus.coordinatorAddress || 'Not selected'],
         ['Status', statusLabel],
@@ -1124,7 +1230,13 @@ function renderRegistrationStatus(
     const connectionHelpContainer = document.getElementById('connection-help');
     if (connectionHelpContainer) {
         connectionHelpContainer.replaceChildren();
-        if (!registrationStatus.registered && registrationStatus.lastError) {
+        const showRetryHelp = !registrationStatus.registered
+            && registrationStatus.configured
+            && registrationStatus.state !== 'not-configured'
+            && registrationStatus.state !== 'disconnected'
+            && registrationStatus.state !== 'reconnect-failed'
+            && Boolean(registrationStatus.lastError);
+        if (showRetryHelp) {
             // Create the message that gives the registration retry countdown.
             const retryMessage = document.createElement('p');
             retryMessage.id = 'registration-retry-message';
@@ -1198,6 +1310,9 @@ async function refreshRegistration() {
         ownDeviceAddress = registrationStatus.localAddress;
         ownDeviceIsCoordinator = registrationStatus.coordinator;
         localRegistrationIsReady = registrationStatus.registered;
+        latestRegistrationState = registrationStatus.state || 'not-configured';
+        latestCoordinatorAddress = registrationStatus.coordinatorAddress || '';
+        latestDiscoverable = (registrationStatus as { discoverable?: boolean }).discoverable ?? true;
 
         // Log registration only when its meaningful state changes, not on every five-second refresh.
         const registrationStateKey = [
@@ -1235,22 +1350,25 @@ async function refreshRegistration() {
             connectionDot.classList.toggle('status-attention', !registrationStatus.registered && registrationStatus.configured);
         }
 
-        // Find the saved coordinator role control.
-        const coordinatorModeCheckbox = document.querySelector<HTMLInputElement>('#coordinator-mode');
-        // Find the saved client role control.
-        const clientModeCheckbox = document.querySelector<HTMLInputElement>('#client-mode');
+        const roleSelect = document.querySelector<HTMLSelectElement>('#node-role-select');
         // Find the address field used for the client role.
         const coordinatorAddressInput = document.querySelector<HTMLInputElement>('#coordinator-address');
-        if (!registrationSettingsLoaded && !registrationSettingsEdited && coordinatorModeCheckbox && coordinatorAddressInput) {
-            coordinatorModeCheckbox.checked = registrationStatus.coordinator;
-            if (clientModeCheckbox) clientModeCheckbox.checked = !registrationStatus.coordinator;
+        if (!registrationSettingsLoaded && !registrationSettingsEdited && roleSelect && coordinatorAddressInput) {
+            const hasSavedOrActiveRole = registrationStatus.coordinator
+                || registrationStatus.configured
+                || registrationStatus.registered
+                || (registrationStatus.state && registrationStatus.state !== 'not-configured');
+            roleSelect.value = hasSavedOrActiveRole
+                ? (registrationStatus.coordinator ? 'coordinator' : 'client')
+                : '';
             coordinatorAddressInput.value = '';
-            coordinatorAddressInput.disabled = coordinatorModeCheckbox.checked;
+            coordinatorAddressInput.disabled = registrationStatus.coordinator;
         }
         // Keep the pending role visible while the user edits connection settings.
+        const selectedRoleValue = roleSelect?.value || '';
         const displayedCoordinatorMode = registrationSettingsEdited
-            ? (coordinatorModeCheckbox?.checked ?? registrationStatus.coordinator)
-            : registrationStatus.coordinator;
+            ? (selectedRoleValue === 'coordinator')
+            : (selectedRoleValue === 'coordinator' || registrationStatus.coordinator);
         updateCoordinatorSecurityControls(displayedCoordinatorMode);
         registrationSettingsLoaded = true;
         if (registrationStatusLabel) {
@@ -1289,6 +1407,7 @@ async function refreshRegistration() {
                 devicesContainer.textContent = isLocalRegistrationError(registrationError)
                     ? 'Registered devices are unavailable because local registration failed to start.'
                     : 'Coordinator unavailable. Registration will retry automatically.';
+                observeRegisteredDeviceList();
             }
         }
         updateTransferActionAvailability();
@@ -1298,10 +1417,9 @@ async function refreshRegistration() {
     }
 }
 
-// Find the control that switches this device to Coordinator.
-const coordinatorModeInput = document.querySelector<HTMLInputElement>('#coordinator-mode');
-// Find the control that switches this device to Client.
-const clientModeInput = document.querySelector<HTMLInputElement>('#client-mode');
+// Role selector dropdown in Connections.
+const nodeRoleSelect = document.querySelector<HTMLSelectElement>('#node-role-select');
+const isCoordinatorRoleSelected = () => nodeRoleSelect?.value === 'coordinator';
 // Find the address input used to connect to a coordinator.
 const coordinatorAddressInput = document.querySelector<HTMLInputElement>('#coordinator-address');
 // Find the field where clients enter the pairing code.
@@ -1317,7 +1435,7 @@ function renderPairingLockout() {
     // Find the banner that shows when pairing can be tried again.
     const lockoutBanner = document.getElementById('pairing-lockout');
     // Apply client lockout rules only while the Client role is selected.
-    const clientSelected = clientModeInput?.checked ?? false;
+    const clientSelected = !isCoordinatorRoleSelected();
     // Compute the lockout from its deadline so ticks cannot drift.
     const remainingSeconds = Math.max(0, Math.ceil((pairingBlockedUntil - Date.now()) / 1000));
     // Keep pairing disabled while a client lockout is still active.
@@ -1384,9 +1502,21 @@ function showConnectionHelp(connectionError: unknown) {
 // Rabindra Neupane
 // Previews the selected device role in the status card before changes are saved.
 function showPendingRole(isCoordinator: boolean) {
-    if (!registrationSettingsEdited) return;
-    // Find the status card to display the pending role immediately.
+    const selectedRoleValue = nodeRoleSelect?.value ?? '';
     const registrationStatusContainer = document.getElementById('registration-status');
+    if (!selectedRoleValue && !ownDeviceIsCoordinator && !localRegistrationIsReady) {
+        if (registrationStatusContainer) {
+            appendDetailRows(registrationStatusContainer, [
+                ['Role', 'Not selected'],
+                ['Device name', ownDeviceName || 'Unknown device'],
+                ['Coordinator', 'Not selected'],
+                ['Status', 'Select a role to continue'],
+                ['Device ID', ownDeviceID || 'Not assigned']
+            ]);
+        }
+        return;
+    }
+    if (!registrationSettingsEdited) return;
     if (!registrationStatusContainer) return;
 
     // Convert the selected role to its readable name.
@@ -1408,21 +1538,162 @@ function showPendingRole(isCoordinator: boolean) {
 // Toggles client vs coordinator controls whenever the user switches node role.
 function updateCoordinatorSecurityControls(isCoordinator: boolean) {
     // Find the controls for connecting to another coordinator.
+    const selectedRole = nodeRoleSelect?.value ?? '';
+    const roleChosen = selectedRole === 'client' || selectedRole === 'coordinator';
     const clientControls = document.getElementById('client-connection-controls');
+    const clientPairingFields = document.getElementById('client-pairing-fields');
+    const toggleManualButton = document.getElementById('toggle-manual-coordinator-button');
+    const returnToFindButton = document.getElementById('change-coordinator-button');
+    const clientConnectedPanel = document.getElementById('client-connected-panel');
+    const clientConnectedTitle = document.getElementById('client-connected-title');
+    const clientConnectedSubtitle = document.getElementById('client-connected-subtitle');
+    const clientConnectedDetails = document.getElementById('client-connected-details');
+    const disconnectButton = document.querySelector<HTMLButtonElement>('#disconnect-coordinator-button');
+    const reconnectButton = document.querySelector<HTMLButtonElement>('#reconnect-coordinator-button');
+    const coordinatorStartCard = document.getElementById('coordinator-start-card');
     // Find the controls for pairing clients with this coordinator.
     const coordinatorControls = document.getElementById('coordinator-pairing-controls');
     // Show pairing controls only when the coordinator role is already running.
-    const coordinatorStarted = isCoordinator && ownDeviceIsCoordinator && !registrationSettingsEdited;
-    if (clientControls) clientControls.hidden = isCoordinator;
+    const coordinatorStarted = roleChosen && isCoordinator && ownDeviceIsCoordinator && !registrationSettingsEdited;
+    const clientHasSavedIdentity = Boolean(ownDeviceID) && Boolean(latestCoordinatorAddress);
+    const clientConnectedView = roleChosen && !isCoordinator && !registrationSettingsEdited && (
+        latestRegistrationState === 'registered'
+        || latestRegistrationState === 'disconnected'
+        || (clientHasSavedIdentity && (
+            latestRegistrationState === 'registering'
+            || latestRegistrationState === 'reconnecting'
+            || latestRegistrationState === 'reconnect-failed'
+        ))
+    );
+    const showPairingFields = roleChosen && !isCoordinator && !clientConnectedView && (
+        clientPairingFieldsOpen
+        || Boolean(coordinatorAddressInput?.value.trim())
+        || ['pairing-required', 'registering', 'reconnecting'].includes(latestRegistrationState)
+    );
+
+    const setupColumn = document.querySelector<HTMLElement>('.setup-column');
+    const connectionSummary = document.querySelector<HTMLElement>('.connection-summary');
+    const registeredDevicesSection = document.querySelector<HTMLElement>('.registered-devices-section');
+    if (setupColumn) setupColumn.hidden = !roleChosen;
+    if (connectionSummary) connectionSummary.hidden = !roleChosen;
+    if (registeredDevicesSection) registeredDevicesSection.hidden = !roleChosen;
+    if (clientControls) clientControls.hidden = !roleChosen || isCoordinator || clientConnectedView;
+    const findCoordinatorButton = document.getElementById('find-coordinator-button');
+    const coordinatorSearchResults = document.getElementById('coordinator-search-results');
+    if (findCoordinatorButton) findCoordinatorButton.hidden = showPairingFields;
+    if (coordinatorSearchResults) coordinatorSearchResults.hidden = showPairingFields;
+    if (clientPairingFields) clientPairingFields.hidden = !showPairingFields;
+    if (toggleManualButton) toggleManualButton.hidden = showPairingFields;
+    if (returnToFindButton) returnToFindButton.hidden = !showPairingFields;
+    if (clientConnectedPanel) clientConnectedPanel.hidden = !clientConnectedView;
+    if (coordinatorStartCard) coordinatorStartCard.hidden = !roleChosen || !isCoordinator || coordinatorStarted;
     if (coordinatorControls) coordinatorControls.hidden = !coordinatorStarted;
-    if (coordinatorModeInput) coordinatorModeInput.checked = isCoordinator;
-    if (clientModeInput) clientModeInput.checked = !isCoordinator;
+    const startAddrPreview = document.getElementById('coordinator-address-preview');
+    if (startAddrPreview) startAddrPreview.textContent = ownDeviceAddress || 'Detecting...';
+    const customNameInput = document.querySelector<HTMLInputElement>('#coordinator-custom-name');
+    if (customNameInput && document.activeElement !== customNameInput && !customNameInput.dataset.userEdited) {
+        customNameInput.value = ownDeviceName || '';
+    }
+    const startDiscoverable = document.querySelector<HTMLInputElement>('#coordinator-discoverable');
+    if (startDiscoverable && !startDiscoverable.dataset.userEdited) startDiscoverable.checked = latestDiscoverable;
+    const clientLockedToCoordinator = !ownDeviceIsCoordinator && (localRegistrationIsReady || latestRegistrationState === 'registered');
+    const coordinatorLockedToSession = ownDeviceIsCoordinator;
+    const roleLocked = clientLockedToCoordinator || coordinatorLockedToSession;
+    if (nodeRoleSelect) {
+        nodeRoleSelect.value = roleChosen ? (isCoordinator ? 'coordinator' : 'client') : '';
+        nodeRoleSelect.disabled = roleLocked;
+        const coordOpt = nodeRoleSelect.querySelector<HTMLOptionElement>('option[value="coordinator"]');
+        if (coordOpt) coordOpt.disabled = clientLockedToCoordinator;
+        nodeRoleSelect.title = clientLockedToCoordinator
+            ? 'Disconnect or Forget your current coordinator before switching to Coordinator mode.'
+            : coordinatorLockedToSession
+                ? 'End Coordinator Session before switching roles.'
+                : '';
+    }
+    const roleHint = document.getElementById('node-role-hint');
+    if (roleHint) {
+        roleHint.textContent = !roleChosen
+            ? 'Choose Client to pair with a coordinator, or Coordinator to host a sync group.'
+            : clientLockedToCoordinator
+                ? 'Disconnect or Forget your current coordinator before switching to Coordinator.'
+                : coordinatorLockedToSession
+                    ? 'End Coordinator Session before switching to Client or changing role.'
+                    : isCoordinator
+                        ? 'Manages device registry, pairing window, and chunk inventory.'
+                        : 'Pairs with a coordinator using mutual TLS certificates.';
+    }
+    const roleBar = document.getElementById('role-selector-bar');
+    if (roleBar) {
+        roleBar.classList.toggle('is-coordinator', roleChosen && isCoordinator);
+        roleBar.classList.toggle('is-client', roleChosen && !isCoordinator);
+        roleBar.classList.toggle('is-locked', roleLocked);
+    }
+    const roleBadge = document.getElementById('node-role-badge');
+    if (roleBadge) {
+        roleBadge.classList.toggle('is-coordinator', roleChosen && isCoordinator);
+        roleBadge.classList.toggle('is-client', roleChosen && !isCoordinator);
+        roleBadge.textContent = !roleChosen
+            ? 'Select a role'
+            : clientLockedToCoordinator
+                ? 'Client · Locked'
+                : coordinatorLockedToSession
+                    ? 'Coordinator · Locked'
+                    : isCoordinator
+                        ? 'Coordinator'
+                        : 'Client';
+    }
     if (coordinatorAddressInput) coordinatorAddressInput.disabled = isCoordinator;
+
+    if (clientConnectedView) {
+        const isDisconnected = latestRegistrationState === 'disconnected';
+        const isReconnectFailed = latestRegistrationState === 'reconnect-failed';
+        const isReconnecting = latestRegistrationState === 'registering' || latestRegistrationState === 'reconnecting';
+        if (clientConnectedTitle) {
+            clientConnectedTitle.textContent = isDisconnected
+                ? 'Disconnected from coordinator'
+                : isReconnectFailed
+                    ? 'Reconnecting failed'
+                    : isReconnecting
+                        ? 'Reconnecting to coordinator...'
+                        : 'Connected to coordinator';
+        }
+        if (clientConnectedSubtitle) {
+            clientConnectedSubtitle.textContent = isDisconnected
+                ? 'Connection is paused. Saved registration data is intact so you can reconnect anytime.'
+                : isReconnectFailed
+                    ? 'Could not reach the coordinator after 3 attempts. Click Reconnect to try again.'
+                    : isReconnecting
+                        ? 'Connecting with your saved mTLS registration...'
+                        : 'This device is paired with mTLS and ready to sync.';
+        }
+        if (clientConnectedDetails) {
+            appendDetailRows(clientConnectedDetails, [
+                ['Coordinator', latestCoordinatorAddress || 'Unknown'],
+                ['Device ID', ownDeviceID || 'Assigned'],
+                ['Status', isDisconnected ? 'Disconnected (saved)' : isReconnectFailed ? 'Reconnecting failed' : isReconnecting ? 'Reconnecting...' : 'Connected (mTLS)'],
+            ]);
+        }
+        if (disconnectButton) {
+            disconnectButton.hidden = isDisconnected || isReconnectFailed;
+            disconnectButton.disabled = isReconnecting;
+        }
+        if (reconnectButton) {
+            reconnectButton.hidden = !(isDisconnected || isReconnectFailed);
+            reconnectButton.disabled = isReconnecting;
+        }
+    }
+
     if (saveCoordinatorButton) {
         saveCoordinatorButton.textContent = isCoordinator ? 'Start Coordinator' : 'Connect';
-        saveCoordinatorButton.hidden = coordinatorStarted;
-        if (isCoordinator && coordinatorControls) coordinatorControls.before(saveCoordinatorButton);
-        if (!isCoordinator && clientControls) clientControls.append(saveCoordinatorButton);
+        saveCoordinatorButton.hidden = isCoordinator ? (!roleChosen || coordinatorStarted) : (!roleChosen || !showPairingFields || clientConnectedView);
+        if (isCoordinator && coordinatorStartCard && saveCoordinatorButton.parentElement !== coordinatorStartCard) {
+            coordinatorStartCard.append(saveCoordinatorButton);
+        } else if (!isCoordinator) {
+            const pairingActions = document.querySelector('.client-pairing-actions');
+            if (pairingActions && saveCoordinatorButton.parentElement !== pairingActions) {
+                pairingActions.prepend(saveCoordinatorButton);
+            }
+        }
     }
     showPendingRole(isCoordinator);
 }
@@ -1434,7 +1705,14 @@ function renderPairingCountdown() {
     const pairingCodeDisplay = document.getElementById('pairing-code-display');
     // Find the label that displays when the code expires.
     const pairingCountdown = document.getElementById('pairing-countdown');
-    if (!pairingCodeDisplay || !pairingCountdown || !activePairingCode || pairingExpiresAt <= 0) return;
+    const stopPairingButton = document.querySelector<HTMLButtonElement>('#stop-pairing-button');
+    if (!pairingCodeDisplay || !pairingCountdown || !activePairingCode || pairingExpiresAt <= 0) {
+        if (stopPairingButton) {
+            stopPairingButton.classList.add('is-hidden-slot');
+            stopPairingButton.disabled = true;
+        }
+        return;
+    }
 
     // Calculate the remaining pairing time from the actual deadline.
     const remainingSeconds = Math.max(0, Math.ceil((pairingExpiresAt - Date.now()) / 1000));
@@ -1444,7 +1722,15 @@ function renderPairingCountdown() {
         pairingCountdown.textContent = 'Code expired. Create another code when the client is ready.';
         activePairingCode = '';
         pairingExpiresAt = 0;
+        if (stopPairingButton) {
+            stopPairingButton.classList.add('is-hidden-slot');
+            stopPairingButton.disabled = true;
+        }
         return;
+    }
+    if (stopPairingButton) {
+        stopPairingButton.classList.remove('is-hidden-slot');
+        stopPairingButton.disabled = false;
     }
     // Break the remaining pairing time into full minutes.
     const remainingMinutes = Math.floor(remainingSeconds / 60);
@@ -1462,6 +1748,7 @@ async function refreshPairingStatus() {
     // Find the timer text that accompanies the pairing code.
     const pairingCountdown = document.getElementById('pairing-countdown');
     if (!pairingCodeDisplay || !pairingCountdown) return;
+    const stopPairingButton = document.querySelector<HTMLButtonElement>('#stop-pairing-button');
     try {
         // Ask the coordinator service whether its pairing window is open.
         const pairingStatus = await GetCoordinatorPairingStatus();
@@ -1470,38 +1757,39 @@ async function refreshPairingStatus() {
             pairingExpiresAt = 0;
             pairingCodeDisplay.textContent = 'Pairing closed';
             pairingCountdown.textContent = 'Create a code when the client is ready.';
+            if (stopPairingButton) {
+                stopPairingButton.classList.add('is-hidden-slot');
+                stopPairingButton.disabled = true;
+            }
             return;
         }
         activePairingCode = pairingStatus.code ?? '';
         pairingExpiresAt = pairingStatus.expiresAt ? new Date(pairingStatus.expiresAt).getTime() : 0;
         renderPairingCountdown();
     } catch (pairingStatusError) {
+        if (stopPairingButton) {
+            stopPairingButton.classList.add('is-hidden-slot');
+            stopPairingButton.disabled = true;
+        }
         pairingCodeDisplay.textContent = 'Pairing unavailable';
         pairingCountdown.textContent = friendlyConnectionError(pairingStatusError);
     }
 }
-
-coordinatorModeInput?.addEventListener('change', () => {
-    registrationSettingsEdited = true;
-    updateCoordinatorSecurityControls(coordinatorModeInput.checked);
-});
 
 // Stops coordinator-only services as soon as the user intentionally selects Client.
 async function switchToClientMode() {
     // Keep the role controls stable while the backend saves the new client state.
     if (saveCoordinatorButton) saveCoordinatorButton.disabled = true;
     try {
-        // Clear the local coordinator configuration before the user chooses a remote coordinator.
-        await ConfigureCoordinator(false, '', '');
+        // Switch to Client mode while preserving any saved client pairing credentials.
+        await SwitchToClientMode();
         registrationSettingsEdited = false;
         showingDiscovery = false;
         if (pairingCodeInput) pairingCodeInput.value = '';
         // Reload Local Node and role details from the backend's confirmed state.
         await refreshRegistration();
     } catch (roleChangeError) {
-        // Restore the coordinator option when the requested role transition cannot be saved.
-        if (coordinatorModeInput) coordinatorModeInput.checked = true;
-        if (clientModeInput) clientModeInput.checked = false;
+        if (nodeRoleSelect) nodeRoleSelect.value = 'coordinator';
         updateCoordinatorSecurityControls(true);
         // Find the status card for feedback about the saved role.
         const registrationStatusLabel = document.getElementById('registration-status');
@@ -1513,11 +1801,27 @@ async function switchToClientMode() {
     }
 }
 
-clientModeInput?.addEventListener('change', () => {
+nodeRoleSelect?.addEventListener('change', () => {
+    const selected = nodeRoleSelect.value;
+    if (ownDeviceIsCoordinator && selected !== 'coordinator') {
+        nodeRoleSelect.value = 'coordinator';
+        return;
+    }
+    if (!selected) {
+        registrationSettingsEdited = false;
+        updateCoordinatorSecurityControls(false);
+        void refreshRegistration();
+        return;
+    }
+    const wantsCoordinator = selected === 'coordinator';
+    if (wantsCoordinator && !ownDeviceIsCoordinator && (localRegistrationIsReady || latestRegistrationState === 'registered')) {
+        nodeRoleSelect.value = 'client';
+        return;
+    }
     registrationSettingsEdited = true;
-    if (clientModeInput.checked && coordinatorAddressInput) coordinatorAddressInput.value = '';
-    updateCoordinatorSecurityControls(!clientModeInput.checked);
-    if (clientModeInput.checked) void switchToClientMode();
+    if (!wantsCoordinator && coordinatorAddressInput) coordinatorAddressInput.value = '';
+    updateCoordinatorSecurityControls(wantsCoordinator);
+    if (!wantsCoordinator) void switchToClientMode();
 });
 coordinatorAddressInput?.addEventListener('input', () => {
     registrationSettingsEdited = true;
@@ -1527,10 +1831,175 @@ pairingCodeInput?.addEventListener('input', () => {
     pairingCodeInput.value = pairingCodeInput.value.replace(/\D/g, '').slice(0, 6);
     registrationSettingsEdited = true;
 });
+pairingCodeInput?.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && saveCoordinatorButton && !saveCoordinatorButton.disabled && !saveCoordinatorButton.hidden) {
+        event.preventDefault();
+        saveCoordinatorButton.click();
+    }
+});
+document.getElementById('toggle-manual-coordinator-button')?.addEventListener('click', () => {
+    showingDiscovery = false;
+    coordinatorSearchRunning = false;
+    const resultsEl = document.getElementById('coordinator-search-results');
+    if (resultsEl) resultsEl.replaceChildren();
+    const findBtn = document.querySelector<HTMLButtonElement>('#find-coordinator-button');
+    if (findBtn) findBtn.disabled = false;
+    clientPairingFieldsOpen = true;
+    updateCoordinatorSecurityControls(false);
+    coordinatorAddressInput?.focus();
+});
+document.getElementById('change-coordinator-button')?.addEventListener('click', () => {
+    clientPairingFieldsOpen = false;
+    if (coordinatorAddressInput) coordinatorAddressInput.value = '';
+    if (pairingCodeInput) pairingCodeInput.value = '';
+    registrationSettingsEdited = false;
+    updateCoordinatorSecurityControls(false);
+});
+document.getElementById('disconnect-coordinator-button')?.addEventListener('click', async () => {
+    const btn = document.querySelector<HTMLButtonElement>('#disconnect-coordinator-button');
+    if (btn) btn.disabled = true;
+    try {
+        await DisconnectCoordinator();
+        registrationSettingsEdited = false;
+        await refreshRegistration();
+    } catch (disconnectError) {
+        showConnectionHelp(disconnectError);
+    } finally {
+        if (btn) btn.disabled = latestRegistrationState === 'registering' || latestRegistrationState === 'reconnecting';
+    }
+});
+document.getElementById('reconnect-coordinator-button')?.addEventListener('click', async () => {
+    const btn = document.querySelector<HTMLButtonElement>('#reconnect-coordinator-button');
+    if (btn) btn.disabled = true;
+    try {
+        await ReconnectCoordinator();
+        registrationSettingsEdited = false;
+        await refreshRegistration();
+    } catch (reconnectError) {
+        showConnectionHelp(reconnectError);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+});
+document.getElementById('connected-change-coordinator-button')?.addEventListener('click', async () => {
+    const confirmed = await showConfirmDialog({
+        title: 'Switch Coordinator?',
+        message: 'Clear your current coordinator pairing so you can choose a new one?',
+        confirmLabel: 'Switch',
+        variant: 'danger',
+    });
+    if (!confirmed) return;
+    const btn = document.querySelector<HTMLButtonElement>('#connected-change-coordinator-button');
+    if (btn) btn.disabled = true;
+    try {
+        await ForgetCoordinatorRegistration();
+        clientPairingFieldsOpen = false;
+        registrationSettingsEdited = false;
+        if (coordinatorAddressInput) coordinatorAddressInput.value = '';
+        if (pairingCodeInput) pairingCodeInput.value = '';
+        await refreshRegistration();
+    } catch (changeError) {
+        showConnectionHelp(changeError);
+    } finally {
+        if (btn) btn.disabled = latestRegistrationState === 'registering' || latestRegistrationState === 'reconnecting';
+    }
+});
+document.getElementById('forget-registration-button')?.addEventListener('click', async () => {
+    const confirmed = await showConfirmDialog({
+        title: 'Forget Registration Data?',
+        message: 'Delete saved coordinator registration and certificates? You will need a new pairing code to reconnect.',
+        confirmLabel: 'Forget',
+        variant: 'danger',
+    });
+    if (!confirmed) return;
+    const btn = document.querySelector<HTMLButtonElement>('#forget-registration-button');
+    if (btn) btn.disabled = true;
+    try {
+        await ForgetCoordinatorRegistration();
+        clientPairingFieldsOpen = false;
+        registrationSettingsEdited = false;
+        if (coordinatorAddressInput) coordinatorAddressInput.value = '';
+        if (pairingCodeInput) pairingCodeInput.value = '';
+        await refreshRegistration();
+    } catch (forgetError) {
+        showConnectionHelp(forgetError);
+    } finally {
+        if (btn) btn.disabled = latestRegistrationState === 'registering' || latestRegistrationState === 'reconnecting';
+    }
+});
+document.getElementById('stop-pairing-button')?.addEventListener('click', async () => {
+    const stopBtn = document.querySelector<HTMLButtonElement>('#stop-pairing-button');
+    if (stopBtn) stopBtn.disabled = true;
+    try {
+        await StopCoordinatorPairing();
+        await refreshPairingStatus();
+    } catch (stopError) {
+        showConnectionHelp(stopError);
+    } finally {
+        if (stopBtn) stopBtn.disabled = false;
+    }
+});
+document.getElementById('stop-coordinator-button')?.addEventListener('click', async () => {
+    const confirmed = await showConfirmDialog({
+        title: 'End Coordinator Session?',
+        message: 'Connected clients will go offline until you start the coordinator again.',
+        confirmLabel: 'End Session',
+        variant: 'danger',
+    });
+    if (!confirmed) return;
+    const stopCoordBtn = document.querySelector<HTMLButtonElement>('#stop-coordinator-button');
+    if (stopCoordBtn) stopCoordBtn.disabled = true;
+    try {
+        await StopCoordinator();
+        registrationSettingsEdited = false;
+        if (nodeRoleSelect) nodeRoleSelect.value = 'coordinator';
+        await refreshRegistration();
+    } catch (stopError) {
+        showConnectionHelp(stopError);
+    } finally {
+        if (stopCoordBtn) stopCoordBtn.disabled = false;
+    }
+});
+document.getElementById('copy-coordinator-address-button')?.addEventListener('click', async event => {
+    const button = event.currentTarget as HTMLButtonElement | null;
+    if (!ownDeviceAddress || !navigator.clipboard) return;
+    try {
+        await navigator.clipboard.writeText(ownDeviceAddress);
+        if (button) {
+            const orig = button.textContent;
+            button.textContent = 'Copied!';
+            window.setTimeout(() => { button.textContent = orig; }, 1400);
+        }
+    } catch {
+        // Ignore clipboard errors when unavailable.
+    }
+});
+document.getElementById('coordinator-custom-name')?.addEventListener('input', e => {
+    (e.currentTarget as HTMLInputElement).dataset.userEdited = '1';
+});
+document.getElementById('coordinator-discoverable')?.addEventListener('change', e => {
+    (e.currentTarget as HTMLInputElement).dataset.userEdited = '1';
+});
+
 saveCoordinatorButton?.addEventListener('click', async () => {
     saveCoordinatorButton.disabled = true;
     try {
-        await ConfigureCoordinator(coordinatorModeInput?.checked ?? false, coordinatorAddressInput?.value ?? '', pairingCodeInput?.value ?? '');
+        const wantsCoordinator = isCoordinatorRoleSelected();
+        if (wantsCoordinator) {
+            const customNameEl = document.querySelector<HTMLInputElement>('#coordinator-custom-name');
+            const discoverableEl = document.querySelector<HTMLInputElement>('#coordinator-discoverable');
+            await SetCoordinatorOptions(
+                customNameEl?.value ?? '',
+                discoverableEl?.checked ?? true,
+                2,
+            );
+            if (customNameEl) delete customNameEl.dataset.userEdited;
+            if (discoverableEl) delete discoverableEl.dataset.userEdited;
+        }
+        await ConfigureCoordinator(wantsCoordinator, coordinatorAddressInput?.value ?? '', pairingCodeInput?.value ?? '');
+        if (wantsCoordinator && document.querySelector<HTMLInputElement>('#coordinator-auto-pair')?.checked) {
+            await StartCoordinatorPairing().catch(() => undefined);
+        }
         registrationSettingsEdited = false;
         showingDiscovery = false;
         // Find old discovery results to clear after the connection changes.
@@ -1656,7 +2125,7 @@ type TransferProgressEvent = {
 
 type TransferQueueEntry = {
     label: string;
-    state: string;
+    state: 'Queued' | 'Sending' | 'Complete' | 'Cancelled' | 'Failed';
 };
 
 // Find the active transfer card.
@@ -1684,6 +2153,8 @@ const transferQueueCount = document.querySelector<HTMLElement>('#transfer-queue-
 // Find where each queued job's current state is listed.
 const transferQueueList = document.querySelector<HTMLUListElement>('#transfer-queue-list');
 let transferQueueEntries: TransferQueueEntry[] = [];
+// Keep completed, failed, and cancelled transfers from this session, newest first.
+const recentTransfers: TransferQueueEntry[] = [];
 let activeOutgoingTransfer: (Pick<TransferProgressEvent, 'fileName' | 'address'> & {
     cancellation?: Promise<boolean>;
     lastProgress?: TransferProgressEvent;
@@ -1738,14 +2209,17 @@ function renderTransferProgress(progress: TransferProgressEvent) {
     }
 }
 
-// Renders each queued file so users can follow multi-file transfers.
+// Renders recent results and waiting transfers in the dock's expandable list.
 function renderTransferQueue() {
     // Show waiting files as separate cards below the active transfer.
     renderQueuedTransferCards();
     if (!transferQueue || !transferQueueList || !transferQueueCount) return;
-    transferQueue.hidden = transferQueueEntries.length === 0;
-    transferQueueCount.textContent = transferQueueEntries.length === 1 ? '1 transfer' : `${transferQueueEntries.length} transfers`;
-    transferQueueList.replaceChildren(...transferQueueEntries.map(queueEntry => {
+    const entries = [...recentTransfers, ...transferQueueEntries];
+    transferQueue.hidden = entries.length === 0;
+    transferQueueCount.textContent = entries.length === 1 ? '1 transfer' : `${entries.length} transfers`;
+    // Keep the user's scroll position as transfer results arrive.
+    const scrollTop = transferQueueList.scrollTop;
+    transferQueueList.replaceChildren(...entries.map(queueEntry => {
         // Create one list item for each transfer in the summary.
         const item = document.createElement('li');
         // Create the label that identifies the queued file.
@@ -1753,10 +2227,12 @@ function renderTransferQueue() {
         // Create the label for this job's current state.
         const state = document.createElement('span');
         name.textContent = queueEntry.label;
+        name.title = queueEntry.label;
         state.textContent = queueEntry.state;
         item.append(name, state);
         return item;
     }));
+    transferQueueList.scrollTop = scrollTop;
 }
 
 // Displays one progress card per waiting file while keeping the active card at the top.
@@ -1789,10 +2265,17 @@ function renderQueuedTransferCards() {
 }
 
 // Updates one queue item after its transfer state changes.
-function setTransferQueueState(label: string, state: string) {
-    // Find the matching job before updating its displayed state.
-    const queueEntry = transferQueueEntries.find(entry => entry.label === label);
-    if (queueEntry) queueEntry.state = state;
+function setTransferQueueState(label: string, state: Exclude<TransferQueueEntry['state'], 'Queued'>) {
+    // Find the active or waiting job before changing its state.
+    const queueIndex = transferQueueEntries.findIndex(entry => entry.label === label);
+    const queueEntry = transferQueueEntries[queueIndex];
+    if (!queueEntry) return;
+    queueEntry.state = state;
+    // Move finished jobs to the front of the session history.
+    if (state !== 'Sending') {
+        transferQueueEntries.splice(queueIndex, 1);
+        recentTransfers.unshift(queueEntry);
+    }
     renderTransferQueue();
 }
 
@@ -1851,21 +2334,44 @@ function updateTransferActionAvailability() {
         actionButton.title = hint;
     }
     if (autoSyncCheckbox) {
-        autoSyncCheckbox.disabled = !localRegistrationIsReady || !hasDestination;
-        autoSyncCheckbox.title = autoSyncCheckbox.disabled
-            ? 'Choose an online destination after connecting this device'
-            : 'Automatically sync future file changes to the selected destination';
+        // Auto-sync can watch future changes before a file or destination is selected.
+        autoSyncCheckbox.disabled = !hasWailsGo();
+        const tooltip = hasSpecificDestination
+            ? 'Enable auto-sync for the selected device'
+            : 'Enable auto-sync for all online peers';
+        autoSyncCheckbox.title = tooltip;
+        const label = autoSyncCheckbox.labels?.[0];
+        if (label) label.title = tooltip;
     }
+}
+
+let currentChunkSizeBytes = 4096;
+
+function formatChunkSizeLabel(chunkSizeBytes: number): string {
+    if (chunkSizeBytes >= 1024 * 1024) {
+        const mib = chunkSizeBytes / (1024 * 1024);
+        return `${Number.isInteger(mib) ? mib : mib.toFixed(1)} MiB`;
+    }
+    if (chunkSizeBytes >= 1024) {
+        const kib = chunkSizeBytes / 1024;
+        return `${Number.isInteger(kib) ? kib : kib.toFixed(1)} KiB`;
+    }
+    return `${chunkSizeBytes} B`;
 }
 
 // Rabindra Neupane
 // Highlights the active chunk size pill and updates the KiB readout label.
 function updateChunkSizeDisplay(chunkSizeBytes: number) {
+    const changed = chunkSizeBytes !== currentChunkSizeBytes;
+    currentChunkSizeBytes = chunkSizeBytes;
     // Show the active chunk size in KiB.
-    if (chunkSizeReadout) chunkSizeReadout.textContent = `Chunk: ${Math.round(chunkSizeBytes / 1024)} KiB`;
+    if (chunkSizeReadout) chunkSizeReadout.textContent = `Chunk: ${formatChunkSizeLabel(chunkSizeBytes)}`;
     chunkPills.forEach(chunkPill => {
         chunkPill.classList.toggle('is-active', Number(chunkPill.dataset.chunkSize) === chunkSizeBytes);
     });
+    if (changed) {
+        void refreshSyncedFiles();
+    }
 }
 
 // Rabindra Neupane
@@ -1885,9 +2391,9 @@ async function applyChunkSize(chunkSizeBytes: number) {
 // Rabindra Neupane
 // Sends the auto-sync toggle state and current target peer to Go.
 async function syncAutoSyncSetting() {
-    if (!autoSyncCheckbox) return;
-    // Translate the selected destination into the value expected by Go.
-    const syncTarget = selectedDeviceID === '__all__' ? 'all' : (selectedDeviceAddress ?? '');
+    if (!autoSyncCheckbox || !hasWailsGo()) return;
+    // Use the existing all-peers target when the workspace has no selected device.
+    const syncTarget = selectedDeviceID === '__all__' ? 'all' : (selectedDeviceAddress ?? 'all');
     try {
         await SetAutoSync(autoSyncCheckbox.checked, syncTarget);
     } catch (autoSyncError) {
@@ -1922,6 +2428,21 @@ window.addEventListener('filesync-settings-changed', () => { void refreshWorkspa
 const syncNowButton = document.querySelector<HTMLButtonElement>('#sync-now-button');
 // Find the benchmark action that sends the complete file.
 const wholeFileButton = document.querySelector<HTMLButtonElement>('#send-whole-file-button');
+
+// Dismiss diagnostics on an outside press while leaving controls inside the popup usable.
+const transferDiagnostics = document.querySelector<HTMLDetailsElement>('#transfer-diagnostics');
+document.addEventListener('pointerdown', event => {
+    if (transferDiagnostics?.open && event.target instanceof Node && !transferDiagnostics.contains(event.target)) {
+        transferDiagnostics.open = false;
+    }
+}, { capture: true });
+transferDiagnostics?.addEventListener('keydown', event => {
+    // Return keyboard focus to the toggle when Escape closes the popup.
+    if (event.key === 'Escape' && transferDiagnostics.open) {
+        transferDiagnostics.open = false;
+        transferDiagnostics.querySelector('summary')?.focus();
+    }
+});
 
 // Rabindra Neupane
 // Sends all selected files to the chosen peer (or every online peer) in incremental or whole-file mode.
@@ -2510,6 +3031,13 @@ function formatFileSize(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatChunkSize(bytes?: number): string {
+    if (!bytes || bytes <= 0) return '—';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KiB`;
+    return `${(bytes / (1024 * 1024)).toFixed(bytes % (1024 * 1024) === 0 ? 0 : 1)} MiB`;
+}
+
 // Rabindra Neupane
 function formatModifiedTime(rawTs: string): string {
     const dt = new Date(rawTs);
@@ -2653,7 +3181,13 @@ async function reconstructSingleFile(fileName: string) {
 
 // archiveSingleFile keeps a protected archive copy before removing the workspace file.
 async function archiveSingleFile(fileName: string) {
-    if (!window.confirm(`Archive ${fileName}? The file will leave Synced Files but remain restorable from Archive.`)) return;
+    const confirmed = await showConfirmDialog({
+        title: 'Archive File?',
+        message: `Move ${fileName} to Archive? The file will leave Synced Files but remain restorable from Archive.`,
+        confirmLabel: 'Archive File',
+        variant: 'danger',
+    });
+    if (!confirmed) return;
     try {
         await ArchiveSyncedFile(fileName);
         // Drop the archived file from the active selection before refreshing.
@@ -2699,7 +3233,13 @@ function createFileActionButton(label: string, disabled: boolean, hint: string, 
 
 // Moves the folder and its contents to Archive after user confirmation.
 async function deleteSingleFolder(folderName: string) {
-    if (!window.confirm(`Move "${folderName}" and everything inside it to Archive? You can restore the folder from Archive.`)) return;
+    const confirmed = await showConfirmDialog({
+        title: 'Move Folder to Archive?',
+        message: `Move "${folderName}" and everything inside it to Archive? You can restore the folder from Archive.`,
+        confirmLabel: 'Archive Folder',
+        variant: 'danger',
+    });
+    if (!confirmed) return;
     try {
         await DeleteSyncedFolder(folderName);
         selectedFileNames.delete(folderName);
@@ -2718,10 +3258,46 @@ async function deleteSingleFolder(folderName: string) {
     }
 }
 
+// renameSingleEntry prompts for a new name and renames the selected file or folder in place.
+async function renameSingleEntry(fileName: string, isFolder: boolean) {
+    const currentName = baseNameOf(fileName);
+    const dotIndex = !isFolder ? currentName.lastIndexOf('.') : -1;
+    const ext = dotIndex > 0 ? currentName.slice(dotIndex) : '';
+    const stem = ext ? currentName.slice(0, dotIndex) : currentName;
+    const promptLabel = ext
+        ? `Rename file "${currentName}" (keeps ${ext}) to:`
+        : `Rename ${isFolder ? 'folder' : 'file'} "${currentName}" to:`;
+    const nextName = await showPromptDialog({
+        title: isFolder ? 'Rename Folder' : 'Rename File',
+        message: promptLabel,
+        defaultValue: stem,
+        confirmLabel: 'Rename',
+    });
+    if (nextName === null) return;
+    let trimmed = nextName.trim();
+    if (!trimmed) return;
+    if (ext && !trimmed.toLowerCase().endsWith(ext.toLowerCase())) {
+        trimmed = `${trimmed}${ext}`;
+    }
+    if (trimmed === currentName) return;
+    try {
+        const renamedPath = await RenameSyncedEntry(fileName, trimmed);
+        if (selectedFileNames.has(fileName)) {
+            selectedFileNames.delete(fileName);
+            selectedFileNames.add(renamedPath);
+        }
+        fileListSignature = '';
+        await refreshSyncedFiles();
+        if (recentFileActivity) recentFileActivity.textContent = `Renamed ${currentName} to ${baseNameOf(renamedPath)}.`;
+    } catch (renameError) {
+        if (recentFileActivity) recentFileActivity.textContent = `Could not rename ${currentName}: ${renameError}`;
+    }
+}
+
 // openFileActionsMenu displays single-file or folder actions without clipping inside the table.
-function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string, isFolder = false) {
-    // Treat a second click on the same row menu as a close action.
-    if (activeFileActionsButton === actionButton) {
+function openFileActionsMenu(actionButton: HTMLButtonElement | null, fileName: string, isFolder = false, anchorPoint?: { x: number; y: number }) {
+    // Treat a second click on the same row menu button as a close action.
+    if (!anchorPoint && actionButton && activeFileActionsButton === actionButton) {
         closeFileActionsMenu();
         return;
     }
@@ -2739,62 +3315,75 @@ function openFileActionsMenu(actionButton: HTMLButtonElement, fileName: string, 
     menu.setAttribute('aria-label', `Actions for ${fileName}`);
     if (isFolder) {
         menu.append(
-            createFileActionButton('Open folder', false, '', () => {
+            createFileActionButton('Open', false, '', () => {
                 currentFolderPath = fileName;
                 fileListSignature = '';
                 void refreshSyncedFiles();
             }),
-            createFileActionButton('Sync folder now', !canSync, 'Choose an online destination to sync this folder.', () => {
+            createFileActionButton('Sync now', !canSync, 'Choose an online destination to sync this folder.', () => {
                 selectSingleFile(fileName);
                 void transferSelectedFiles(false);
             }),
-            createFileActionButton('Open Synced Files folder', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+            createFileActionButton('Open Synced Files', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
                 void OpenSyncedFilesFolder().catch(folderError => {
                     if (recentFileActivity) recentFileActivity.textContent = `Could not open Synced Files: ${folderError}`;
                 });
             }),
+            createFileActionButton('Rename', !hasWailsGo() || transferInProgress, 'Wait for the current transfer to finish.', () => {
+                void renameSingleEntry(fileName, true);
+            }),
             createFileActionButton('Download as ZIP', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
                 void saveSingleFileToComputer(fileName);
             }),
-            createFileActionButton('Delete folder', transferInProgress, 'Wait for the current transfer to finish.', () => {
+            createFileActionButton('Move to archive', transferInProgress, 'Wait for the current transfer to finish.', () => {
                 void deleteSingleFolder(fileName);
             }),
         );
     } else {
         menu.append(
+            createFileActionButton('Open', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+                void OpenSyncedFile(fileName).catch(openError => {
+                    if (recentFileActivity) recentFileActivity.textContent = `Could not open ${baseNameOf(fileName)}: ${openError}`;
+                });
+            }),
             createFileActionButton('Sync now', !canSync, 'Choose an online destination to sync this file.', () => {
                 selectSingleFile(fileName);
                 void transferSelectedFiles(false);
             }),
-            createFileActionButton('Fetch latest from peer', !canFetch, 'Choose one specific online device to fetch this file.', () => {
+            createFileActionButton('Fetch from peer', !canFetch, 'Choose one specific online device to fetch this file.', () => {
                 selectSingleFile(fileName);
                 void pullSingleFile(fileName);
             }),
-            createFileActionButton('Reconstruct and verify', transferInProgress, 'Wait for the current transfer to finish.', () => {
+            createFileActionButton('Rebuild & verify', transferInProgress, 'Wait for the current transfer to finish.', () => {
                 selectSingleFile(fileName);
                 void reconstructSingleFile(fileName);
             }),
-            createFileActionButton('Open Synced Files folder', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+            createFileActionButton('Open Synced Files', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
                 void OpenSyncedFilesFolder().catch(folderError => {
                     if (recentFileActivity) recentFileActivity.textContent = `Could not open Synced Files: ${folderError}`;
                 });
             }),
-            createFileActionButton('Save to computer', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
+            createFileActionButton('Rename', !hasWailsGo() || transferInProgress, 'Wait for the current transfer to finish.', () => {
+                void renameSingleEntry(fileName, false);
+            }),
+            createFileActionButton('Save as…', !hasWailsGo(), 'Available when running FileSync.exe or wails dev.', () => {
                 void saveSingleFileToComputer(fileName);
             }),
-            createFileActionButton('Delete from workspace (archive first)', transferInProgress, 'Wait for the current transfer to finish.', () => {
+            createFileActionButton('Move to archive', transferInProgress, 'Wait for the current transfer to finish.', () => {
                 void archiveSingleFile(fileName);
             }),
         );
     }
     document.body.appendChild(menu);
-    // Measure the trigger so the menu can open beside it.
-    const buttonBounds = actionButton.getBoundingClientRect();
+    // Measure the trigger so the menu can open beside it or at the pointer coordinates.
+    const buttonBounds = actionButton?.getBoundingClientRect();
     // Measure the menu before positioning it within the viewport.
     const menuBounds = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(buttonBounds.right - menuBounds.width, window.innerWidth - menuBounds.width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(buttonBounds.bottom + 6, window.innerHeight - menuBounds.height - 8))}px`;
-    actionButton.setAttribute('aria-expanded', 'true');
+    const rawLeft = anchorPoint ? anchorPoint.x : (buttonBounds ? buttonBounds.right - menuBounds.width : 8);
+    const rawTop = anchorPoint ? anchorPoint.y : (buttonBounds ? buttonBounds.bottom + 6 : 8);
+    menu.style.left = `${Math.max(8, Math.min(rawLeft, window.innerWidth - menuBounds.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(rawTop, window.innerHeight - menuBounds.height - 8))}px`;
+    actionButton?.setAttribute('aria-expanded', 'true');
     activeFileActionsMenu = menu;
     activeFileActionsButton = actionButton;
     menu.querySelector<HTMLButtonElement>('.file-actions-item:not(:disabled)')?.focus();
@@ -2855,7 +3444,7 @@ async function refreshSyncedFiles() {
                 && matchesFileSize(syncedFile.size);
         });
         // Compare the data and filter settings before rebuilding the table.
-        const tableSignature = JSON.stringify({ syncedFiles, fileStatuses, currentFolderPath, fileSearchTerm, fileStatusFilter, fileDateFilter, fileTypeFilter, fileSizeFilter, customDateStart: fileDateStartInput?.value, customDateEnd: fileDateEndInput?.value });
+        const tableSignature = JSON.stringify({ syncedFiles, fileStatuses, currentFolderPath, currentChunkSizeBytes, fileSearchTerm, fileStatusFilter, fileDateFilter, fileTypeFilter, fileSizeFilter, customDateStart: fileDateStartInput?.value, customDateEnd: fileDateEndInput?.value });
         if (tableSignature !== fileListSignature) {
             // Find the table body that receives the filtered rows.
             const fileTableBody = document.getElementById('synced-file-list');
@@ -2996,12 +3585,18 @@ async function refreshSyncedFiles() {
                     nameCell.appendChild(folderButton);
                 } else {
                     nameCell.textContent = displayLabel;
+                    nameCell.title = 'Click to select, double-click to open';
                     nameCell.addEventListener('click', () => {
                         if (suppressNextRowClick) {
                             suppressNextRowClick = false;
                             return;
                         }
                         toggleSelection(!selectedFileNames.has(syncedFile.name));
+                    });
+                    nameCell.addEventListener('dblclick', () => {
+                        void OpenSyncedFile(syncedFile.name).catch(openError => {
+                            if (recentFileActivity) recentFileActivity.textContent = `Could not open ${syncedFile.name}: ${openError}`;
+                        });
                     });
                 }
 
@@ -3013,8 +3608,9 @@ async function refreshSyncedFiles() {
                 const syncStatus = fileStatuses[syncedFile.name] || 'Local only';
                 // Format the file's byte count for the table.
                 const sizeText = formatFileSize(syncedFile.size);
-                // Show the file's status, size, and modified time in separate cells.
-                for (const [columnIndex, cellText] of [syncStatus, sizeText, formatModifiedTime(syncedFile.modified)].entries()) {
+                const chunkSizeText = isFolder ? '—' : formatChunkSize(syncedFile.lastSyncChunkSize);
+                // Show the file's status, size, modified time, and last sync chunk size in separate cells.
+                for (const [columnIndex, cellText] of [syncStatus, sizeText, formatModifiedTime(syncedFile.modified), chunkSizeText].entries()) {
                     // Create a cell for this column value.
                     const tableCell = document.createElement('td');
                     if (columnIndex === 0) {
@@ -3028,24 +3624,17 @@ async function refreshSyncedFiles() {
                     }
                     fileRow.appendChild(tableCell);
                 }
-                // Add a compact overflow trigger for file or folder actions.
-                const actionsCell = document.createElement('td');
-                actionsCell.className = 'file-actions-cell';
-                // Create the button that opens the actions for this row.
-                const actionsButton = document.createElement('button');
-                actionsButton.type = 'button';
-                actionsButton.className = 'file-actions-trigger';
-                actionsButton.setAttribute('aria-label', `Actions for ${syncedFile.name}`);
-                actionsButton.setAttribute('aria-haspopup', 'menu');
-                actionsButton.setAttribute('aria-expanded', 'false');
-                actionsButton.appendChild(createLucideIcon(MoreHorizontal, { size: 16 }));
-                actionsButton.addEventListener('click', clickEvent => {
-                    // Prevent the table selection handler from changing the selected items.
-                    clickEvent.stopPropagation();
-                    openFileActionsMenu(actionsButton, syncedFile.name, isFolder);
+                fileRow.addEventListener('contextmenu', contextEvent => {
+                    contextEvent.preventDefault();
+                    contextEvent.stopPropagation();
+                    if (!selectedFileNames.has(syncedFile.name)) {
+                        selectSingleFile(syncedFile.name);
+                    }
+                    openFileActionsMenu(null, syncedFile.name, isFolder, {
+                        x: contextEvent.clientX,
+                        y: contextEvent.clientY,
+                    });
                 });
-                actionsCell.appendChild(actionsButton);
-                fileRow.appendChild(actionsCell);
                 fileTableBody.appendChild(fileRow);
             }
             // Explain an empty filtered result without treating the workspace itself as empty.
@@ -3054,7 +3643,7 @@ async function refreshSyncedFiles() {
                 const noMatchesRow = document.createElement('tr');
                 // Create the cell that explains that no files matched.
                 const noMatchesCell = document.createElement('td');
-                noMatchesCell.colSpan = 6;
+                noMatchesCell.colSpan = 7;
                 noMatchesCell.className = 'file-filter-empty';
                 noMatchesCell.textContent = hasActiveFilter
                     ? 'No files match the current search and filter.'
@@ -3322,6 +3911,8 @@ refreshFilesButton?.addEventListener('click', async () => {
     if (customDateRange) customDateRange.hidden = true;
     updateFileFilterSummary();
     syncAllFilterDropdowns();
+    selectedFileNames.clear();
+    updateFileSelection();
     fileListSignature = '';
     try {
         // Yield twice so Windows WebView paints the folder-wide progress state before the Go call returns.
@@ -3399,7 +3990,12 @@ async function addDroppedFilesToWorkspace(filePaths: string[], targetFolder = cu
 
 document.getElementById('new-folder-button')?.addEventListener('click', async () => {
     // Ask the user to name the new folder.
-    const folderName = window.prompt('Enter a name for the new folder:');
+    const folderName = await showPromptDialog({
+        title: 'New Folder',
+        message: 'Enter a name for the new folder:',
+        placeholder: 'Folder name',
+        confirmLabel: 'Create Folder',
+    });
     if (!folderName || !folderName.trim()) return;
     // Trim the name and remove path separators.
     const cleanName = folderName.trim().replace(/[\\/]+/g, '');
@@ -3584,6 +4180,13 @@ if (hasWailsRuntime()) {
         appendSystemLog('info', `File watcher event: ${modifiedFile}`);
     });
 
+    // Show the verified receiver summary and refresh its workspace.
+    EventsOn('file-received', (receiptSummary: string) => {
+        void refreshSyncedFiles();
+        addRecentActivity(receiptSummary);
+        appendActivityFeedEntry('Receive', receiptSummary);
+    });
+
     // Show the final outcome of a background sync.
     EventsOn('auto-sync-result', (autoSyncMessage: string) => {
         void refreshSyncedFiles();
@@ -3596,6 +4199,12 @@ if (hasWailsRuntime()) {
     EventsOn('conflict-detected', (fileName: string) => {
         appendActivityFeedEntry('Conflict', `Conflict detected for ${fileName}`);
         appendSystemLog('warn', `Synchronization conflict detected for ${fileName}`);
+        void refreshSyncedFiles();
+    });
+
+    EventsOn('conflict-resolved', (fileName: string) => {
+        appendActivityFeedEntry('Conflict', `Resolved conflict for ${fileName}`);
+        void refreshSyncedFiles();
     });
 
     EventsOn('settings-updated', () => {
@@ -3604,6 +4213,10 @@ if (hasWailsRuntime()) {
         appendSystemLog('info', 'Workspace settings updated');
     });
 }
+
+window.addEventListener('filesync:conflict-resolved', () => {
+    void refreshSyncedFiles();
+});
 
 window.addEventListener('filesync:settings-updated', () => {
     void refreshWorkspaceControlsFromSettings();

@@ -42,6 +42,9 @@ const (
 	peerCertFileName        = "peer-cert.pem"
 	// Store the peer's private key separately from its certificate.
 	peerKeyFileName         = "peer-key.pem"
+	// Backup filenames so switching to Coordinator does not overwrite saved Client mTLS credentials.
+	savedClientCACertFile   = "client-ca-cert.pem"
+	savedClientPeerCertFile = "client-peer-cert.pem"
 	// Keep the saved device settings filename consistent across restarts.
 	deviceSettingsFileName  = ".filesync-device.json"
 )
@@ -715,6 +718,36 @@ func (registry *DeviceRegistry) clearPeerTLSMaterial() {
 	registry.peerTLSCert = tls.Certificate{}
 	registry.tlsMutex.Unlock()
 	registry.rebuildHTTPClients()
+}
+
+// backupClientTLSMaterial copies active client mTLS certificates to separate backup files
+// before Coordinator mode overwrites ca-cert.pem and peer-cert.pem.
+func (registry *DeviceRegistry) backupClientTLSMaterial() {
+	if caBytes, err := readProtectedFile(filepath.Join(registry.configDir, caCertFileName), false); err == nil && len(caBytes) > 0 {
+		_ = writeProtectedFile(filepath.Join(registry.configDir, savedClientCACertFile), caBytes, false)
+	}
+	if peerBytes, err := readProtectedFile(filepath.Join(registry.configDir, peerCertFileName), false); err == nil && len(peerBytes) > 0 {
+		_ = writeProtectedFile(filepath.Join(registry.configDir, savedClientPeerCertFile), peerBytes, false)
+	}
+}
+
+// restoreClientTLSMaterial restores backed-up client mTLS certificates into memory and active files.
+func (registry *DeviceRegistry) restoreClientTLSMaterial(expectedDeviceID, expectedFingerprint string) bool {
+	caBytes, caErr := readProtectedFile(filepath.Join(registry.configDir, savedClientCACertFile), false)
+	peerBytes, peerErr := readProtectedFile(filepath.Join(registry.configDir, savedClientPeerCertFile), false)
+	if caErr != nil || peerErr != nil {
+		return false
+	}
+	if err := registry.applyClientCertificates(string(caBytes), expectedFingerprint, string(peerBytes), expectedDeviceID); err != nil {
+		return false
+	}
+	return true
+}
+
+// clearSavedClientTLSMaterial deletes backed-up client mTLS certificates when the user forgets registration.
+func (registry *DeviceRegistry) clearSavedClientTLSMaterial() {
+	_ = os.Remove(filepath.Join(registry.configDir, savedClientCACertFile))
+	_ = os.Remove(filepath.Join(registry.configDir, savedClientPeerCertFile))
 }
 
 // Rabindra Neupane

@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // Rabindra Neupane
@@ -60,7 +62,7 @@ func (app *App) matchesRemoteFile(path string) bool {
 // Remote application and watcher coordination: Rabindra Neupane.
 // applyIncomingTransfer reconstructs an incoming file in isolation, checks conflicts,
 // and commits both the workspace file and its SQLite metadata atomically.
-func (app *App) applyIncomingTransfer(meta network.FileMetadata, chunkRoot string) error {
+func (app *App) applyIncomingTransfer(meta network.FileMetadata, chunkRoot string, stats network.ReceivedTransferStats) error {
 	app.fileProcessingMutex.Lock()
 	defer app.fileProcessingMutex.Unlock()
 
@@ -166,7 +168,20 @@ func (app *App) applyIncomingTransfer(meta network.FileMetadata, chunkRoot strin
 
 	app.rememberRemoteHash(targetFile, meta.FileHash)
 	app.scheduleLocalChunkInventoryReport()
-	fmt.Printf("Received and verified %s in Synced Files (sender version %d; recorded with receiver's local sequence)\n", meta.FileName, meta.Version)
+
+	// Record only verified files that were saved to the workspace.
+	app.logReceiveMetrics(meta, stats)
+	// Use the same receipt in System Logs and Activity History.
+	totalChunks := len(meta.ChunkHashes)
+	message := fmt.Sprintf("%s: Received %d of %d chunks (%d bytes). File verified.", meta.FileName, stats.ChunksReceived, totalChunks, stats.BytesReceived)
+	if stats.WholeFile {
+		message = fmt.Sprintf("%s: Received whole file (%d bytes). Verified %d local chunks.", meta.FileName, stats.BytesReceived, totalChunks)
+	}
+	app.emitSystemLog("info", "Receive", message)
+	if app.ctx != nil && app.ctx.Value("events") != nil {
+		runtime.EventsEmit(app.ctx, "file-received", message)
+	}
+	fmt.Println(message)
 	return nil
 }
 
@@ -226,7 +241,7 @@ func (app *App) recordReceivedVersion(tx *sql.Tx, meta network.FileMetadata) err
 			if _, err := tx.Exec("UPDATE file_versions SET content_hash=? WHERE id=?", meta.FileHash, verRowID); err != nil {
 				return err
 			}
-			_, err := tx.Exec("UPDATE files SET size=?, last_synced_hash=?, modified_by=? WHERE id=?", meta.FileSize, meta.FileHash, meta.DeviceID, meta.FileID)
+			_, err := tx.Exec("UPDATE files SET size=?, last_synced_hash=?, modified_by=?, last_sync_chunk_size=? WHERE id=?", meta.FileSize, meta.FileHash, meta.DeviceID, meta.ChunkSize, meta.FileID)
 			return err
 		}
 		if !errors.Is(cmpErr, errVersionChunksDiffer) {
@@ -243,11 +258,11 @@ func (app *App) recordReceivedVersion(tx *sql.Tx, meta network.FileMetadata) err
 		nextVer = int(maxVer.Int64) + 1
 	}
 
-	if _, err := tx.Exec(`INSERT INTO files (id, path, name, current_version, size, modified_by, last_synced_hash)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+	if _, err := tx.Exec(`INSERT INTO files (id, path, name, current_version, size, modified_by, last_synced_hash, last_sync_chunk_size)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET current_version=excluded.current_version,
-        size=excluded.size, modified_by=excluded.modified_by, last_synced_hash=excluded.last_synced_hash, updated_at=CURRENT_TIMESTAMP`,
-		meta.FileID, meta.FileID, meta.FileName, nextVer, meta.FileSize, meta.DeviceID, meta.FileHash); err != nil {
+        size=excluded.size, modified_by=excluded.modified_by, last_synced_hash=excluded.last_synced_hash, last_sync_chunk_size=excluded.last_sync_chunk_size, updated_at=CURRENT_TIMESTAMP`,
+		meta.FileID, meta.FileID, meta.FileName, nextVer, meta.FileSize, meta.DeviceID, meta.FileHash, meta.ChunkSize); err != nil {
 		return err
 	}
 

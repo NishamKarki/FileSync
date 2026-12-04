@@ -472,14 +472,27 @@ func (app *App) recoverChunkFromPeers(fileName string, meta *network.FileMetadat
 		return fmt.Errorf("device is not registered with FileSync coordinator")
 	}
 	fmt.Printf("Searching FileSync peers for chunk %d...\n", index)
-	if err := app.FetchMissingChunkFromPeers(app.ctx, fileName, index, meta.ChunkHashes[index]); err != nil {
+	sourceDevice, err := app.fetchMissingChunkFromPeers(app.ctx, fileName, index, meta.ChunkHashes[index])
+	if err != nil {
 		return err
 	}
 	chunkPath := filepath.Join(app.chunkStoragePath, filepath.FromSlash(fileName), fmt.Sprintf("chunk_%d.chunk", index))
 	if _, err := verifyStoredChunk(chunkPath, meta, index); err != nil {
 		return fmt.Errorf("peer replacement failed integrity verification: %w", err)
 	}
-	fmt.Printf("RECOVERED CHUNK %d FROM VERIFIED PEER\n", index)
+	peerLabel := sourceDevice.DeviceName
+	if peerLabel == "" {
+		peerLabel = sourceDevice.DeviceID
+	}
+	if peerLabel == "" {
+		peerLabel = "unknown peer"
+	}
+	if sourceDevice.DeviceIP != "" {
+		fmt.Printf("RECOVERED CHUNK %d FROM VERIFIED PEER: %s (%s)\n", index, peerLabel, sourceDevice.DeviceIP)
+	} else {
+		fmt.Printf("RECOVERED CHUNK %d FROM VERIFIED PEER: %s\n", index, peerLabel)
+	}
+	app.emitSystemLog("info", "Recovery", fmt.Sprintf("Recovered chunk %d of %s from peer %s", index, fileName, peerLabel))
 	return nil
 }
 

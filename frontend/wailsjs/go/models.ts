@@ -259,6 +259,32 @@ export namespace main {
 	        this.errors = source["errors"];
 	    }
 	}
+	export class ReceiveMetricRecord {
+	    time: string;
+	    file: string;
+	    mode: string;
+	    fileSizeBytes: number;
+	    chunkSizeBytes: number;
+	    totalChunks: number;
+	    chunksReceived: number;
+	    bytesReceived: number;
+
+	    static createFrom(source: any = {}) {
+	        return new ReceiveMetricRecord(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.time = source["time"];
+	        this.file = source["file"];
+	        this.mode = source["mode"];
+	        this.fileSizeBytes = source["fileSizeBytes"];
+	        this.chunkSizeBytes = source["chunkSizeBytes"];
+	        this.totalChunks = source["totalChunks"];
+	        this.chunksReceived = source["chunksReceived"];
+	        this.bytesReceived = source["bytesReceived"];
+	    }
+	}
 	
 	export class SyncMetricRecord {
 	    time: string;
@@ -329,6 +355,7 @@ export namespace main {
 	    size: number;
 	    modified: string;
 	    isDir: boolean;
+	    lastSyncChunkSize: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new SyncedFile(source);
@@ -340,6 +367,7 @@ export namespace main {
 	        this.size = source["size"];
 	        this.modified = source["modified"];
 	        this.isDir = source["isDir"];
+	        this.lastSyncChunkSize = source["lastSyncChunkSize"];
 	    }
 	}
 	
@@ -423,6 +451,8 @@ export namespace network {
 	    pairingAttemptsRemaining: number;
 	    pairingBlockedUntil?: string;
 	    lastError: string;
+	    discoverable: boolean;
+	    pairingMinutes: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new RegistrationStatus(source);
@@ -442,6 +472,8 @@ export namespace network {
 	        this.pairingAttemptsRemaining = source["pairingAttemptsRemaining"];
 	        this.pairingBlockedUntil = source["pairingBlockedUntil"];
 	        this.lastError = source["lastError"];
+	        this.discoverable = source["discoverable"];
+	        this.pairingMinutes = source["pairingMinutes"];
 	    }
 	}
 

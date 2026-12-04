@@ -305,6 +305,7 @@ async function applyResolutionChoice(record: main.ConflictRecord, choice: string
     actionsContainer.querySelectorAll('button').forEach(btn => { btn.disabled = true; });
     try {
         const outcome = await ResolveConflict(record.id, choice);
+        window.dispatchEvent(new CustomEvent('filesync:conflict-resolved', { detail: { fileId: record.fileId, choice } }));
         displayToast(OUTCOME_HEADINGS[choice] ?? 'Done', outcome.saved ?? []);
         const left = await GetConflicts();
         setNavBadgeCount(left.length);

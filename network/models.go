@@ -17,6 +17,13 @@ type FileMetadata struct {
 	FileHash    string   `json:"fileHash"`
 }
 
+// ReceivedTransferStats counts verified file data received over the network.
+type ReceivedTransferStats struct {
+	ChunksReceived int
+	BytesReceived  int64
+	WholeFile      bool
+}
+
 // TransferPlan identifies an active staged transfer and the chunk indexes the receiver still needs.
 type TransferPlan struct {
 	TransferID   string `json:"transferId"`

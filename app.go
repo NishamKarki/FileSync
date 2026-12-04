@@ -388,6 +388,9 @@ func (app *App) finishOutgoingSync(fileName string, meta network.FileMetadata, r
 		}
 		res.BaseUpdated = true
 	}
+	if _, err := app.db.Exec("UPDATE files SET last_sync_chunk_size = ? WHERE id = ?", meta.ChunkSize, fileName); err != nil {
+		return nil, fmt.Errorf("saving last sync chunk size failed: %w", err)
+	}
 	fmt.Printf("Verified sync of %s: %d/%d chunks, %d chunk data bytes (excluding metadata/HTTP)\n", fileName, res.ChunksSent, res.TotalChunks, res.ChunkBytesSent)
 	return res, nil
 }
@@ -692,6 +695,64 @@ func (app *App) ConfigureCoordinator(coordinator bool, address string, pairingCo
 	return nil
 }
 
+// DisconnectCoordinator pauses the client's coordinator connection while keeping saved registration data.
+func (app *App) DisconnectCoordinator() error {
+	if err := app.registrationStartupError(); err != nil {
+		return err
+	}
+	if err := app.deviceRegistry.Disconnect(); err != nil {
+		app.emitSystemLog("error", "Registration", "Disconnect failed: "+err.Error())
+		return err
+	}
+	app.emitSystemLog("info", "Registration", "Disconnected from coordinator (registration data kept)")
+	return nil
+}
+
+// ReconnectCoordinator resumes a paused client connection using saved registration data.
+func (app *App) ReconnectCoordinator() error {
+	if err := app.registrationStartupError(); err != nil {
+		return err
+	}
+	status := app.deviceRegistry.Status()
+	if status.Coordinator {
+		return fmt.Errorf("reconnect is only available in client mode")
+	}
+	if strings.TrimSpace(status.CoordinatorAddress) == "" {
+		return fmt.Errorf("no saved coordinator address to reconnect to")
+	}
+	if err := app.deviceRegistry.Configure(false, status.CoordinatorAddress, ""); err != nil {
+		app.emitSystemLog("error", "Registration", "Reconnect failed: "+err.Error())
+		return err
+	}
+	app.emitSystemLog("info", "Registration", "Reconnecting to coordinator "+status.CoordinatorAddress)
+	return nil
+}
+
+// SwitchToClientMode switches to Client mode and restores any saved Client registration if present.
+func (app *App) SwitchToClientMode() error {
+	if err := app.registrationStartupError(); err != nil {
+		return err
+	}
+	if err := app.deviceRegistry.RestoreClientOrReset(); err != nil {
+		app.emitSystemLog("error", "Registration", "Role configuration failed: "+err.Error())
+		return err
+	}
+	app.emitSystemLog("info", "Registration", "This device switched to client mode")
+	return nil
+}
+
+// ForgetCoordinatorRegistration clears saved client certificates, device ID, and coordinator address.
+func (app *App) ForgetCoordinatorRegistration() error {
+	if err := app.registrationStartupError(); err != nil {
+		return err
+	}
+	if err := app.deviceRegistry.ForgetClientRegistration(); err != nil {
+		return err
+	}
+	app.emitSystemLog("info", "Registration", "Forgot saved coordinator registration data")
+	return nil
+}
+
 // Rabindra Neupane
 // StartCoordinatorPairing activates a temporary pairing window on the local coordinator.
 func (app *App) StartCoordinatorPairing() (network.PairingStatus, error) {
@@ -705,6 +766,46 @@ func (app *App) StartCoordinatorPairing() (network.PairingStatus, error) {
 	}
 	app.emitSystemLog("info", "Pairing", "Secure pairing window opened for two minutes")
 	return status, nil
+}
+
+// StopCoordinatorPairing immediately closes the active pairing window on the local coordinator.
+func (app *App) StopCoordinatorPairing() (network.PairingStatus, error) {
+	if app.deviceRegistry == nil {
+		return network.PairingStatus{}, fmt.Errorf("device registration is unavailable")
+	}
+	status, err := app.deviceRegistry.StopPairing()
+	if err != nil {
+		app.emitSystemLog("error", "Pairing", "Could not close pairing window: "+err.Error())
+		return status, err
+	}
+	app.emitSystemLog("info", "Pairing", "Secure pairing window stopped by coordinator")
+	return status, nil
+}
+
+// StopCoordinator ends the active coordinator session on this device.
+func (app *App) StopCoordinator() error {
+	if err := app.registrationStartupError(); err != nil {
+		return err
+	}
+	if err := app.deviceRegistry.StopCoordinator(); err != nil {
+		app.emitSystemLog("error", "Registration", "Could not stop coordinator: "+err.Error())
+		return err
+	}
+	app.emitSystemLog("info", "Registration", "Coordinator session ended")
+	return nil
+}
+
+// SetCoordinatorOptions saves custom coordinator display name, LAN discovery visibility, and pairing timer.
+func (app *App) SetCoordinatorOptions(customName string, discoverable bool, pairingMinutes int) error {
+	if err := app.registrationStartupError(); err != nil {
+		return err
+	}
+	if err := app.deviceRegistry.SetCoordinatorOptions(customName, discoverable, pairingMinutes); err != nil {
+		app.emitSystemLog("error", "Registration", "Could not save coordinator options: "+err.Error())
+		return err
+	}
+	app.emitSystemLog("info", "Registration", fmt.Sprintf("Updated coordinator options (discoverable=%v, timer=%d min)", discoverable, pairingMinutes))
+	return nil
 }
 
 // Rabindra Neupane
@@ -777,16 +878,13 @@ func (app *App) shutdown(ctx context.Context) {
 // Reconstruction implementation: Nisham Karki
 // Network integration: Rabindra Neupane
 // completeIncomingTransfer applies a receiver transfer after chunk verification.
-func (app *App) completeIncomingTransfer(metadata network.FileMetadata, chunkRoot string) error {
+func (app *App) completeIncomingTransfer(metadata network.FileMetadata, chunkRoot string, stats network.ReceivedTransferStats) error {
 	// Apply the verified staged chunks through receiver conflict handling.
-	applyError := app.applyIncomingTransfer(metadata, chunkRoot)
+	applyError := app.applyIncomingTransfer(metadata, chunkRoot, stats)
 	if applyError != nil {
 		app.emitSystemLog("error", "Receiver", fmt.Sprintf("Incoming %s could not be applied: %v", metadata.FileName, applyError))
-		return applyError
 	}
-	// Report success only after the receiver applies the verified snapshot.
-	app.emitSystemLog("info", "Receiver", fmt.Sprintf("Received and SHA-256 verified %s (%d chunks)", metadata.FileName, len(metadata.ChunkHashes)))
-	return nil
+	return applyError
 }
 
 // Rabindra Neupane
@@ -967,7 +1065,9 @@ func (app *App) PullFile(address string, fileName string) (*SyncResult, error) {
 		outcome.ChunkBytesSent += int64(len(fetched))
 	}
 
-	if applyErr := app.applyIncomingTransfer(meta, stageRoot); applyErr != nil {
+	// Pass the downloaded chunk count to the receiver activity log.
+	stats := network.ReceivedTransferStats{ChunksReceived: outcome.ChunksSent, BytesReceived: outcome.ChunkBytesSent}
+	if applyErr := app.applyIncomingTransfer(meta, stageRoot, stats); applyErr != nil {
 		var conflictErr *network.SyncConflictError
 		var keepErr *network.KeepLocalError
 		switch {

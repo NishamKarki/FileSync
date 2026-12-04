@@ -39,7 +39,10 @@ func pingHandler(w http.ResponseWriter, _ *http.Request, registry *DeviceRegistr
 	}
 	if registry != nil {
 		st := registry.Status()
-		reply.Coordinator = st.Coordinator
+		if st.DeviceName != "" {
+			reply.DeviceName = st.DeviceName
+		}
+		reply.Coordinator = st.Coordinator && st.Discoverable
 		if st.Coordinator {
 			reply.CAFingerprint = registry.CAFingerprint()
 		}
@@ -49,7 +52,7 @@ func pingHandler(w http.ResponseWriter, _ *http.Request, registry *DeviceRegistr
 
 // StartServer binds the configured TCP port and launches the FileSync HTTPS/mTLS server.
 // Reconstruction implementation: Nisham Karki. Network integration: Rabindra Neupane.
-func StartServer(ctx context.Context, port string, completeTransfer func(FileMetadata, string) error, registry *DeviceRegistry, transferAccepted func(), getFileMetadata ...func(string) (FileMetadata, error)) {
+func StartServer(ctx context.Context, port string, completeTransfer func(FileMetadata, string, ReceivedTransferStats) error, registry *DeviceRegistry, transferAccepted func(), getFileMetadata ...func(string) (FileMetadata, error)) {
 	rootDir, err := os.Getwd()
 	if err != nil {
 		fmt.Println("Cannot locate transfer storage:", err)
@@ -64,7 +67,7 @@ func StartServer(ctx context.Context, port string, completeTransfer func(FileMet
 }
 
 // StartServerAtRoot wires all FileSync HTTP routes and serves TLS over the provided listener.
-func StartServerAtRoot(ctx context.Context, listener net.Listener, rootDir string, completeTransfer func(FileMetadata, string) error, registry *DeviceRegistry, transferAccepted func(), getFileMetadata ...func(string) (FileMetadata, error)) {
+func StartServerAtRoot(ctx context.Context, listener net.Listener, rootDir string, completeTransfer func(FileMetadata, string, ReceivedTransferStats) error, registry *DeviceRegistry, transferAccepted func(), getFileMetadata ...func(string) (FileMetadata, error)) {
 	chunkIdx := registry.ChunkFileIndex()
 	if chunkIdx == nil {
 		chunkIdx = NewChunkFileIndex(filepath.Join(rootDir, "File Chunks"))

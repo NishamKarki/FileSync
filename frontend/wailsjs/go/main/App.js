@@ -46,6 +46,10 @@ export function DeleteSyncedFolder(arg1) {
   return window['go']['main']['App']['DeleteSyncedFolder'](arg1);
 }
 
+export function DisconnectCoordinator() {
+  return window['go']['main']['App']['DisconnectCoordinator']();
+}
+
 export function DiscoverDevices() {
   return window['go']['main']['App']['DiscoverDevices']();
 }
@@ -56,6 +60,10 @@ export function FetchMissingChunkFromPeers(arg1, arg2, arg3, arg4) {
 
 export function FileWatcher(arg1) {
   return window['go']['main']['App']['FileWatcher'](arg1);
+}
+
+export function ForgetCoordinatorRegistration() {
+  return window['go']['main']['App']['ForgetCoordinatorRegistration']();
 }
 
 export function GetArchiveSettings() {
@@ -94,6 +102,10 @@ export function GetFileSyncStatuses() {
   return window['go']['main']['App']['GetFileSyncStatuses']();
 }
 
+export function GetReceiveMetrics() {
+  return window['go']['main']['App']['GetReceiveMetrics']();
+}
+
 export function GetRegisteredDevices() {
   return window['go']['main']['App']['GetRegisteredDevices']();
 }
@@ -122,6 +134,10 @@ export function MoveSyncedEntry(arg1, arg2) {
   return window['go']['main']['App']['MoveSyncedEntry'](arg1, arg2);
 }
 
+export function OpenSyncedFile(arg1) {
+  return window['go']['main']['App']['OpenSyncedFile'](arg1);
+}
+
 export function OpenSyncedFilesFolder() {
   return window['go']['main']['App']['OpenSyncedFilesFolder']();
 }
@@ -134,12 +150,20 @@ export function PullFile(arg1, arg2) {
   return window['go']['main']['App']['PullFile'](arg1, arg2);
 }
 
+export function ReconnectCoordinator() {
+  return window['go']['main']['App']['ReconnectCoordinator']();
+}
+
 export function ReconstructFile(arg1) {
   return window['go']['main']['App']['ReconstructFile'](arg1);
 }
 
 export function RemoveRegisteredDevice(arg1) {
   return window['go']['main']['App']['RemoveRegisteredDevice'](arg1);
+}
+
+export function RenameSyncedEntry(arg1, arg2) {
+  return window['go']['main']['App']['RenameSyncedEntry'](arg1, arg2);
 }
 
 export function ResolveConflict(arg1, arg2) {
@@ -174,12 +198,28 @@ export function SetChunkSize(arg1) {
   return window['go']['main']['App']['SetChunkSize'](arg1);
 }
 
+export function SetCoordinatorOptions(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SetCoordinatorOptions'](arg1, arg2, arg3);
+}
+
 export function SetTransferPaused(arg1) {
   return window['go']['main']['App']['SetTransferPaused'](arg1);
 }
 
 export function StartCoordinatorPairing() {
   return window['go']['main']['App']['StartCoordinatorPairing']();
+}
+
+export function StopCoordinator() {
+  return window['go']['main']['App']['StopCoordinator']();
+}
+
+export function StopCoordinatorPairing() {
+  return window['go']['main']['App']['StopCoordinatorPairing']();
+}
+
+export function SwitchToClientMode() {
+  return window['go']['main']['App']['SwitchToClientMode']();
 }
 
 export function SyncFile(arg1, arg2) {

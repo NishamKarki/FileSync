@@ -5,6 +5,8 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // GetConflicts returns all open conflict records for the Conflicts panel.
@@ -63,6 +65,9 @@ func (app *App) ResolveConflict(conflictID int64, choice string) (ConflictResolu
 	outcome.Saved = saved
 	outcome.Message = summary + fmt.Sprintf(" Sync %s to the other device so it gets your decision.", entry.FileID)
 	app.emitSystemLog("info", "Conflict", fmt.Sprintf("Resolved conflict for %s using %s", entry.FileID, choice))
+	if app.ctx != nil && app.ctx.Value("events") != nil {
+		runtime.EventsEmit(app.ctx, "conflict-resolved", entry.FileID)
+	}
 	return outcome, nil
 }
 

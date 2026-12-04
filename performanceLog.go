@@ -39,6 +39,13 @@ var syncMetricsHeader = []string{
 	"prepare_ms", "transfer_ms", "total_ms", "cpu_ms", "chunk_storage_bytes", "outcome",
 }
 
+const receiveMetricsFilename = "receive_metrics.csv"
+
+var receiveMetricsHeader = []string{
+	"time", "file", "mode", "file_size_bytes", "chunk_size_bytes",
+	"total_chunks", "chunks_received", "bytes_received",
+}
+
 var conflictMetricsHeader = []string{"time", "file", "file_size_bytes", "decision", "detection_ms"}
 
 // performanceLogFolder returns the runtime metrics folder beside Synced Files.
@@ -118,6 +125,32 @@ func (app *App) logSyncMetrics(metrics SyncMetrics) {
 	logFilePath := filepath.Join(app.performanceLogFolder(), "sync_metrics.csv")
 	if logWritingError := appendCSVRow(logFilePath, syncMetricsHeader, row); logWritingError != nil {
 		fmt.Println("Could not write performance log:", logWritingError)
+	}
+}
+
+// Rabindra Neupane
+// logReceiveMetrics records one verified and accepted incoming file.
+func (app *App) logReceiveMetrics(meta network.FileMetadata, stats network.ReceivedTransferStats) {
+	// Record whole-file payloads separately from incremental chunks.
+	mode := "incremental"
+	if stats.WholeFile {
+		mode = "whole-file"
+	}
+
+	// Keep verified receipt data separate from outgoing benchmarks and conflict checks.
+	row := []string{
+		time.Now().Format(time.RFC3339Nano),
+		meta.FileName,
+		mode,
+		strconv.FormatInt(meta.FileSize, 10),
+		strconv.FormatInt(meta.ChunkSize, 10),
+		strconv.Itoa(len(meta.ChunkHashes)),
+		strconv.Itoa(stats.ChunksReceived),
+		strconv.FormatInt(stats.BytesReceived, 10),
+	}
+	logPath := filepath.Join(app.performanceLogFolder(), receiveMetricsFilename)
+	if err := appendCSVRow(logPath, receiveMetricsHeader, row); err != nil {
+		app.emitSystemLog("warn", "Sync Insights", fmt.Sprintf("Could not record receipt for %s: %v", meta.FileName, err))
 	}
 }
 

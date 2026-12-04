@@ -20,12 +20,12 @@ import (
 const DefaultMaxWholeFileUploadBytes int64 = 512 << 20
 
 // NewWholeFileSendHandler handles whole-file multipart uploads over mTLS using the default size cap.
-func NewWholeFileSendHandler(root string, apply func(FileMetadata, string) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex) http.Handler {
+func NewWholeFileSendHandler(root string, apply func(FileMetadata, string, ReceivedTransferStats) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex) http.Handler {
 	return NewWholeFileSendHandlerWithLimit(root, apply, transferAccepted, registry, chunkIndex, DefaultMaxWholeFileUploadBytes)
 }
 
 // NewWholeFileSendHandlerWithLimit handles whole-file multipart uploads over mTLS up to maxUploadBytes.
-func NewWholeFileSendHandlerWithLimit(root string, apply func(FileMetadata, string) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex, maxUploadBytes int64) http.Handler {
+func NewWholeFileSendHandlerWithLimit(root string, apply func(FileMetadata, string, ReceivedTransferStats) error, transferAccepted func(), registry *DeviceRegistry, chunkIndex *ChunkFileIndex, maxUploadBytes int64) http.Handler {
 	if maxUploadBytes <= 0 {
 		maxUploadBytes = DefaultMaxWholeFileUploadBytes
 	}
@@ -95,7 +95,9 @@ func NewWholeFileSendHandlerWithLimit(root string, apply func(FileMetadata, stri
 			return
 		}
 
-		if applyErr := apply(meta, stageRoot); applyErr != nil {
+		// Report the whole payload separately from the chunks built locally.
+		stats := ReceivedTransferStats{BytesReceived: meta.FileSize, WholeFile: true}
+		if applyErr := apply(meta, stageRoot, stats); applyErr != nil {
 			var keepErr *KeepLocalError
 			var conflictErr *SyncConflictError
 			switch {
