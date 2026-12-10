@@ -1,10 +1,7 @@
-// Santosh Tripathee
-// Performance evaluation for FileSync records synchronization and conflict metrics.
-//
-// This file collects the measurements used by Sync Insights and project
-// evaluation. Outgoing synchronization, verified incoming transfers, and
-// conflict-detection timing are written to separate CSV logs so the different
-// measurements can be compared without mixing their meanings.
+// Author: Santosh Tripathee
+
+// FileSync records measurements from sync, receive, and conflict handling for later analysis.
+// The CSV output preserves the distinction between chunk payload and transfer metadata.
 
 package main
 
@@ -76,9 +73,9 @@ var conflictMetricsHeader = []string{"time", "file", "file_size_bytes", "decisio
 //
 // Keeping logs outside Synced Files prevents FileSync from treating its own
 // performance measurements as user files that need chunking and synchronization.
-func (app *App) performanceLogFolder() string {
+func (fileSyncApplication *App) performanceLogFolder() string {
 	// Keep performance logs beside the watched folder.
-	return filepath.Join(filepath.Dir(app.syncFolderPath), "Performance Logs")
+	return filepath.Join(filepath.Dir(fileSyncApplication.syncFolderPath), "Performance Logs")
 }
 
 // appendCSVRow safely adds one row and writes the header if the file is new.
@@ -86,7 +83,7 @@ func (app *App) performanceLogFolder() string {
 // The same helper is used for every performance log so directory creation,
 // header initialization, CSV formatting, and concurrent access are handled
 // consistently.
-func appendCSVRow(logFilePath string, header []string, row []string) error {
+func appendCSVRow(logFilePath string, csvRowHeader []string, currentDataRow []string) error {
 	// Keep concurrent metric writers from interleaving CSV rows.
 	performanceLogMutex.Lock()
 	defer performanceLogMutex.Unlock()
@@ -99,89 +96,89 @@ func appendCSVRow(logFilePath string, header []string, row []string) error {
 
 	// Determine whether the file is new so the CSV header is written exactly once.
 	_, fileStatError := os.Stat(logFilePath)
-	isNewLogFile := os.IsNotExist(fileStatError)
-	if fileStatError != nil && !isNewLogFile {
+	isLogFile := os.IsNotExist(fileStatError)
+	if fileStatError != nil && !isLogFile {
 		return fileStatError
 	}
 
 	// Open in append mode so existing benchmark history is preserved across
 	// application runs instead of being replaced.
-	logFile, fileOpenError := os.OpenFile(logFilePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	activeLogFile, fileOpenError := os.OpenFile(logFilePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
 	if fileOpenError != nil {
 		return fileOpenError
 	}
-	defer logFile.Close()
+	defer activeLogFile.Close()
 
-	csvWriter := csv.NewWriter(logFile)
+	activeCSVWriter := csv.NewWriter(activeLogFile)
 
 	// Initialize a newly created CSV with the schema expected by the Insights reader.
-	if isNewLogFile {
-		if headerWritingError := csvWriter.Write(header); headerWritingError != nil {
+	if isLogFile {
+		if headerWritingError := activeCSVWriter.Write(csvRowHeader); headerWritingError != nil {
 			return headerWritingError
 		}
 	}
 
 	// Append the measurement as one complete CSV record.
-	if rowWritingError := csvWriter.Write(row); rowWritingError != nil {
+	if rowWritingError := activeCSVWriter.Write(currentDataRow); rowWritingError != nil {
 		return rowWritingError
 	}
 
 	// csv.Writer buffers output, so Flush and Error are both required before the
 	// write can be considered successful.
-	csvWriter.Flush()
-	return csvWriter.Error()
+	activeCSVWriter.Flush()
+	return activeCSVWriter.Error()
 }
 
-// formatMilliseconds renders a duration with three decimal places.
+// formatElapsedMilliseconds renders a duration with three decimal places.
 //
 // Durations are stored as text in CSV, so this helper gives all timing metrics
 // the same millisecond precision.
-func formatMilliseconds(duration time.Duration) string {
+func formatElapsedMilliseconds(elapsedMillisecondsDuration time.Duration) string {
 	// Convert microseconds to milliseconds while keeping three decimal places.
-	return strconv.FormatFloat(float64(duration.Microseconds())/1000, 'f', 3, 64)
+	return strconv.FormatFloat(float64(elapsedMillisecondsDuration.Microseconds())/1000, 'f', 3, 64)
 }
 
 // logSyncMetrics saves one outgoing sync row to sync_metrics.csv.
 //
 // The method derives total transmitted bytes and bandwidth savings before
 // converting the measurement into the CSV schema used by Sync Insights.
-func (app *App) logSyncMetrics(metrics SyncMetrics) {
+func (fileSyncApplication *App) logSyncMetrics(syncMetricsMetrics SyncMetrics) {
 	// Include metadata overhead in total bytes sent and byte savings.
 	// This gives a fairer comparison than counting only chunk payload bytes.
-	totalBytesSent := metrics.ChunkBytesSent + metrics.MetadataBytes
+	totalBytesSent := syncMetricsMetrics.ChunkBytesSent + syncMetricsMetrics.MetadataBytes
 
 	// Savings are meaningful only for a completed/non-failed transfer with a
 	// non-zero original file size.
 	bytesSavedPercent := ""
-	if metrics.Outcome != "failed" && metrics.FileSizeBytes > 0 {
-		savedRatio := 1 - float64(totalBytesSent)/float64(metrics.FileSizeBytes)
-		bytesSavedPercent = strconv.FormatFloat(100*savedRatio, 'f', 2, 64)
+	if syncMetricsMetrics.Outcome != "failed" && syncMetricsMetrics.FileSizeBytes > 0 {
+		activeSavedRatio := 1 - float64(totalBytesSent)/float64(syncMetricsMetrics.FileSizeBytes)
+		bytesSavedPercent = strconv.FormatFloat(100*activeSavedRatio, 'f', 2, 64)
 	}
 
 	// Convert every metric to its stable CSV representation.
-	row := []string{
+	currentDataRow := []string{
 		time.Now().Format(time.RFC3339),
-		metrics.FileName,
-		metrics.Mode,
-		strconv.FormatInt(metrics.FileSizeBytes, 10),
-		strconv.FormatInt(metrics.ChunkSizeBytes, 10),
-		strconv.Itoa(metrics.TotalChunks),
-		strconv.Itoa(metrics.ChunksSent),
-		strconv.FormatInt(metrics.ChunkBytesSent, 10),
-		strconv.FormatInt(metrics.MetadataBytes, 10),
+		syncMetricsMetrics.FileName,
+		syncMetricsMetrics.Mode,
+		strconv.FormatInt(syncMetricsMetrics.FileSizeBytes, 10),
+		strconv.FormatInt(syncMetricsMetrics.ChunkSizeBytes, 10),
+		strconv.Itoa(syncMetricsMetrics.TotalChunks),
+		strconv.Itoa(syncMetricsMetrics.ChunksSent),
+		strconv.FormatInt(syncMetricsMetrics.ChunkBytesSent, 10),
+		strconv.FormatInt(syncMetricsMetrics.MetadataBytes, 10),
 		strconv.FormatInt(totalBytesSent, 10),
 		bytesSavedPercent,
-		formatMilliseconds(metrics.PrepareTime),
-		formatMilliseconds(metrics.TransferTime),
-		formatMilliseconds(metrics.PrepareTime + metrics.TransferTime),
-		formatMilliseconds(metrics.CPUTime),
-		strconv.FormatInt(metrics.ChunkStorageBytes, 10),
-		metrics.Outcome,
+		formatElapsedMilliseconds(syncMetricsMetrics.PrepareTime),
+		formatElapsedMilliseconds(syncMetricsMetrics.TransferTime),
+		formatElapsedMilliseconds(syncMetricsMetrics.PrepareTime + syncMetricsMetrics.TransferTime),
+		formatElapsedMilliseconds(syncMetricsMetrics.CPUTime),
+		strconv.FormatInt(syncMetricsMetrics.ChunkStorageBytes, 10),
+		syncMetricsMetrics.Outcome,
 	}
 
 	// Store outgoing benchmark rows separately from receive and conflict logs.
-	logFilePath := filepath.Join(app.performanceLogFolder(), "sync_metrics.csv")
-	if logWritingError := appendCSVRow(logFilePath, syncMetricsHeader, row); logWritingError != nil {
+	logFilePath := filepath.Join(fileSyncApplication.performanceLogFolder(), "sync_metrics.csv")
+	if logWritingError := appendCSVRow(logFilePath, syncMetricsHeader, currentDataRow); logWritingError != nil {
 		fmt.Println("Could not write performance log:", logWritingError)
 	}
 }
@@ -191,33 +188,33 @@ func (app *App) logSyncMetrics(metrics SyncMetrics) {
 //
 // This metric is written only after the receive path has accepted the transfer,
 // so it represents data actually received rather than an attempted transmission.
-func (app *App) logReceiveMetrics(meta network.FileMetadata, stats network.ReceivedTransferStats) {
+func (fileSyncApplication *App) logReceiveMetrics(receiveMetricsMeta network.FileMetadata, receiveMetricsStats network.ReceivedTransferStats) {
 	// Record whole-file payloads separately from incremental chunks.
 	// This lets Sync Insights compare block-level synchronization with the
 	// full-file benchmark path.
-	mode := "incremental"
-	if stats.WholeFile {
-		mode = "whole-file"
+	currentTransferMode := "incremental"
+	if receiveMetricsStats.WholeFile {
+		currentTransferMode = "whole-file"
 	}
 
 	// Keep verified receipt data separate from outgoing benchmarks and conflict checks.
 	// FileMetadata provides the expected logical file/chunk information while
 	// ReceivedTransferStats records what this receiver actually accepted.
-	row := []string{
+	currentDataRow := []string{
 		time.Now().Format(time.RFC3339Nano),
-		meta.FileName,
-		mode,
-		strconv.FormatInt(meta.FileSize, 10),
-		strconv.FormatInt(meta.ChunkSize, 10),
-		strconv.Itoa(len(meta.ChunkHashes)),
-		strconv.Itoa(stats.ChunksReceived),
-		strconv.FormatInt(stats.BytesReceived, 10),
+		receiveMetricsMeta.FileName,
+		currentTransferMode,
+		strconv.FormatInt(receiveMetricsMeta.FileSize, 10),
+		strconv.FormatInt(receiveMetricsMeta.ChunkSize, 10),
+		strconv.Itoa(len(receiveMetricsMeta.ChunkHashes)),
+		strconv.Itoa(receiveMetricsStats.ChunksReceived),
+		strconv.FormatInt(receiveMetricsStats.BytesReceived, 10),
 	}
 
 	// Append to the dedicated receive log used by Sync Insights.
-	logPath := filepath.Join(app.performanceLogFolder(), receiveMetricsFilename)
-	if err := appendCSVRow(logPath, receiveMetricsHeader, row); err != nil {
-		app.emitSystemLog("warn", "Sync Insights", fmt.Sprintf("Could not record receipt for %s: %v", meta.FileName, err))
+	activeLogPath := filepath.Join(fileSyncApplication.performanceLogFolder(), receiveMetricsFilename)
+	if appendCSVError := appendCSVRow(activeLogPath, receiveMetricsHeader, currentDataRow); appendCSVError != nil {
+		fileSyncApplication.emitSystemLog("warn", "Sync Insights", fmt.Sprintf("Could not record receipt for %s: %v", receiveMetricsMeta.FileName, appendCSVError))
 	}
 }
 
@@ -225,40 +222,40 @@ func (app *App) logReceiveMetrics(meta network.FileMetadata, stats network.Recei
 //
 // Metadata contributes real network overhead, so it is included when FileSync
 // calculates total bytes sent and percentage savings.
-func metadataSizeBytes(metadata network.FileMetadata) int64 {
+func metadataSizeBytes(sizeBytesMetadata network.FileMetadata) int64 {
 	// Encode the metadata to measure its size as it is sent.
 	// If encoding unexpectedly fails, return zero rather than preventing the
 	// synchronization itself for a benchmarking-only measurement.
-	encodedMetadata, encodingError := json.Marshal(metadata)
-	if encodingError != nil {
+	activeEncodedMetadata, jsonEncodingError := json.Marshal(sizeBytesMetadata)
+	if jsonEncodingError != nil {
 		return 0
 	}
 
-	return int64(len(encodedMetadata))
+	return int64(len(activeEncodedMetadata))
 }
 
 // folderSizeBytes adds up the sizes of regular files inside a folder.
 //
 // Sync performance uses this to report the current disk footprint of FileSync's
 // chunk cache after an outgoing synchronization.
-func folderSizeBytes(folderPath string) int64 {
+func folderSizeBytes(activeFolderPath string) int64 {
 	// Add file sizes as the walk visits each entry under the folder.
-	var totalBytes int64
+	var totalFileBytes int64
 
 	// This is a best-effort diagnostic measurement. Individual unreadable
 	// entries are skipped so a storage statistic cannot break synchronization.
-	_ = filepath.WalkDir(folderPath, func(_ string, entry os.DirEntry, walkError error) error {
-		if walkError != nil || entry.IsDir() {
+	_ = filepath.WalkDir(activeFolderPath, func(_ string, currentListEntry os.DirEntry, activeWalkError error) error {
+		if activeWalkError != nil || currentListEntry.IsDir() {
 			return nil
 		}
 
-		if fileInfo, infoError := entry.Info(); infoError == nil {
-			totalBytes += fileInfo.Size()
+		if activeFileInfo, operationInfoError := currentListEntry.Info(); operationInfoError == nil {
+			totalFileBytes += activeFileInfo.Size()
 		}
 		return nil
 	})
 
-	return totalBytes
+	return totalFileBytes
 }
 
 // recordSyncPerformance converts an outgoing sync result into a CSV measurement.
@@ -266,80 +263,80 @@ func folderSizeBytes(folderPath string) int64 {
 // This helper is called after a transfer attempt and combines preparation time,
 // network time, CPU time, bytes sent, chunk counts, cache storage, and the final
 // transfer outcome into one SyncMetrics record.
-func (app *App) recordSyncPerformance(fileName string, wholeFile bool, fileSizeBytes int64, chunkSizeBytes int64,
-	totalChunks int, metadataBytes int64, prepareTime time.Duration, transferStart time.Time, cpuTimeAtStart time.Duration,
-	syncResult *SyncResult, syncError error) {
+func (fileSyncApplication *App) recordSyncPerformance(workspaceFileName string, activeWholeFile bool, fileSizeBytes int64, chunkSizeBytes int64,
+	activeTotalChunks int, activeMetadataBytes int64, activePrepareTime time.Duration, activeTransferStart time.Time, initialCPUTime time.Duration,
+	outgoingSyncResult *SyncResult, outgoingSyncError error) {
 	// Distinguish the normal incremental block-transfer path from the whole-file
 	// benchmark so the two approaches can be compared later.
-	syncMode := "incremental"
-	if wholeFile {
-		syncMode = "whole-file"
+	activeSyncMode := "incremental"
+	if activeWholeFile {
+		activeSyncMode = "whole-file"
 	}
 
 	// Assume success unless the result or error state indicates another outcome.
-	syncOutcome := "synced"
-	chunksSent, chunkBytesSent := 0, int64(0)
+	activeSyncOutcome := "synced"
+	activeChunksSent, chunkBytesSent := 0, int64(0)
 
 	// Record failures and conflicts separately from completed syncs.
 	// keep-local is also preserved because no normal remote replacement occurred.
 	switch {
-	case syncError != nil || syncResult == nil:
-		syncOutcome = "failed"
-	case syncResult.ConflictFile != "":
-		syncOutcome = "conflict"
-	case syncResult.KeepLocal:
-		syncOutcome = "keep-local"
+	case outgoingSyncError != nil || outgoingSyncResult == nil:
+		activeSyncOutcome = "failed"
+	case outgoingSyncResult.ConflictFile != "":
+		activeSyncOutcome = "conflict"
+	case outgoingSyncResult.KeepLocal:
+		activeSyncOutcome = "keep-local"
 	}
 
 	// A valid result contains the exact number of blocks and payload bytes that
 	// the sender transmitted during this attempt.
-	if syncResult != nil {
-		chunksSent, chunkBytesSent = syncResult.ChunksSent, syncResult.ChunkBytesSent
+	if outgoingSyncResult != nil {
+		activeChunksSent, chunkBytesSent = outgoingSyncResult.ChunksSent, outgoingSyncResult.ChunkBytesSent
 	}
 
 	// Capture transfer time and CPU usage at the end of the operation so the CSV
 	// row represents the complete measured attempt.
-	app.logSyncMetrics(SyncMetrics{
-		FileName:          fileName,
-		Mode:              syncMode,
+	fileSyncApplication.logSyncMetrics(SyncMetrics{
+		FileName:          workspaceFileName,
+		Mode:              activeSyncMode,
 		FileSizeBytes:     fileSizeBytes,
 		ChunkSizeBytes:    chunkSizeBytes,
-		TotalChunks:       totalChunks,
-		ChunksSent:        chunksSent,
+		TotalChunks:       activeTotalChunks,
+		ChunksSent:        activeChunksSent,
 		ChunkBytesSent:    chunkBytesSent,
-		MetadataBytes:     metadataBytes,
-		PrepareTime:       prepareTime,
-		TransferTime:      time.Since(transferStart),
-		CPUTime:           processCPUTime() - cpuTimeAtStart,
-		ChunkStorageBytes: folderSizeBytes(app.chunkStoragePath),
-		Outcome:           syncOutcome,
+		MetadataBytes:     activeMetadataBytes,
+		PrepareTime:       activePrepareTime,
+		TransferTime:      time.Since(activeTransferStart),
+		CPUTime:           processCPUTime() - initialCPUTime,
+		ChunkStorageBytes: folderSizeBytes(fileSyncApplication.chunkStoragePath),
+		Outcome:           activeSyncOutcome,
 	})
 }
 
-// startConflictCheckTimer records how long one conflict decision takes.
+// beginConflictTiming records how long one conflict decision takes.
 //
 // It returns a closure so the caller can start timing immediately before
 // conflict detection and then provide the resulting decision once the check
 // finishes, without manually passing timestamps around.
-func (app *App) startConflictCheckTimer(fileName string, fileSizeBytes int64) func(ConflictDecision) {
+func (fileSyncApplication *App) beginConflictTiming(workspaceFileName string, fileSizeBytes int64) func(ConflictDecision) {
 	// Capture the start time before conflict detection begins.
-	checkStart := time.Now()
+	activeCheckStart := time.Now()
 
-	return func(decision ConflictDecision) {
+	return func(conflictTimingDecision ConflictDecision) {
 		// Build the row only after a decision has been reached so detection_ms
 		// measures the complete conflict-evaluation interval.
-		row := []string{
+		currentDataRow := []string{
 			time.Now().Format(time.RFC3339),
-			fileName,
+			workspaceFileName,
 			strconv.FormatInt(fileSizeBytes, 10),
-			string(decision),
-			formatMilliseconds(time.Since(checkStart)),
+			string(conflictTimingDecision),
+			formatElapsedMilliseconds(time.Since(activeCheckStart)),
 		}
 
 		// Conflict measurements have their own file because their primary metric
 		// is decision latency rather than transfer volume.
-		logFilePath := filepath.Join(app.performanceLogFolder(), "conflict_metrics.csv")
-		if logWritingError := appendCSVRow(logFilePath, conflictMetricsHeader, row); logWritingError != nil {
+		logFilePath := filepath.Join(fileSyncApplication.performanceLogFolder(), "conflict_metrics.csv")
+		if logWritingError := appendCSVRow(logFilePath, conflictMetricsHeader, currentDataRow); logWritingError != nil {
 			fmt.Println("Could not write conflict performance log:", logWritingError)
 		}
 	}

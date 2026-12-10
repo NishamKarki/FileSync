@@ -1,6 +1,5 @@
-// Shared in-memory store for live activity feed and diagnostic system logs.
-// Keeps recent monitoring data available to different frontend components
-// without requiring each view to maintain its own separate copy.
+// The workspace and Settings views share their in-memory diagnostic history.
+// Each view subscribes to buffer changes and renders its own visible slice.
 
 export type SystemLogLevel = 'info' | 'warn' | 'error';
 
@@ -29,15 +28,27 @@ export interface SystemLogEntry {
  * Limit both monitoring buffers so a long-running FileSync session does not
  * keep accumulating frontend log entries indefinitely.
  */
-const MAX_MONITORING_ENTRIES = 200;
+const monitoringEntryLimit = 200;
 
-const activityBuffer: ActivityFeedEntry[] = [];
-const logBuffer: SystemLogEntry[] = [];
+const monitoringActivityBuffer: ActivityFeedEntry[] = [];
+const monitoringLogBuffer: SystemLogEntry[] = [];
 
 
 // Subscribers are notified whenever their corresponding buffer changes.
-const activitySubscribers = new Set<() => void>();
-const logSubscribers = new Set<() => void>();
+const monitoringActivitySubscribers = new Set<() => void>();
+const monitoringLogSubscribers = new Set<() => void>();
+
+/** Put a row at the front of its session history and drop any expired rows.
+ * The caller handles duplicate detection and notifies its own listeners. */
+function prependMonitoringEntry<StoredMonitoringEntry>(
+    targetMonitoringBuffer: StoredMonitoringEntry[],
+    newMonitoringEntry: StoredMonitoringEntry,
+): void {
+    targetMonitoringBuffer.unshift(newMonitoringEntry);
+    if (targetMonitoringBuffer.length > monitoringEntryLimit) {
+        targetMonitoringBuffer.length = monitoringEntryLimit;
+    }
+}
 
 
 /*
@@ -59,9 +70,9 @@ function currentClockLabel(): string {
 /*
  * Notify every component currently subscribed to activity-feed updates.
  */
-function broadcastActivity() {
-    for (const cb of activitySubscribers) {
-        cb();
+function notifyActivityListeners() {
+    for (const onActivityChanged of monitoringActivitySubscribers) {
+        onActivityChanged();
     }
 }
 
@@ -69,9 +80,9 @@ function broadcastActivity() {
 /*
  * Notify every component currently subscribed to diagnostic-log updates.
  */
-function broadcastLogs() {
-    for (const cb of logSubscribers) {
-        cb();
+function notifyLogListeners() {
+    for (const onLogChanged of monitoringLogSubscribers) {
+        onLogChanged();
     }
 }
 
@@ -81,40 +92,36 @@ function broadcastLogs() {
  * Empty placeholder messages and immediate duplicate entries are ignored.
  */
 export function appendActivityFeedEntry(
-    source: string,
-    message: string,
+    currentEventSource: string,
+    currentStatusMessage: string,
 ) {
-    const cleanMsg = message.trim();
+    const normalizedActivityMessage = currentStatusMessage.trim();
 
-    // Do not store empty messages or the UI's default placeholder text.
-    if (!cleanMsg || cleanMsg === 'No recent activity') return;
+    // The empty-state label belongs to the view and never enters the history.
+    if (!normalizedActivityMessage || normalizedActivityMessage === 'No recent activity') return;
 
-    const head = activityBuffer[0];
+    const latestActivityEntry = monitoringActivityBuffer[0];
 
     // Avoid repeating the exact same event twice in a row.
     if (
-        head &&
-        head.source === source &&
-        head.message === cleanMsg
+        latestActivityEntry &&
+        latestActivityEntry.source === currentEventSource &&
+        latestActivityEntry.message === normalizedActivityMessage
     ) {
         return;
     }
 
 
-    // Newest activity appears first in the feed.
-    activityBuffer.unshift({
+    // Capture the display time once so both views use the same timestamp.
+    prependMonitoringEntry(monitoringActivityBuffer, {
         timestamp: currentClockLabel(),
-        source,
-        message: cleanMsg,
+        source: currentEventSource,
+        message: normalizedActivityMessage,
     });
 
 
-    // Keep only the most recent monitoring entries.
-    if (activityBuffer.length > MAX_MONITORING_ENTRIES) {
-        activityBuffer.length = MAX_MONITORING_ENTRIES;
-    }
 
-    broadcastActivity();
+    notifyActivityListeners();
 }
 
 
@@ -122,8 +129,8 @@ export function appendActivityFeedEntry(
  * Remove all current activity-feed entries and notify active views.
  */
 export function clearActivityFeedEntries() {
-    activityBuffer.length = 0;
-    broadcastActivity();
+    monitoringActivityBuffer.length = 0;
+    notifyActivityListeners();
 }
 
 
@@ -133,12 +140,12 @@ export function clearActivityFeedEntries() {
  * needs updates.
  */
 export function subscribeActivityFeed(
-    listener: () => void,
+    registeredEventListener: () => void,
 ): () => void {
-    activitySubscribers.add(listener);
+    monitoringActivitySubscribers.add(registeredEventListener);
 
     return () => {
-        activitySubscribers.delete(listener);
+        monitoringActivitySubscribers.delete(registeredEventListener);
     };
 }
 
@@ -148,37 +155,34 @@ export function subscribeActivityFeed(
  * Consecutive duplicate messages with the same severity are ignored.
  */
 export function appendSystemLog(
-    level: SystemLogLevel,
-    message: string,
+    currentLogLevel: SystemLogLevel,
+    currentStatusMessage: string,
 ) {
-    const cleanMsg = message.trim();
+    const normalizedLogMessage = currentStatusMessage.trim();
 
-    if (!cleanMsg) return;
+    if (!normalizedLogMessage) return;
 
-    const head = logBuffer[0];
+    const systemLogHead = monitoringLogBuffer[0];
 
-    // Prevent identical repeated messages from flooding the visible log.
+    // Only adjacent duplicates are dropped. A later recurrence still appears.
     if (
-        head &&
-        head.level === level &&
-        head.message === cleanMsg
+        systemLogHead &&
+        systemLogHead.level === currentLogLevel &&
+        systemLogHead.message === normalizedLogMessage
     ) {
         return;
     }
 
 
-    logBuffer.unshift({
+    prependMonitoringEntry(monitoringLogBuffer, {
         timestamp: currentClockLabel(),
-        level,
-        message: cleanMsg,
+        level: currentLogLevel,
+        message: normalizedLogMessage,
     });
 
 
-    if (logBuffer.length > MAX_MONITORING_ENTRIES) {
-        logBuffer.length = MAX_MONITORING_ENTRIES;
-    }
 
-    broadcastLogs();
+    notifyLogListeners();
 }
 
 
@@ -186,8 +190,8 @@ export function appendSystemLog(
  * Remove all diagnostic system-log entries and notify subscribers.
  */
 export function clearSystemLogEntries() {
-    logBuffer.length = 0;
-    broadcastLogs();
+    monitoringLogBuffer.length = 0;
+    notifyLogListeners();
 }
 
 
@@ -196,12 +200,12 @@ export function clearSystemLogEntries() {
  * function for removing that callback later.
  */
 export function subscribeSystemLogs(
-    listener: () => void,
+    registeredEventListener: () => void,
 ): () => void {
-    logSubscribers.add(listener);
+    monitoringLogSubscribers.add(registeredEventListener);
 
     return () => {
-        logSubscribers.delete(listener);
+        monitoringLogSubscribers.delete(registeredEventListener);
     };
 }
 
@@ -211,17 +215,17 @@ export function subscribeSystemLogs(
  * no entries to show.
  */
 function buildEmptyPlaceholder(
-    text: string,
+    currentDisplayText: string,
 ): HTMLDivElement {
-    const box = document.createElement('div');
-    box.className = 'activity-log-empty';
+    const createElementBox = document.createElement('div');
+    createElementBox.className = 'activity-log-empty';
 
-    const label = document.createElement('p');
-    label.textContent = text;
+    const visibleDisplayLabel = document.createElement('p');
+    visibleDisplayLabel.textContent = currentDisplayText;
 
-    box.appendChild(label);
+    createElementBox.appendChild(visibleDisplayLabel);
 
-    return box;
+    return createElementBox;
 }
 
 
@@ -229,14 +233,14 @@ function buildEmptyPlaceholder(
  * Create one styled span used inside activity-feed and system-log rows.
  */
 function buildLogSpan(
-    className: string,
-    text: string,
+    monitoringClassName: string,
+    currentDisplayText: string,
 ): HTMLSpanElement {
-    const el = document.createElement('span');
-    el.className = className;
-    el.textContent = text;
+    const createElementEl = document.createElement('span');
+    createElementEl.className = monitoringClassName;
+    createElementEl.textContent = currentDisplayText;
 
-    return el;
+    return createElementEl;
 }
 
 
@@ -245,30 +249,30 @@ function buildLogSpan(
  * the event counter shown by the monitoring interface.
  */
 export function renderActivityEntriesInto(
-    container: HTMLElement | null,
-    counter: HTMLElement | null,
+    currentViewContainer: HTMLElement | null,
+    entriesIntoCounter: HTMLElement | null,
 ) {
 
     // Keep the visible counter synchronized with the current buffer size.
-    if (counter) {
-        const unit =
-            activityBuffer.length === 1
+    if (entriesIntoCounter) {
+        const entriesIntoUnit =
+            monitoringActivityBuffer.length === 1
                 ? 'event'
                 : 'events';
 
-        counter.textContent =
-            `${activityBuffer.length} ${unit}`;
+        entriesIntoCounter.textContent =
+            `${monitoringActivityBuffer.length} ${entriesIntoUnit}`;
     }
 
 
-    if (!container) return;
+    if (!currentViewContainer) return;
 
     // Rebuild the view from the current in-memory activity state.
-    container.replaceChildren();
+    currentViewContainer.replaceChildren();
 
 
-    if (activityBuffer.length === 0) {
-        container.appendChild(
+    if (monitoringActivityBuffer.length === 0) {
+        currentViewContainer.appendChild(
             buildEmptyPlaceholder(
                 'No activity yet. File changes, sync transfers, and conflict detections will appear here in real time.',
             ),
@@ -282,26 +286,26 @@ export function renderActivityEntriesInto(
      * Activity entries are already stored newest-first, so rendering the
      * buffer directly keeps the latest FileSync events at the top.
      */
-    for (const item of activityBuffer) {
-        const row = document.createElement('div');
-        row.className = 'activity-log-row';
+    for (const currentListItem of monitoringActivityBuffer) {
+        const currentDataRow = document.createElement('div');
+        currentDataRow.className = 'activity-log-row';
 
-        row.append(
+        currentDataRow.append(
             buildLogSpan(
                 'log-timestamp',
-                item.timestamp,
+                currentListItem.timestamp,
             ),
             buildLogSpan(
                 'activity-source-badge',
-                item.source,
+                currentListItem.source,
             ),
             buildLogSpan(
                 'log-message',
-                item.message,
+                currentListItem.message,
             ),
         );
 
-        container.appendChild(row);
+        currentViewContainer.appendChild(currentDataRow);
     }
 }
 
@@ -312,48 +316,48 @@ export function renderActivityEntriesInto(
  * info, warning, or error severity.
  */
 export function renderSystemLogEntriesInto(
-    container: HTMLElement | null,
-    counter: HTMLElement | null,
-    activeFilter: 'all' | SystemLogLevel,
+    currentViewContainer: HTMLElement | null,
+    entriesIntoCounter: HTMLElement | null,
+    monitoringActiveFilter: 'all' | SystemLogLevel,
 ) {
 
     // Apply the selected severity filter without modifying the stored buffer.
-    const filtered =
-        activeFilter === 'all'
-            ? logBuffer
-            : logBuffer.filter(
-                item => item.level === activeFilter,
+    const entriesIntoFiltered =
+        monitoringActiveFilter === 'all'
+            ? monitoringLogBuffer
+            : monitoringLogBuffer.filter(
+                currentListItem => currentListItem.level === monitoringActiveFilter,
             );
 
 
-    if (counter) {
-        const unit =
-            filtered.length === 1
+    if (entriesIntoCounter) {
+        const entriesIntoUnit =
+            entriesIntoFiltered.length === 1
                 ? 'entry'
                 : 'entries';
 
-        counter.textContent =
-            `${filtered.length} ${unit}`;
+        entriesIntoCounter.textContent =
+            `${entriesIntoFiltered.length} ${entriesIntoUnit}`;
     }
 
 
-    if (!container) return;
+    if (!currentViewContainer) return;
 
-    container.replaceChildren();
+    currentViewContainer.replaceChildren();
 
 
     /*
      * Use a different empty-state message depending on whether the entire log
      * is empty or only the selected severity has no matching entries.
      */
-    if (filtered.length === 0) {
-        const emptyMsg =
-            activeFilter === 'all'
+    if (entriesIntoFiltered.length === 0) {
+        const monitoringEmptyMsg =
+            monitoringActiveFilter === 'all'
                 ? 'No system logs yet. Errors, warnings, and diagnostic messages will appear here.'
-                : `No ${activeFilter} logs recorded.`;
+                : `No ${monitoringActiveFilter} logs recorded.`;
 
-        container.appendChild(
-            buildEmptyPlaceholder(emptyMsg),
+        currentViewContainer.appendChild(
+            buildEmptyPlaceholder(monitoringEmptyMsg),
         );
 
         return;
@@ -364,27 +368,27 @@ export function renderSystemLogEntriesInto(
      * Each row receives a level-specific CSS class and badge so info,
      * warning, and error entries can be visually distinguished.
      */
-    for (const item of filtered) {
-        const row = document.createElement('div');
+    for (const entriesIntoItem of entriesIntoFiltered) {
+        const currentDataRow = document.createElement('div');
 
-        row.className =
-            `system-log-row log-level-${item.level}`;
+        currentDataRow.className =
+            `system-log-row log-level-${entriesIntoItem.level}`;
 
-        row.append(
+        currentDataRow.append(
             buildLogSpan(
                 'log-timestamp',
-                item.timestamp,
+                entriesIntoItem.timestamp,
             ),
             buildLogSpan(
-                `log-level-badge level-${item.level}`,
-                item.level.toUpperCase(),
+                `log-level-badge level-${entriesIntoItem.level}`,
+                entriesIntoItem.level.toUpperCase(),
             ),
             buildLogSpan(
                 'log-message',
-                item.message,
+                entriesIntoItem.message,
             ),
         );
 
-        container.appendChild(row);
+        currentViewContainer.appendChild(currentDataRow);
     }
 }

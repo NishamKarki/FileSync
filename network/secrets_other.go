@@ -1,31 +1,34 @@
 //go:build !windows
 
 // Author: Rabindra Neupane
+
+// The non-Windows build keeps credential bytes in file-backed storage.
+// Copies returned through this adapter can be handled independently by the caller.
+
 package network
 
-// This non-Windows secret handling was implemented by Rabindra Neupane.
-//
-// protectLocalSecret duplicates the secret bytes unchanged on POSIX systems,
-// where access is instead restricted through the protected 0600 settings file.
-func protectLocalSecret(plaintext []byte) ([]byte, error) {
-	return cloneSecretBytes(plaintext), nil
+// Rabindra Neupane
+// protectLocalSecret returns a new buffer for credential storage on POSIX.
+// Access to the bytes is restricted by the owner-only file permissions.
+func protectLocalSecret(unprotectedSecretBytes []byte) ([]byte, error) {
+	return cloneSecretBytes(unprotectedSecretBytes), nil
 }
 
-// This non-Windows secret restore helper was implemented by Rabindra Neupane.
-//
-// unprotectLocalSecret returns an isolated copy of the stored secret bytes so
-// callers do not directly reuse the underlying byte slice.
-func unprotectLocalSecret(storedBytes []byte) ([]byte, error) {
-	return cloneSecretBytes(storedBytes), nil
+// Rabindra Neupane
+// unprotectLocalSecret copies the loaded credential before returning it.
+// The caller can modify the result without changing the original file buffer.
+func unprotectLocalSecret(storedSecretBytes []byte) ([]byte, error) {
+	return cloneSecretBytes(storedSecretBytes), nil
 }
 
-// cloneSecretBytes creates an independent copy of secret data so the returned
-// slice does not share backing memory with the original input.
-func cloneSecretBytes(src []byte) []byte {
-	if len(src) == 0 {
+// cloneSecretBytes allocates storage independent of the supplied slice.
+// An empty input represents an absent credential and returns nil.
+func cloneSecretBytes(sourceSecretBytes []byte) []byte {
+	if len(sourceSecretBytes) == 0 {
 		return nil
 	}
-	dup := make([]byte, len(src))
-	copy(dup, src)
-	return dup
+	// Allocate an exact-length copy so subsequent writes cannot alias the input.
+	isolatedSecretBytes := make([]byte, len(sourceSecretBytes))
+	copy(isolatedSecretBytes, sourceSecretBytes)
+	return isolatedSecretBytes
 }

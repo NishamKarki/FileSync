@@ -1,16 +1,9 @@
 /*
-   This archive panel interface was written by Santosh Tripathee.
-
-   The stylesheet controls the native <dialog> used by FileSync to display
-   archived files. It follows the application's dark obsidian-slate visual
-   theme and contains styling for the dialog shell, summary information,
-   integrity status indicators, archived-file rows, restore/delete actions,
-   empty-state messaging, and responsive behavior.
-
-   A native HTML <dialog> is used instead of a manually positioned overlay.
-   This allows the browser to provide built-in modal behavior such as the
-   Escape key for closing the window and a native ::backdrop layer.
-*/
+ * Author: Santosh Tripathee
+ *
+ * Archived items, verification summaries, and restore actions share one modal layout.
+ * The native dialog supplies keyboard dismissal and the backdrop.
+ */
 
 
 /* ==========================================================================

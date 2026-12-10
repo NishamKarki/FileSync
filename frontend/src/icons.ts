@@ -1,8 +1,7 @@
-/*
- * This shared icon utility was written by Rabindra Neupane.
- * It keeps FileSync's Lucide icons consistent across navigation items,
- * buttons, dialogs, and other interface controls.
- */
+// Author: Rabindra Neupane
+
+// FileSync buttons and navigation share one set of Lucide SVG defaults.
+// Callers can override the icon dimensions or accessible label where needed.
 
 import {
     Activity,
@@ -88,30 +87,30 @@ export {
  * settings.
  */
 export function createLucideIcon(
-    iconNode: IconNode,
-    options: { size?: number; strokeWidth?: number; className?: string } = {},
+    activeIconNode: IconNode,
+    lucideIconOptions: { size?: number; strokeWidth?: number; className?: string } = {},
 ): SVGElement {
 
     // Use FileSync's standard 16px icon size unless the caller overrides it.
-    const iconSize = options.size ?? 16;
+    const activeIconSize = lucideIconOptions.size ?? 16;
 
     // Use the normal Lucide stroke weight unless a different weight is requested.
-    const strokeWidth = options.strokeWidth ?? 1.75;
+    const activeStrokeWidth = lucideIconOptions.strokeWidth ?? 1.75;
 
     // Always retain the shared lucide-icon class when custom styling is added.
-    const className = options.className
-        ? `lucide-icon ${options.className}`
+    const activeClassName = lucideIconOptions.className
+        ? `lucide-icon ${lucideIconOptions.className}`
         : 'lucide-icon';
 
     /*
      * The SVG is decorative because the surrounding button or control already
      * provides its accessible label.
      */
-    return createElement(iconNode, {
-        width: iconSize,
-        height: iconSize,
-        'stroke-width': strokeWidth,
-        class: className,
+    return createElement(activeIconNode, {
+        width: activeIconSize,
+        height: activeIconSize,
+        'stroke-width': activeStrokeWidth,
+        class: activeClassName,
         'aria-hidden': 'true',
     });
 }
@@ -125,20 +124,20 @@ export function createLucideIcon(
  */
 export function mountIcon(
     selectorOrElement: string | Element | null,
-    iconNode: IconNode,
-    options: { size?: number; strokeWidth?: number; className?: string } = {},
+    activeIconNode: IconNode,
+    mountIconOptions: { size?: number; strokeWidth?: number; className?: string } = {},
 ): void {
 
     // Resolve either a CSS selector or an already available DOM element.
-    const targetElement = typeof selectorOrElement === 'string'
+    const activeTargetElement = typeof selectorOrElement === 'string'
         ? document.querySelector(selectorOrElement)
         : selectorOrElement;
 
     // Some controls are optional, so silently skip mounting when none exists.
-    if (!targetElement) return;
+    if (!activeTargetElement) return;
 
     // Replace any previous contents so each icon slot contains only one icon.
-    targetElement.replaceChildren(
-        createLucideIcon(iconNode, options),
+    activeTargetElement.replaceChildren(
+        createLucideIcon(activeIconNode, mountIconOptions),
     );
 }

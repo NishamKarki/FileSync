@@ -1,8 +1,7 @@
-/*
- * This conflict-resolution interface was written by Santosh Tripathee.
- * It controls FileSync's conflict alert banner, conflict comparison dialog,
- * resolution choices, navigation badge, and post-resolution confirmation.
- */
+// Author: Santosh Tripathee
+
+// The conflict panel gives the user both revisions and the available resolution choices.
+// After a successful resolution, the workspace can show where the copies were saved.
 
 import { GetConflictDetails, GetConflicts, GetRegisteredDevices, GetRegistrationStatus, ResolveConflict } from '../wailsjs/go/main/App';
 import { main } from '../wailsjs/go/models';
@@ -15,31 +14,31 @@ import './conflict-panel.css';
 /*
  * Check whether Wails has mounted the generated Go backend bindings.
  */
-const bindingsReady = () => Boolean((window as { go?: unknown }).go);
+const conflictBindingsReady = () => Boolean((window as { go?: unknown }).go);
 
 
 /*
  * Check whether the Wails runtime is available before registering events.
  */
-const runtimeReady = () => Boolean((window as { runtime?: unknown }).runtime);
+const conflictRuntimeReady = () => Boolean((window as { runtime?: unknown }).runtime);
 
 
 /*
  * Define the three conflict-resolution choices displayed to the user.
  * Each choice contains its label, icon, visual tone, and explanation.
  */
-const RESOLUTION_OPTIONS = [
+const conflictResolutionOptions = [
     {
         choice: 'keep-both', title: 'Keep both', icon: Copy, tone: 'green', recommended: true,
-        describe: (fileName: string, peerLabel: string) => `This device's version stays. ${peerLabel}'s is saved as ${conflictCopyFilename(fileName)}`,
+        describe: (workspaceFileName: string, conflictPeerLabel: string) => `This device's version stays. ${conflictPeerLabel}'s is saved as ${conflictCopyFilename(workspaceFileName)}`,
     },
     {
         choice: 'keep-mine', title: 'Keep mine', icon: Laptop, tone: 'blue', recommended: false,
-        describe: (_fileName: string, peerLabel: string) => `This device's version stays. ${peerLabel}'s stays archived`,
+        describe: (_fileName: string, conflictPeerLabel: string) => `This device's version stays. ${conflictPeerLabel}'s stays archived`,
     },
     {
         choice: 'use-incoming', title: 'Use incoming', icon: Download, tone: 'amber', recommended: false,
-        describe: (_fileName: string, peerLabel: string) => `${peerLabel}'s version replaces this one. This one is backed up first`,
+        describe: (_fileName: string, conflictPeerLabel: string) => `${conflictPeerLabel}'s version replaces this one. This one is backed up first`,
     },
 ] as const;
 
@@ -47,7 +46,7 @@ const RESOLUTION_OPTIONS = [
 /*
  * Headings used by the confirmation notice after a conflict is resolved.
  */
-const OUTCOME_HEADINGS: Record<string, string> = {
+const conflictOutcomeHeadings: Record<string, string> = {
     'keep-both': 'Kept both versions',
     'keep-mine': 'Kept my version',
     'use-incoming': 'Using the other version',
@@ -55,11 +54,11 @@ const OUTCOME_HEADINGS: Record<string, string> = {
 
 
 /* References to the conflict UI elements created during setup. */
-let navBtn: HTMLButtonElement | null = null;
-let alertBackdrop: HTMLDivElement | null = null;
-let modalDialog: HTMLDialogElement | null = null;
-let toastEl: HTMLDivElement | null = null;
-let toastTimer: number | undefined;
+let conflictNavBtn: HTMLButtonElement | null = null;
+let conflictAlertBackdrop: HTMLDivElement | null = null;
+let conflictModalDialog: HTMLDialogElement | null = null;
+let conflictToastElement: HTMLDivElement | null = null;
+let conflictToastTimer: number | undefined;
 
 
 /*
@@ -67,19 +66,19 @@ let toastTimer: number | undefined;
  * notice, and backend event listeners used by the Conflicts interface.
  */
 export function setupConflictPanel() {
-    navBtn = document.querySelector<HTMLButtonElement>('#conflicts-button');
-    navBtn?.addEventListener('click', () => { void openConflictModal(); });
+    conflictNavBtn = document.querySelector<HTMLButtonElement>('#conflicts-button');
+    conflictNavBtn?.addEventListener('click', () => { void openConflictModal(); });
 
 
     /*
      * Create the immediate conflict notification that blocks the workspace
      * until the user chooses Take action or Review later.
      */
-    alertBackdrop = document.createElement('div');
-    alertBackdrop.className = 'conflict-backdrop';
-    alertBackdrop.hidden = true;
+    conflictAlertBackdrop = document.createElement('div');
+    conflictAlertBackdrop.className = 'conflict-backdrop';
+    conflictAlertBackdrop.hidden = true;
 
-    alertBackdrop.innerHTML = [
+    conflictAlertBackdrop.innerHTML = [
         '<div class="conflict-banner" role="alertdialog" aria-modal="true" aria-labelledby="conflict-banner-title">',
         '<div id="conflict-banner-icon" class="conflict-banner-icon"></div>',
         '<p class="conflict-banner-title" id="conflict-banner-title">CONFLICT DETECTED</p>',
@@ -90,20 +89,20 @@ export function setupConflictPanel() {
         '</div>',
     ].join('');
 
-    alertBackdrop.querySelector('#conflict-banner-icon')?.appendChild(createLucideIcon(ArrowLeftRight, { size: 22 }));
-    document.body.appendChild(alertBackdrop);
+    conflictAlertBackdrop.querySelector('#conflict-banner-icon')?.appendChild(createLucideIcon(ArrowLeftRight, { size: 22 }));
+    document.body.appendChild(conflictAlertBackdrop);
 
 
     /*
      * Build the main native dialog where local and incoming versions are
      * compared and the user selects how the conflict should be resolved.
      */
-    modalDialog = document.createElement('dialog');
-    modalDialog.id = 'conflict-dialog';
-    modalDialog.className = 'conflict-dialog';
-    modalDialog.setAttribute('aria-labelledby', 'conflict-panel-heading');
+    conflictModalDialog = document.createElement('dialog');
+    conflictModalDialog.id = 'conflict-dialog';
+    conflictModalDialog.className = 'conflict-dialog';
+    conflictModalDialog.setAttribute('aria-labelledby', 'conflict-panel-heading');
 
-    modalDialog.innerHTML = [
+    conflictModalDialog.innerHTML = [
         '<div class="conflict-panel-shell">',
         '<div class="conflict-panel-topbar">',
         '<div class="conflict-panel-heading-group">',
@@ -116,20 +115,20 @@ export function setupConflictPanel() {
         '</div>',
     ].join('');
 
-    modalDialog.querySelector('#conflict-dialog-icon')?.appendChild(createLucideIcon(AlertTriangle, { size: 16 }));
-    modalDialog.querySelector('#conflict-panel-close')?.appendChild(createLucideIcon(X, { size: 16 }));
-    document.body.appendChild(modalDialog);
+    conflictModalDialog.querySelector('#conflict-dialog-icon')?.appendChild(createLucideIcon(AlertTriangle, { size: 16 }));
+    conflictModalDialog.querySelector('#conflict-panel-close')?.appendChild(createLucideIcon(X, { size: 16 }));
+    document.body.appendChild(conflictModalDialog);
 
 
     /*
      * Create the small confirmation notice displayed after a conflict choice
      * has been successfully saved.
      */
-    toastEl = document.createElement('div');
-    toastEl.className = 'conflict-done';
-    toastEl.setAttribute('role', 'status');
-    toastEl.hidden = true;
-    document.body.appendChild(toastEl);
+    conflictToastElement = document.createElement('div');
+    conflictToastElement.className = 'conflict-done';
+    conflictToastElement.setAttribute('role', 'status');
+    conflictToastElement.hidden = true;
+    document.body.appendChild(conflictToastElement);
 
 
     // Connect the banner and dialog controls.
@@ -144,14 +143,14 @@ export function setupConflictPanel() {
 
 
     // Clicking directly on the dialog backdrop closes the conflict window.
-    modalDialog.addEventListener('click', (ev) => {
-        if (ev.target === modalDialog) closeConflictModal();
+    conflictModalDialog.addEventListener('click', (currentWatcherEvent) => {
+        if (currentWatcherEvent.target === conflictModalDialog) closeConflictModal();
     });
 
 
     // Return keyboard focus to the Conflicts navigation button after closing.
-    modalDialog.addEventListener('close', () => {
-        navBtn?.focus();
+    conflictModalDialog.addEventListener('close', () => {
+        conflictNavBtn?.focus();
     });
 
 
@@ -159,11 +158,11 @@ export function setupConflictPanel() {
      * React immediately when the Go backend detects a new synchronization
      * conflict. Open dialogs refresh directly; otherwise the alert is shown.
      */
-    if (runtimeReady()) {
+    if (conflictRuntimeReady()) {
         EventsOn('conflict-detected', () => {
             void syncConflictBadge();
 
-            if (modalDialog?.open) {
+            if (conflictModalDialog?.open) {
                 void renderActiveConflict();
             } else {
                 revealAlertBanner();
@@ -173,7 +172,7 @@ export function setupConflictPanel() {
 
 
     // Load the initial number of unresolved conflicts when Wails is ready.
-    if (bindingsReady()) {
+    if (conflictBindingsReady()) {
         void syncConflictBadge();
     }
 }
@@ -184,7 +183,7 @@ export function setupConflictPanel() {
  * primary Take action button.
  */
 function revealAlertBanner() {
-    if (alertBackdrop) alertBackdrop.hidden = false;
+    if (conflictAlertBackdrop) conflictAlertBackdrop.hidden = false;
     document.getElementById('conflict-take-action')?.focus();
 }
 
@@ -194,7 +193,7 @@ function revealAlertBanner() {
  * for later review.
  */
 function dismissAlertBanner() {
-    if (alertBackdrop) alertBackdrop.hidden = true;
+    if (conflictAlertBackdrop) conflictAlertBackdrop.hidden = true;
 }
 
 
@@ -203,12 +202,12 @@ function dismissAlertBanner() {
  * conflict currently waiting for a decision.
  */
 async function openConflictModal() {
-    if (!modalDialog) return;
+    if (!conflictModalDialog) return;
 
     dismissAlertBanner();
 
-    if (!modalDialog.open) {
-        modalDialog.showModal();
+    if (!conflictModalDialog.open) {
+        conflictModalDialog.showModal();
     }
 
     await renderActiveConflict();
@@ -219,7 +218,7 @@ async function openConflictModal() {
  * Close the native conflict dialog when it is currently open.
  */
 function closeConflictModal() {
-    if (modalDialog?.open) modalDialog.close();
+    if (conflictModalDialog?.open) conflictModalDialog.close();
 }
 
 
@@ -227,25 +226,25 @@ function closeConflictModal() {
  * Rebuild the Conflicts sidebar button and display the number of unresolved
  * conflicts when one or more are pending.
  */
-function setNavBadgeCount(pending: number) {
-    if (!navBtn) return;
+function setConflictBadge(pendingItemCount: number) {
+    if (!conflictNavBtn) return;
 
-    const iconWrap = document.createElement('span');
-    iconWrap.className = 'nav-icon-slot';
-    iconWrap.appendChild(createLucideIcon(AlertTriangle, { size: 16 }));
+    const conflictIconWrap = document.createElement('span');
+    conflictIconWrap.className = 'nav-icon-slot';
+    conflictIconWrap.appendChild(createLucideIcon(AlertTriangle, { size: 16 }));
 
-    const labelWrap = document.createElement('span');
-    labelWrap.textContent = 'Conflicts';
+    const conflictLabelWrap = document.createElement('span');
+    conflictLabelWrap.textContent = 'Conflicts';
 
     // Remove the previous badge before rebuilding the button.
-    navBtn.replaceChildren(iconWrap, labelWrap);
+    conflictNavBtn.replaceChildren(conflictIconWrap, conflictLabelWrap);
 
-    if (pending > 0) {
-        navBtn.appendChild(buildTextEl('span', 'conflict-count-badge', String(pending)));
+    if (pendingItemCount > 0) {
+        conflictNavBtn.appendChild(buildTextEl('span', 'conflict-count-badge', String(pendingItemCount)));
     }
 
     // The CSS warning appearance is only active while conflicts exist.
-    navBtn.classList.toggle('has-conflicts', pending > 0);
+    conflictNavBtn.classList.toggle('has-conflicts', pendingItemCount > 0);
 }
 
 
@@ -255,11 +254,11 @@ function setNavBadgeCount(pending: number) {
  */
 async function syncConflictBadge() {
     try {
-        const list = await GetConflicts();
-        setNavBadgeCount(list.length);
+        const conflictBadgeList = await GetConflicts();
+        setConflictBadge(conflictBadgeList.length);
 
-    } catch (err) {
-        if (navBtn) navBtn.title = `Cannot load conflicts: ${err}`;
+    } catch (currentOperationError) {
+        if (conflictNavBtn) conflictNavBtn.title = `Cannot load conflicts: ${currentOperationError}`;
     }
 }
 
@@ -269,14 +268,14 @@ async function syncConflictBadge() {
  * metadata, and available resolution choices inside the dialog.
  */
 async function renderActiveConflict() {
-    const bodyEl = document.getElementById('conflict-panel-body');
-    if (!bodyEl) return;
+    const conflictBodyEl = document.getElementById('conflict-panel-body');
+    if (!conflictBodyEl) return;
 
 
     // Fall back to the empty state when the Wails backend is unavailable.
-    if (!bindingsReady()) {
-        setNavBadgeCount(0);
-        bodyEl.replaceChildren(buildEmptyConflictState());
+    if (!conflictBindingsReady()) {
+        setConflictBadge(0);
+        conflictBodyEl.replaceChildren(buildConflictPlaceholder());
         return;
     }
 
@@ -285,22 +284,22 @@ async function renderActiveConflict() {
      * Fetch all unresolved conflict records so the interface knows both which
      * conflict should be shown first and how many remain in the queue.
      */
-    let pending: main.ConflictRecord[];
+    let pendingItemCount: main.ConflictRecord[];
 
     try {
-        pending = await GetConflicts();
+        pendingItemCount = await GetConflicts();
 
-    } catch (err) {
-        bodyEl.textContent = `Cannot load conflicts: ${err}`;
+    } catch (currentOperationError) {
+        conflictBodyEl.textContent = `Cannot load conflicts: ${currentOperationError}`;
         return;
     }
 
-    setNavBadgeCount(pending.length);
+    setConflictBadge(pendingItemCount.length);
 
 
     // Show a simple completion state when no unresolved conflicts remain.
-    if (pending.length === 0) {
-        bodyEl.replaceChildren(buildEmptyConflictState());
+    if (pendingItemCount.length === 0) {
+        conflictBodyEl.replaceChildren(buildConflictPlaceholder());
         return;
     }
 
@@ -309,36 +308,36 @@ async function renderActiveConflict() {
      * Resolve readable local/peer names and optional file-version details.
      * The first pending conflict becomes the active conflict shown to the user.
      */
-    const head = pending[0];
+    const activeConflictHead = pendingItemCount[0];
 
-    const [peerNames, localName] = await Promise.all([
-        fetchPeerNameMap(),
-        fetchLocalDeviceName(),
+    const [conflictPeerNames, conflictLocalName] = await Promise.all([
+        loadPeerNames(),
+        loadDeviceName(),
     ]);
 
-    let details: main.ConflictDetails | null = null;
+    let currentItemDetails: main.ConflictDetails | null = null;
 
     try {
-        details = await GetConflictDetails(head.id);
+        currentItemDetails = await GetConflictDetails(activeConflictHead.id);
 
     } catch {
         // Metadata preview is optional; conflict resolution still works without it.
     }
 
 
-    bodyEl.replaceChildren(
-        buildConflictComparisonView(
-            head,
-            pending.length,
-            details,
-            peerNames,
-            localName,
+    conflictBodyEl.replaceChildren(
+        buildConflictComparison(
+            activeConflictHead,
+            pendingItemCount.length,
+            currentItemDetails,
+            conflictPeerNames,
+            conflictLocalName,
         ),
     );
 
 
     // Default keyboard focus to Keep both, which is the recommended safe choice.
-    bodyEl.querySelector<HTMLButtonElement>('.conflict-button-primary')?.focus();
+    conflictBodyEl.querySelector<HTMLButtonElement>('.conflict-button-primary')?.focus();
 }
 
 
@@ -346,17 +345,17 @@ async function renderActiveConflict() {
  * Build the message displayed when there are currently no unresolved
  * synchronization conflicts.
  */
-function buildEmptyConflictState(): HTMLElement {
-    const box = document.createElement('div');
-    box.className = 'conflict-empty';
+function buildConflictPlaceholder(): HTMLElement {
+    const createElementBox = document.createElement('div');
+    createElementBox.className = 'conflict-empty';
 
-    box.append(
+    createElementBox.append(
         buildTextEl('p', 'conflict-empty-title', 'No conflicts are waiting for a decision.'),
         buildTextEl('p', '', 'Files modified independently on two devices appear here.'),
         buildButtonEl('Close', 'conflict-button-plain', closeConflictModal),
     );
 
-    return box;
+    return createElementBox;
 }
 
 
@@ -364,47 +363,47 @@ function buildEmptyConflictState(): HTMLElement {
  * Build the complete comparison interface for one conflict, including local
  * and incoming file information, resolution choices, and conflict metadata.
  */
-function buildConflictComparisonView(
-    record: main.ConflictRecord,
-    totalPending: number,
-    details: main.ConflictDetails | null,
-    peerNames: Map<string, string>,
-    localName: string,
+function buildConflictComparison(
+    currentDatabaseRecord: main.ConflictRecord,
+    conflictTotalPending: number,
+    currentItemDetails: main.ConflictDetails | null,
+    conflictPeerNames: Map<string, string>,
+    conflictLocalName: string,
 ): HTMLElement {
 
     // Convert the sender's device ID into a readable device name when possible.
-    const senderLabel = formatPeerLabel(record.senderDeviceId, peerNames);
-    const root = document.createElement('div');
+    const conflictSenderLabel = formatPeerLabel(currentDatabaseRecord.senderDeviceId, conflictPeerNames);
+    const workspaceRootDirectory = document.createElement('div');
 
 
     /*
      * Build the heading that identifies the conflict, affected filename, and
      * current position in the unresolved-conflict queue.
      */
-    const header = document.createElement('div');
-    header.className = 'conflict-header';
+    const createElementHeader = document.createElement('div');
+    createElementHeader.className = 'conflict-header';
 
-    const iconWrap = document.createElement('div');
-    iconWrap.className = 'conflict-header-icon';
-    iconWrap.appendChild(createLucideIcon(ArrowLeftRight, { size: 18 }));
+    const conflictIconWrap = document.createElement('div');
+    conflictIconWrap.className = 'conflict-header-icon';
+    conflictIconWrap.appendChild(createLucideIcon(ArrowLeftRight, { size: 18 }));
 
-    const titleBlock = document.createElement('div');
-    titleBlock.className = 'conflict-header-text';
+    const conflictTitleBlock = document.createElement('div');
+    conflictTitleBlock.className = 'conflict-header-text';
 
-    const heading = buildTextEl('h2', '', 'A file was changed on 2 devices');
-    heading.id = 'conflict-panel-heading';
+    const textElHeading = buildTextEl('h2', '', 'A file was changed on 2 devices');
+    textElHeading.id = 'conflict-panel-heading';
 
-    const fileRow = document.createElement('p');
-    fileRow.className = 'conflict-file-line';
+    const conflictFileRow = document.createElement('p');
+    conflictFileRow.className = 'conflict-file-line';
 
-    fileRow.append(
+    conflictFileRow.append(
         buildTextEl('span', 'conflict-muted', 'File name: '),
-        buildTextEl('span', 'conflict-file-name', record.fileId),
+        buildTextEl('span', 'conflict-file-name', currentDatabaseRecord.fileId),
     );
 
-    titleBlock.append(
-        heading,
-        fileRow,
+    conflictTitleBlock.append(
+        textElHeading,
+        conflictFileRow,
         buildTextEl(
             'p',
             'conflict-muted conflict-small',
@@ -412,10 +411,10 @@ function buildConflictComparisonView(
         ),
     );
 
-    header.append(
-        iconWrap,
-        titleBlock,
-        buildTextEl('span', 'conflict-counter', `1 of ${totalPending}`),
+    createElementHeader.append(
+        conflictIconWrap,
+        conflictTitleBlock,
+        buildTextEl('span', 'conflict-counter', `1 of ${conflictTotalPending}`),
     );
 
 
@@ -423,19 +422,19 @@ function buildConflictComparisonView(
      * Display the version stored on this device beside the version received
      * from the other device so the user can compare them before deciding.
      */
-    const comparisonGrid = document.createElement('div');
-    comparisonGrid.className = 'conflict-versions';
+    const conflictComparisonGrid = document.createElement('div');
+    conflictComparisonGrid.className = 'conflict-versions';
 
-    comparisonGrid.append(
+    conflictComparisonGrid.append(
         buildSideCard(
             'mine',
-            localName ? `This device · ${localName}` : 'This device',
-            details?.mine,
+            conflictLocalName ? `This device · ${conflictLocalName}` : 'This device',
+            currentItemDetails?.mine,
         ),
         buildSideCard(
             'other',
-            `From ${senderLabel}`,
-            details?.other,
+            `From ${conflictSenderLabel}`,
+            currentItemDetails?.other,
         ),
     );
 
@@ -444,47 +443,47 @@ function buildConflictComparisonView(
      * Generate the resolution rows from RESOLUTION_OPTIONS so all choices use
      * the same structure while retaining their different icons and descriptions.
      */
-    const actionsList = document.createElement('div');
-    actionsList.className = 'conflict-choices';
+    const conflictActionsList = document.createElement('div');
+    conflictActionsList.className = 'conflict-choices';
 
-    for (const opt of RESOLUTION_OPTIONS) {
-        const row = document.createElement('div');
-        row.className = 'conflict-choice';
+    for (const conflictComparisonOpt of conflictResolutionOptions) {
+        const currentDataRow = document.createElement('div');
+        currentDataRow.className = 'conflict-choice';
 
-        const badge = document.createElement('div');
-        badge.className = `conflict-choice-icon tone-${opt.tone}`;
-        badge.appendChild(createLucideIcon(opt.icon, { size: 16 }));
+        const createElementBadge = document.createElement('div');
+        createElementBadge.className = `conflict-choice-icon tone-${conflictComparisonOpt.tone}`;
+        createElementBadge.appendChild(createLucideIcon(conflictComparisonOpt.icon, { size: 16 }));
 
-        const copy = document.createElement('div');
-        copy.className = 'conflict-choice-text';
+        const createElementCopy = document.createElement('div');
+        createElementCopy.className = 'conflict-choice-text';
 
-        const titleEl = buildTextEl('p', 'conflict-choice-title', opt.title);
+        const conflictTitleEl = buildTextEl('p', 'conflict-choice-title', conflictComparisonOpt.title);
 
-        if (opt.recommended) {
-            titleEl.appendChild(
+        if (conflictComparisonOpt.recommended) {
+            conflictTitleEl.appendChild(
                 buildTextEl('span', 'conflict-recommended', 'Recommended'),
             );
         }
 
-        copy.append(
-            titleEl,
+        createElementCopy.append(
+            conflictTitleEl,
             buildTextEl(
                 'p',
                 'conflict-muted conflict-small',
-                opt.describe(record.fileId, senderLabel),
+                conflictComparisonOpt.describe(currentDatabaseRecord.fileId, conflictSenderLabel),
             ),
         );
 
-        const actionBtn = buildButtonEl(
-            opt.title,
-            opt.recommended ? 'conflict-button-primary' : 'conflict-button-plain',
+        const conflictActionBtn = buildButtonEl(
+            conflictComparisonOpt.title,
+            conflictComparisonOpt.recommended ? 'conflict-button-primary' : 'conflict-button-plain',
             () => {
-                void applyResolutionChoice(record, opt.choice, actionsList);
+                void applyResolutionChoice(currentDatabaseRecord, conflictComparisonOpt.choice, conflictActionsList);
             },
         );
 
-        row.append(badge, copy, actionBtn);
-        actionsList.appendChild(row);
+        currentDataRow.append(createElementBadge, createElementCopy, conflictActionBtn);
+        conflictActionsList.appendChild(currentDataRow);
     }
 
 
@@ -492,21 +491,21 @@ function buildConflictComparisonView(
      * The footer reassures the user that FileSync preserves data and also
      * records when the conflict was originally detected.
      */
-    const footer = document.createElement('div');
-    footer.className = 'conflict-footer';
+    const createElementFooter = document.createElement('div');
+    createElementFooter.className = 'conflict-footer';
 
-    const note = document.createElement('p');
-    note.className = 'conflict-muted conflict-small conflict-safe';
+    const createElementNote = document.createElement('p');
+    createElementNote.className = 'conflict-muted conflict-small conflict-safe';
 
-    note.append(
+    createElementNote.append(
         createLucideIcon(ShieldCheck, { size: 14 }),
         document.createTextNode(
-            ` Nothing is deleted · Detected ${formatIsoTime(record.detectedAt)}`,
+            ` Nothing is deleted · Detected ${formatIsoTime(currentDatabaseRecord.detectedAt)}`,
         ),
     );
 
-    footer.append(
-        note,
+    createElementFooter.append(
+        createElementNote,
         buildButtonEl(
             'Decide later',
             'conflict-button-plain',
@@ -519,20 +518,20 @@ function buildConflictComparisonView(
      * Resolution errors are written into this live status line without
      * rebuilding the entire dialog.
      */
-    const statusLine = document.createElement('p');
-    statusLine.id = 'conflict-panel-status';
-    statusLine.setAttribute('role', 'status');
+    const conflictStatusLine = document.createElement('p');
+    conflictStatusLine.id = 'conflict-panel-status';
+    conflictStatusLine.setAttribute('role', 'status');
 
 
-    root.append(
-        header,
-        comparisonGrid,
-        actionsList,
-        statusLine,
-        footer,
+    workspaceRootDirectory.append(
+        createElementHeader,
+        conflictComparisonGrid,
+        conflictActionsList,
+        conflictStatusLine,
+        createElementFooter,
     );
 
-    return root;
+    return workspaceRootDirectory;
 }
 
 
@@ -541,19 +540,19 @@ function buildConflictComparisonView(
  * and optional text preview when the backend provides those details.
  */
 function buildSideCard(
-    side: 'mine' | 'other',
-    heading: string,
-    info: main.VersionDetails | undefined,
+    sideCardSide: 'mine' | 'other',
+    sideCardHeading: string,
+    sideCardInfo: main.VersionDetails | undefined,
 ): HTMLElement {
 
-    const card = document.createElement('div');
-    card.className = `conflict-version owner-${side}`;
+    const createElementCard = document.createElement('div');
+    createElementCard.className = `conflict-version owner-${sideCardSide}`;
 
-    const inner = document.createElement('div');
-    inner.className = 'conflict-version-body';
+    const createElementInner = document.createElement('div');
+    createElementInner.className = 'conflict-version-body';
 
-    inner.appendChild(
-        buildTextEl('p', 'conflict-version-label', heading),
+    createElementInner.appendChild(
+        buildTextEl('p', 'conflict-version-label', sideCardHeading),
     );
 
 
@@ -561,18 +560,18 @@ function buildSideCard(
      * Text files may include a short preview. Binary formats still show their
      * size and modification time but use a No preview message instead.
      */
-    if (info?.found) {
-        inner.appendChild(
+    if (sideCardInfo?.found) {
+        createElementInner.appendChild(
             buildTextEl(
                 'p',
                 'conflict-version-meta',
-                `${formatByteSize(info.sizeBytes)} · ${formatIsoTime(info.modifiedAt)}`,
+                `${formatByteSize(sideCardInfo.sizeBytes)} · ${formatIsoTime(sideCardInfo.modifiedAt)}`,
             ),
         );
 
-        inner.appendChild(
-            info.preview
-                ? buildTextEl('pre', 'conflict-preview', info.preview)
+        createElementInner.appendChild(
+            sideCardInfo.preview
+                ? buildTextEl('pre', 'conflict-preview', sideCardInfo.preview)
                 : buildTextEl(
                     'p',
                     'conflict-preview conflict-preview-none',
@@ -581,7 +580,7 @@ function buildSideCard(
         );
 
     } else {
-        inner.appendChild(
+        createElementInner.appendChild(
             buildTextEl(
                 'p',
                 'conflict-version-meta',
@@ -591,8 +590,8 @@ function buildSideCard(
     }
 
 
-    card.appendChild(inner);
-    return card;
+    createElementCard.appendChild(createElementInner);
+    return createElementCard;
 }
 
 
@@ -601,19 +600,19 @@ function buildSideCard(
  * queue, and display which versions were preserved by the resolution.
  */
 async function applyResolutionChoice(
-    record: main.ConflictRecord,
-    choice: string,
-    actionsContainer: HTMLElement,
+    currentDatabaseRecord: main.ConflictRecord,
+    resolutionChoiceChoice: string,
+    conflictActionsContainer: HTMLElement,
 ) {
 
     // Disable every resolution button while the backend applies the decision.
-    actionsContainer.querySelectorAll('button').forEach(btn => {
-        btn.disabled = true;
+    conflictActionsContainer.querySelectorAll('button').forEach(resolutionChoiceBtn => {
+        resolutionChoiceBtn.disabled = true;
     });
 
 
     try {
-        const outcome = await ResolveConflict(record.id, choice);
+        const resolutionChoiceOutcome = await ResolveConflict(currentDatabaseRecord.id, resolutionChoiceChoice);
 
 
         /*
@@ -625,17 +624,17 @@ async function applyResolutionChoice(
                 'filesync:conflict-resolved',
                 {
                     detail: {
-                        fileId: record.fileId,
-                        choice,
+                        fileId: currentDatabaseRecord.fileId,
+                        choice: resolutionChoiceChoice,
                     },
                 },
             ),
         );
 
 
-        displayToast(
-            OUTCOME_HEADINGS[choice] ?? 'Done',
-            outcome.saved ?? [],
+        showConflictToast(
+            conflictOutcomeHeadings[resolutionChoiceChoice] ?? 'Done',
+            resolutionChoiceOutcome.saved ?? [],
         );
 
 
@@ -643,28 +642,28 @@ async function applyResolutionChoice(
          * Reload unresolved conflicts after the backend finishes. Close the
          * dialog when the queue is empty; otherwise advance to the next one.
          */
-        const left = await GetConflicts();
-        setNavBadgeCount(left.length);
+        const resolutionChoiceLeft = await GetConflicts();
+        setConflictBadge(resolutionChoiceLeft.length);
 
-        if (left.length === 0) {
+        if (resolutionChoiceLeft.length === 0) {
             closeConflictModal();
         } else {
             await renderActiveConflict();
         }
 
-    } catch (err) {
+    } catch (currentOperationError) {
 
         // Keep the current conflict visible if the backend could not save the choice.
-        const statusEl = document.getElementById('conflict-panel-status');
+        const conflictStatusEl = document.getElementById('conflict-panel-status');
 
-        if (statusEl) {
-            statusEl.textContent = `Couldn't finish this choice for ${record.fileId}: ${err}`;
+        if (conflictStatusEl) {
+            conflictStatusEl.textContent = `Couldn't finish this choice for ${currentDatabaseRecord.fileId}: ${currentOperationError}`;
         }
 
 
         // Re-enable the choices so the user can retry after a failed request.
-        actionsContainer.querySelectorAll('button').forEach(btn => {
-            btn.disabled = false;
+        conflictActionsContainer.querySelectorAll('button').forEach(conflictBtnElement => {
+            conflictBtnElement.disabled = false;
         });
     }
 }
@@ -674,25 +673,25 @@ async function applyResolutionChoice(
  * Display a temporary confirmation notice describing the selected resolution
  * and any local/incoming versions that FileSync preserved.
  */
-function displayToast(
-    heading: string,
-    preserved: main.SavedVersion[],
+function showConflictToast(
+    conflictToastHeading: string,
+    conflictToastPreserved: main.SavedVersion[],
 ) {
-    if (!toastEl) return;
+    if (!conflictToastElement) return;
 
-    toastEl.replaceChildren();
-
-
-    const iconWrap = document.createElement('div');
-    iconWrap.className = 'conflict-done-icon';
-    iconWrap.appendChild(createLucideIcon(Check, { size: 15 }));
+    conflictToastElement.replaceChildren();
 
 
-    const body = document.createElement('div');
-    body.className = 'conflict-done-text';
+    const conflictIconWrap = document.createElement('div');
+    conflictIconWrap.className = 'conflict-done-icon';
+    conflictIconWrap.appendChild(createLucideIcon(Check, { size: 15 }));
 
-    body.appendChild(
-        buildTextEl('p', 'conflict-done-title', heading),
+
+    const createElementBody = document.createElement('div');
+    createElementBody.className = 'conflict-done-text';
+
+    createElementBody.appendChild(
+        buildTextEl('p', 'conflict-done-title', conflictToastHeading),
     );
 
 
@@ -700,8 +699,8 @@ function displayToast(
      * When the backend preserved one or more versions, show their ownership
      * and exact filesystem paths in the confirmation notice.
      */
-    if (preserved.length > 0) {
-        body.appendChild(
+    if (conflictToastPreserved.length > 0) {
+        createElementBody.appendChild(
             buildTextEl(
                 'p',
                 'conflict-muted conflict-small',
@@ -709,40 +708,40 @@ function displayToast(
             ),
         );
 
-        const list = document.createElement('div');
-        list.className = 'conflict-saved-list';
+        const createElementList = document.createElement('div');
+        createElementList.className = 'conflict-saved-list';
 
-        for (const item of preserved) {
-            list.append(
+        for (const currentListItem of conflictToastPreserved) {
+            createElementList.append(
                 buildTextEl(
                     'span',
-                    `conflict-saved-owner owner-${item.owner}`,
-                    item.owner === 'mine' ? 'Mine' : 'Other',
+                    `conflict-saved-owner owner-${currentListItem.owner}`,
+                    currentListItem.owner === 'mine' ? 'Mine' : 'Other',
                 ),
                 buildTextEl(
                     'span',
                     'conflict-saved-path',
-                    item.path,
+                    currentListItem.path,
                 ),
             );
         }
 
-        body.appendChild(list);
+        createElementBody.appendChild(createElementList);
     }
 
 
-    toastEl.append(iconWrap, body);
-    toastEl.hidden = false;
+    conflictToastElement.append(conflictIconWrap, createElementBody);
+    conflictToastElement.hidden = false;
 
 
     /*
      * Replace any existing timer so repeated resolutions keep the newest
      * confirmation visible for the full six seconds.
      */
-    window.clearTimeout(toastTimer);
+    window.clearTimeout(conflictToastTimer);
 
-    toastTimer = window.setTimeout(() => {
-        if (toastEl) toastEl.hidden = true;
+    conflictToastTimer = window.setTimeout(() => {
+        if (conflictToastElement) conflictToastElement.hidden = true;
     }, 6000);
 }
 
@@ -752,13 +751,13 @@ function displayToast(
  * A short timeout prevents a slow coordinator lookup from blocking the
  * conflict dialog.
  */
-async function fetchPeerNameMap(): Promise<Map<string, string>> {
-    const map = new Map<string, string>();
+async function loadPeerNames(): Promise<Map<string, string>> {
+    const peerNamesMap = new Map<string, string>();
 
     try {
-        const deadline = new Promise<never>((_, reject) => {
+        const peerNamesDeadline = new Promise<never>((_, peerNamesReject) => {
             window.setTimeout(
-                () => reject(new Error('timed out')),
+                () => peerNamesReject(new Error('timed out')),
                 1500,
             );
         });
@@ -768,30 +767,30 @@ async function fetchPeerNameMap(): Promise<Map<string, string>> {
          * Whichever completes first wins: the coordinator response or the
          * timeout. Conflict resolution can still continue if lookup stalls.
          */
-        const peers = await Promise.race([
+        const peerNamesPeers = await Promise.race([
             GetRegisteredDevices(),
-            deadline,
+            peerNamesDeadline,
         ]);
 
-        for (const peer of peers) {
-            map.set(peer.id, peer.name);
+        for (const selectedRemotePeer of peerNamesPeers) {
+            peerNamesMap.set(selectedRemotePeer.id, selectedRemotePeer.name);
         }
 
     } catch {
         // Fall back to truncated IDs if coordinator lookup stalls.
     }
 
-    return map;
+    return peerNamesMap;
 }
 
 
 /*
  * Request the friendly name assigned to the local FileSync device.
  */
-async function fetchLocalDeviceName(): Promise<string> {
+async function loadDeviceName(): Promise<string> {
     try {
-        const st = await GetRegistrationStatus();
-        return st.deviceName ?? '';
+        const deviceNameSt = await GetRegistrationStatus();
+        return deviceNameSt.deviceName ?? '';
 
     } catch {
         return '';
@@ -804,13 +803,13 @@ async function fetchLocalDeviceName(): Promise<string> {
  * device name and falling back to a shortened ID.
  */
 function formatPeerLabel(
-    deviceID: string,
-    map: Map<string, string>,
+    registeredDeviceID: string,
+    peerLabelMap: Map<string, string>,
 ): string {
-    if (!deviceID) return 'the other device';
+    if (!registeredDeviceID) return 'the other device';
 
-    return map.get(deviceID)
-        ?? `Device ${deviceID.slice(0, 8)}`;
+    return peerLabelMap.get(registeredDeviceID)
+        ?? `Device ${registeredDeviceID.slice(0, 8)}`;
 }
 
 
@@ -818,22 +817,22 @@ function formatPeerLabel(
  * Generate the filename FileSync shows when the incoming version is preserved
  * as a separate conflict copy.
  */
-function conflictCopyFilename(fileName: string): string {
-    const dotIdx = fileName.lastIndexOf('.');
+function conflictCopyFilename(workspaceFileName: string): string {
+    const conflictDotIdx = workspaceFileName.lastIndexOf('.');
 
-    return dotIdx > 0
-        ? `${fileName.slice(0, dotIdx)} (conflict copy)${fileName.slice(dotIdx)}`
-        : `${fileName} (conflict copy)`;
+    return conflictDotIdx > 0
+        ? `${workspaceFileName.slice(0, conflictDotIdx)} (conflict copy)${workspaceFileName.slice(conflictDotIdx)}`
+        : `${workspaceFileName} (conflict copy)`;
 }
 
 
 /*
  * Convert a raw byte count into a compact size used by the version cards.
  */
-function formatByteSize(bytes: number): string {
-    if (bytes < 1024) return `${bytes} bytes`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+function formatByteSize(byteSizeBytes: number): string {
+    if (byteSizeBytes < 1024) return `${byteSizeBytes} bytes`;
+    if (byteSizeBytes < 1024 * 1024) return `${(byteSizeBytes / 1024).toFixed(1)} KB`;
+    return `${(byteSizeBytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 
@@ -841,12 +840,12 @@ function formatByteSize(bytes: number): string {
  * Convert an ISO timestamp returned by the backend into the local device
  * date/time format while preserving the original text if parsing fails.
  */
-function formatIsoTime(iso: string): string {
-    const parsed = new Date(iso);
+function formatIsoTime(isoTimeIso: string): string {
+    const isoTimeParsed = new Date(isoTimeIso);
 
-    return Number.isNaN(parsed.getTime())
-        ? iso
-        : parsed.toLocaleString([], {
+    return Number.isNaN(isoTimeParsed.getTime())
+        ? isoTimeIso
+        : isoTimeParsed.toLocaleString([], {
             month: 'short',
             day: 'numeric',
             hour: 'numeric',
@@ -859,17 +858,17 @@ function formatIsoTime(iso: string): string {
  * Create a standard conflict button and attach its click handler.
  */
 function buildButtonEl(
-    label: string,
-    className: string,
-    handler: () => void,
+    visibleDisplayLabel: string,
+    conflictClassName: string,
+    currentEventHandler: () => void,
 ): HTMLButtonElement {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = className;
-    btn.textContent = label;
-    btn.addEventListener('click', handler);
+    const createElementBtn = document.createElement('button');
+    createElementBtn.type = 'button';
+    createElementBtn.className = conflictClassName;
+    createElementBtn.textContent = visibleDisplayLabel;
+    createElementBtn.addEventListener('click', currentEventHandler);
 
-    return btn;
+    return createElementBtn;
 }
 
 
@@ -877,14 +876,14 @@ function buildButtonEl(
  * Create a plain-text DOM element with an optional CSS class.
  */
 function buildTextEl(
-    tag: string,
-    className: string,
-    content: string,
+    textElTag: string,
+    conflictClassName: string,
+    displayContentContainer: string,
 ): HTMLElement {
-    const el = document.createElement(tag);
+    const createElementEl = document.createElement(textElTag);
 
-    if (className) el.className = className;
+    if (conflictClassName) createElementEl.className = conflictClassName;
 
-    el.textContent = content;
-    return el;
+    createElementEl.textContent = displayContentContainer;
+    return createElementEl;
 }

@@ -1,17 +1,16 @@
 // Author: Rabindra Neupane
-//
-// Shared network models used by FileSync's transfer, conflict, discovery,
-// device-registry, and distributed chunk-location systems.
+
+// The network models define the contract for discovery, registration, and transfer.
+// Field names on the wire must remain compatible with clients using the same protocol.
+
 package network
 
 import "context"
 
-// FileMetadata describes a proposed file revision along with its ordered chunk SHA-256 digests.
-// BaseHash carries the last agreed whole-file digest for three-way conflict detection (with Santosh Tripathee).
-//
-// The receiver uses this metadata to determine which chunks are already
-// available, validate incoming data, reconstruct the file, and confirm that
-// the completed revision matches the sender's expected whole-file hash.
+// FileMetadata is the manifest a sender offers before shipping data. The
+// ordered digests let the receiver reuse cached bytes and verify the result.
+// BaseHash is the shared whole-file SHA-256 used for conflict detection.
+// Santosh Tripathee contributed the shared-version conflict logic.
 type FileMetadata struct {
 	BaseHash    string   `json:"baseHash"`
 	DeviceID    string   `json:"deviceId"`
@@ -56,9 +55,11 @@ type TransferCompletion struct {
 }
 
 // SyncConflictError indicates the receiver kept its local file and archived the incoming copy.
+// The stored path is returned to the sender as part of the transfer outcome.
 type SyncConflictError struct{ ConflictFile string }
 
 // KeepLocalError indicates the receiver holds a newer revision and declined the incoming update.
+// The sender receives a signal to fetch the current revision rather than retry an older one.
 type KeepLocalError struct{}
 
 // Error returns a user-facing message explaining that the peer has a newer revision.
@@ -67,8 +68,8 @@ func (*KeepLocalError) Error() string {
 }
 
 // Error returns the relative path where the incoming conflict copy was saved.
-func (e *SyncConflictError) Error() string {
-	return "sync conflict: incoming copy preserved at " + e.ConflictFile
+func (caughtOperationError *SyncConflictError) Error() string {
+	return "sync conflict: incoming copy preserved at " + caughtOperationError.ConflictFile
 }
 
 // Device represents a registered or discovered peer in the FileSync network.
@@ -87,10 +88,9 @@ type Device struct {
 	Coordinator   bool   `json:"coordinator"`
 }
 
-// ChunkLocationStore abstracts persistent chunk-to-device inventory tracking (implemented in SQLite).
-//
-// Implementations can replace the complete chunk inventory reported by one
-// device and query which registered devices currently advertise a chunk hash.
+// ChunkLocationStore maps SHA-256 chunk digests to registered devices. Each
+// report replaces one device's inventory so removed chunks stop appearing in
+// lookups. Callers supply a context for both database operations.
 type ChunkLocationStore interface {
 	ReplaceDeviceChunks(context.Context, string, []string) error
 	DeviceIDsForChunk(context.Context, string) ([]string, error)

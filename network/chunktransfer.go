@@ -1,9 +1,8 @@
 // Author: Rabindra Neupane
-//
-// Receiver-side chunk transfer handling for FileSync.
-// This file manages transfer sessions, validates incoming chunks, reuses valid
-// cached chunks, stages received data, and hands a verified transfer to the
-// reconstruction logic once all required chunks are available.
+
+// An incremental upload has a staging directory and a session keyed by transfer ID.
+// Completion verifies the reconstructed bytes before the receiver applies the revision.
+
 package network
 
 import (
@@ -24,67 +23,67 @@ import (
 
 const (
 	// Limit how many unfinished transfers a single authenticated peer can hold.
-	maxConcurrentTransfersPerPeer = 4
+	maxPerPeer = 4
 
 	// Staged transfers expire if they are not completed within this period.
-	defaultTransferStagingTTL = time.Hour
+	defaultStagingTtl = time.Hour
 
 	// Background cleanup periodically removes expired transfer staging folders.
-	defaultTransferCleanupInterval = time.Minute
+	defaultCleanupInterval = time.Minute
 )
 
-// incomingTransfer tracks one receiver-side staged transfer.
+// incomingChunkTransfer tracks one receiver-side staged transfer.
 //
 // Each session stores the authenticated sender, file metadata, reused chunks,
 // uploaded chunks, final conflict state, and expiration time. The session
 // mutex also prevents completion and incoming uploads from modifying the same
 // transfer state at the same time.
-type incomingTransfer struct {
-	mu             sync.RWMutex
-	senderKey      string
-	metadata       FileMetadata
-	root           string
-	reusedChunks   []bool
-	receivedMu     sync.Mutex
-	receivedChunks map[int]int
-	completed      bool
-	conflictFile   string
-	keepLocal      bool
-	expires        time.Time
+type incomingChunkTransfer struct {
+	transferStateMutex   sync.RWMutex
+	transferSenderKey    string
+	transferFileMetadata FileMetadata
+	stagedRootText       string
+	reusedChunkCount     []bool
+	receivedChunkMutex   sync.Mutex
+	receivedChunkSet     map[int]int
+	stagedCompletedFlag  bool
+	stagedConflictFile   string
+	stagedKeepLocal      bool
+	stagedExpiresValue   time.Time
 }
 
-// transferReceiver manages all currently staged chunk transfers received
+// stagedTransferReceiver manages all currently staged chunk transfers received
 // through the HTTP transfer endpoints.
-type transferReceiver struct {
-	mutex            sync.Mutex
-	projectRoot      string
-	reconstruct      func(FileMetadata, string, ReceivedTransferStats) error
-	transferAccepted func()
-	registry         *DeviceRegistry
-	chunkIndex       *ChunkFileIndex
-	transfers        map[string]*incomingTransfer
-	stagingTTL       time.Duration
-	cleanupInterval  time.Duration
+type stagedTransferReceiver struct {
+	sharedStateMutex        sync.Mutex
+	stagedProjectRoot       string
+	stagedReconstructValue  func(FileMetadata, string, ReceivedTransferStats) error
+	onTransferAccepted      func()
+	activeDeviceRegistry    *DeviceRegistry
+	cachedChunkIndex        *ChunkFileIndex
+	activeIncomingTransfers map[string]*incomingChunkTransfer
+	stagingExpiryDuration   time.Duration
+	stagingCleanupInterval  time.Duration
 }
 
 // newTransferReceiver creates the receiver state used by the transfer HTTP
 // handlers and applies the default staging/cleanup intervals.
 func newTransferReceiver(
-	root string,
-	reconstruct func(FileMetadata, string, ReceivedTransferStats) error,
-	transferAccepted func(),
-	registry *DeviceRegistry,
-	chunkIndex *ChunkFileIndex,
-) *transferReceiver {
-	return &transferReceiver{
-		projectRoot:      root,
-		reconstruct:      reconstruct,
-		transferAccepted: transferAccepted,
-		registry:         registry,
-		chunkIndex:       chunkIndex,
-		transfers:        make(map[string]*incomingTransfer),
-		stagingTTL:       defaultTransferStagingTTL,
-		cleanupInterval:  defaultTransferCleanupInterval,
+	transferReceiverRoot string,
+	transferReceiverReconstruct func(FileMetadata, string, ReceivedTransferStats) error,
+	stagedTransferAccepted func(),
+	transferReceiverRegistry *DeviceRegistry,
+	stagedChunkIndex *ChunkFileIndex,
+) *stagedTransferReceiver {
+	return &stagedTransferReceiver{
+		stagedProjectRoot:       transferReceiverRoot,
+		stagedReconstructValue:  transferReceiverReconstruct,
+		onTransferAccepted:      stagedTransferAccepted,
+		activeDeviceRegistry:    transferReceiverRegistry,
+		cachedChunkIndex:        stagedChunkIndex,
+		activeIncomingTransfers: make(map[string]*incomingChunkTransfer),
+		stagingExpiryDuration:   defaultStagingTtl,
+		stagingCleanupInterval:  defaultCleanupInterval,
 	}
 }
 
@@ -95,64 +94,64 @@ func newTransferReceiver(
 // /transfer/chunk    receives one verified chunk.
 // /transfer/complete verifies and applies the completed staged transfer.
 func NewTransferHandlerWithContext(
-	ctx context.Context,
-	root string,
-	reconstruct func(FileMetadata, string, ReceivedTransferStats) error,
-	transferAccepted func(),
-	registry *DeviceRegistry,
-	chunkIndex *ChunkFileIndex,
+	activeRequestContext context.Context,
+	withContextRoot string,
+	withContextReconstruct func(FileMetadata, string, ReceivedTransferStats) error,
+	stagedTransferAccepted func(),
+	withContextRegistry *DeviceRegistry,
+	stagedChunkIndex *ChunkFileIndex,
 ) http.Handler {
-	rx := newTransferReceiver(
-		root,
-		reconstruct,
-		transferAccepted,
-		registry,
-		chunkIndex,
+	transferReceiverRx := newTransferReceiver(
+		withContextRoot,
+		withContextReconstruct,
+		stagedTransferAccepted,
+		withContextRegistry,
+		stagedChunkIndex,
 	)
 
 	// Cleanup follows the supplied context so it stops with the network service.
-	if ctx != nil {
-		go rx.cleanupLoop(ctx)
+	if activeRequestContext != nil {
+		go transferReceiverRx.runStagingCleanup(activeRequestContext)
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/transfer/start", rx.start)
-	mux.HandleFunc("/transfer/chunk", rx.chunk)
-	mux.HandleFunc("/transfer/complete", rx.complete)
+	serveMuxMux := http.NewServeMux()
+	serveMuxMux.HandleFunc("/transfer/start", transferReceiverRx.startIncomingTransfer)
+	serveMuxMux.HandleFunc("/transfer/chunk", transferReceiverRx.receiveTransferChunk)
+	serveMuxMux.HandleFunc("/transfer/complete", transferReceiverRx.commitIncomingTransfer)
 
-	return mux
+	return serveMuxMux
 }
 
-// cleanupLoop periodically removes expired receiver sessions and stale
+// runStagingCleanup periodically removes expired receiver sessions and stale
 // staging directories until the parent network context is cancelled.
-func (rx *transferReceiver) cleanupLoop(ctx context.Context) {
-	interval := rx.cleanupInterval
-	if interval <= 0 {
-		interval = defaultTransferCleanupInterval
+func (stagingCleanupRx *stagedTransferReceiver) runStagingCleanup(activeRequestContext context.Context) {
+	cleanupIntervalInterval := stagingCleanupRx.stagingCleanupInterval
+	if cleanupIntervalInterval <= 0 {
+		cleanupIntervalInterval = defaultCleanupInterval
 	}
 
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
+	newTickerTick := time.NewTicker(cleanupIntervalInterval)
+	defer newTickerTick.Stop()
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-activeRequestContext.Done():
 			return
 
-		case <-tick.C:
-			rx.cleanupExpiredAndStaleStaging()
+		case <-newTickerTick.C:
+			stagingCleanupRx.removeExpiredStaging()
 		}
 	}
 }
 
-// cleanupExpiredAndStaleStaging removes expired in-memory transfers and old
+// removeExpiredStaging removes expired in-memory transfers and old
 // staging directories that are no longer associated with an active session.
-func (rx *transferReceiver) cleanupExpiredAndStaleStaging() {
-	now := time.Now()
+func (expiredStagingRx *stagedTransferReceiver) removeExpiredStaging() {
+	expiredStagingNow := time.Now()
 
-	ttl := rx.stagingTTL
-	if ttl <= 0 {
-		ttl = defaultTransferStagingTTL
+	expiryDurationTtl := expiredStagingRx.stagingExpiryDuration
+	if expiryDurationTtl <= 0 {
+		expiryDurationTtl = defaultStagingTtl
 	}
 
 	/*
@@ -160,73 +159,73 @@ func (rx *transferReceiver) cleanupExpiredAndStaleStaging() {
 		that still belong to valid sessions. Those directories must not be
 		removed by the filesystem cleanup below.
 	*/
-	rx.mutex.Lock()
+	expiredStagingRx.sharedStateMutex.Lock()
 
-	inUse := make(map[string]bool)
+	stagedInUse := make(map[string]bool)
 
-	for id, session := range rx.transfers {
-		if now.After(session.expires) {
-			os.RemoveAll(session.root)
-			delete(rx.transfers, id)
+	for currentRecordID, rangeValueSession := range expiredStagingRx.activeIncomingTransfers {
+		if expiredStagingNow.After(rangeValueSession.stagedExpiresValue) {
+			os.RemoveAll(rangeValueSession.stagedRootText)
+			delete(expiredStagingRx.activeIncomingTransfers, currentRecordID)
 			continue
 		}
 
-		if session.root != "" {
-			inUse[filepath.Clean(session.root)] = true
+		if rangeValueSession.stagedRootText != "" {
+			stagedInUse[filepath.Clean(rangeValueSession.stagedRootText)] = true
 		}
 	}
 
-	rx.mutex.Unlock()
+	expiredStagingRx.sharedStateMutex.Unlock()
 
 	/*
 		Then scan the staging directory for abandoned folders left by previous
 		sessions or interrupted runs. Only directories older than the TTL and
 		not referenced by a current transfer are removed.
 	*/
-	stagingBase := filepath.Join(
-		rx.projectRoot,
+	stagedStagingBase := filepath.Join(
+		expiredStagingRx.stagedProjectRoot,
 		"File Chunks",
 		".transfers",
 	)
 
-	entries, err := os.ReadDir(stagingBase)
-	if err != nil {
+	readDirEntries, readDirError := os.ReadDir(stagedStagingBase)
+	if readDirError != nil {
 		return
 	}
 
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	for _, currentListEntry := range readDirEntries {
+		if !currentListEntry.IsDir() {
 			continue
 		}
 
-		dirPath := filepath.Clean(
-			filepath.Join(stagingBase, entry.Name()),
+		stagedDirPath := filepath.Clean(
+			filepath.Join(stagedStagingBase, currentListEntry.Name()),
 		)
 
-		if inUse[dirPath] {
+		if stagedInUse[stagedDirPath] {
 			continue
 		}
 
-		if info, statErr := entry.Info(); statErr == nil &&
-			now.Sub(info.ModTime()) > ttl {
-			_ = os.RemoveAll(dirPath)
+		if expiredStagingInfo, operationInfoError := currentListEntry.Info(); operationInfoError == nil &&
+			expiredStagingNow.Sub(expiredStagingInfo.ModTime()) > expiryDurationTtl {
+			_ = os.RemoveAll(stagedDirPath)
 		}
 	}
 }
 
-// start begins a new incoming incremental transfer.
+// startIncomingTransfer begins a new incoming incremental transfer.
 //
 // The sender is authenticated through mTLS, metadata is validated, reusable
 // local chunks are detected, and the sender receives a TransferPlan listing
 // only the chunk indexes that still need to be transmitted.
-func (rx *transferReceiver) start(
-	w http.ResponseWriter,
-	r *http.Request,
+func (incomingTransferRx *stagedTransferReceiver) startIncomingTransfer(
+	httpResponseWriter http.ResponseWriter,
+	incomingHTTPRequest *http.Request,
 ) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
+	if incomingHTTPRequest.Method != http.MethodPost {
+		httpResponseWriter.Header().Set("Allow", "POST")
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Only POST requests are allowed",
 			http.StatusMethodNotAllowed,
 		)
@@ -237,54 +236,54 @@ func (rx *transferReceiver) start(
 		Authenticate the sending peer using its mTLS certificate before trusting
 		any transfer metadata supplied in the request body.
 	*/
-	peerID, authErr := authenticatePeerMTLS(
-		rx.registry,
-		r,
+	stagedPeerID, authenticatePeerError := authenticatePeerMTLS(
+		incomingTransferRx.activeDeviceRegistry,
+		incomingHTTPRequest,
 		"",
 	)
 
-	if authErr != nil {
+	if authenticatePeerError != nil {
 		http.Error(
-			w,
-			authErr.Error(),
+			httpResponseWriter,
+			authenticatePeerError.Error(),
 			http.StatusUnauthorized,
 		)
 		return
 	}
 
-	var meta FileMetadata
+	var incomingTransferMeta FileMetadata
 
-	if err := readTransferJSON(w, r, &meta); err != nil {
+	if readTransferError := readTransferJSON(httpResponseWriter, incomingHTTPRequest, &incomingTransferMeta); readTransferError != nil {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Invalid transfer metadata",
 			http.StatusBadRequest,
 		)
 		return
 	}
 
-	if err := validateFileMetadata(meta); err != nil {
+	if validateFileError := validateFileMetadata(incomingTransferMeta); validateFileError != nil {
 		http.Error(
-			w,
-			err.Error(),
+			httpResponseWriter,
+			validateFileError.Error(),
 			http.StatusBadRequest,
 		)
 		return
 	}
 
 	// The metadata sender ID must match the identity authenticated by mTLS.
-	if meta.DeviceID != peerID {
+	if incomingTransferMeta.DeviceID != stagedPeerID {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Sender device identity does not match authenticated mTLS certificate",
 			http.StatusUnauthorized,
 		)
 		return
 	}
 
-	if meta.ChunkSize > maxTransferChunkSize {
+	if incomingTransferMeta.ChunkSize > maxChunkSize {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Chunk size exceeds 16 MiB transfer limit",
 			http.StatusBadRequest,
 		)
@@ -296,27 +295,27 @@ func (rx *transferReceiver) start(
 		removes expired sessions, checks concurrency limits, and adds the new
 		session to the shared transfer map.
 	*/
-	rx.mutex.Lock()
-	defer rx.mutex.Unlock()
+	incomingTransferRx.sharedStateMutex.Lock()
+	defer incomingTransferRx.sharedStateMutex.Unlock()
 
-	now := time.Now()
-	peerActive := 0
+	incomingTransferNow := time.Now()
+	stagedPeerActive := 0
 
-	for id, session := range rx.transfers {
-		if now.After(session.expires) {
-			os.RemoveAll(session.root)
-			delete(rx.transfers, id)
+	for currentRecordID, rangeValueSession := range incomingTransferRx.activeIncomingTransfers {
+		if incomingTransferNow.After(rangeValueSession.stagedExpiresValue) {
+			os.RemoveAll(rangeValueSession.stagedRootText)
+			delete(incomingTransferRx.activeIncomingTransfers, currentRecordID)
 			continue
 		}
 
-		if session.senderKey == peerID && !session.completed {
-			peerActive++
+		if rangeValueSession.transferSenderKey == stagedPeerID && !rangeValueSession.stagedCompletedFlag {
+			stagedPeerActive++
 		}
 	}
 
-	if peerActive >= maxConcurrentTransfersPerPeer {
+	if stagedPeerActive >= maxPerPeer {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Too many concurrent transfers for this peer",
 			http.StatusTooManyRequests,
 		)
@@ -324,9 +323,9 @@ func (rx *transferReceiver) start(
 	}
 
 	// Also place a global ceiling on staged receiver sessions.
-	if len(rx.transfers) >= 64 {
+	if len(incomingTransferRx.activeIncomingTransfers) >= 64 {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Too many active transfers",
 			http.StatusServiceUnavailable,
 		)
@@ -334,66 +333,66 @@ func (rx *transferReceiver) start(
 	}
 
 	// Generate a random transfer identifier instead of using predictable IDs.
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
+	var incomingTransferNonce [16]byte
+	if _, operationReadError := rand.Read(incomingTransferNonce[:]); operationReadError != nil {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Cannot create transfer ID",
 			http.StatusInternalServerError,
 		)
 		return
 	}
 
-	transferID := hex.EncodeToString(nonce[:])
+	activeTransferID := hex.EncodeToString(incomingTransferNonce[:])
 
 	/*
 		Create an isolated temporary staging directory. Chunks remain here until
 		the transfer is complete and verified, preventing incomplete incoming
 		data from being installed directly into the active workspace.
 	*/
-	stagingBase := filepath.Join(
-		rx.projectRoot,
+	stagedStagingBase := filepath.Join(
+		incomingTransferRx.stagedProjectRoot,
 		"File Chunks",
 		".transfers",
 	)
 
-	if err := os.MkdirAll(stagingBase, 0755); err != nil {
+	if mkdirAllError := os.MkdirAll(stagedStagingBase, 0755); mkdirAllError != nil {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Cannot create transfer storage",
 			http.StatusInternalServerError,
 		)
 		return
 	}
 
-	safePrefix := strings.NewReplacer(
+	stagedSafePrefix := strings.NewReplacer(
 		"/", "_",
 		"\\", "_",
 		"*", "_",
-	).Replace(meta.FileName)
+	).Replace(incomingTransferMeta.FileName)
 
-	stageRoot, err := os.MkdirTemp(
-		stagingBase,
-		safePrefix+"-incoming-",
+	stagedStageRoot, stagingCreationError := os.MkdirTemp(
+		stagedStagingBase,
+		stagedSafePrefix+"-incoming-",
 	)
 
-	if err != nil {
+	if stagingCreationError != nil {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Cannot create transfer folder",
 			http.StatusInternalServerError,
 		)
 		return
 	}
 
-	stageDir := filepath.Join(
-		stageRoot,
-		filepath.FromSlash(meta.FileName),
+	stagedStageDir := filepath.Join(
+		stagedStageRoot,
+		filepath.FromSlash(incomingTransferMeta.FileName),
 	)
 
-	if err := os.MkdirAll(stageDir, 0755); err != nil {
+	if currentOperationError := os.MkdirAll(stagedStageDir, 0755); currentOperationError != nil {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Cannot create chunk folder",
 			http.StatusInternalServerError,
 		)
@@ -406,89 +405,89 @@ func (rx *transferReceiver) start(
 		first be recovered from an older interrupted staging folder before the
 		sender is asked to upload them again.
 	*/
-	priorDirs := findPriorStagingFolders(
-		stagingBase,
-		safePrefix+"-incoming-",
-		stageRoot,
+	stagedPriorDirs := findResumableStaging(
+		stagedStagingBase,
+		stagedSafePrefix+"-incoming-",
+		stagedStageRoot,
 	)
 
-	missing := make([]int, 0)
-	reused := make([]bool, len(meta.ChunkHashes))
+	incomingTransferMissing := make([]int, 0)
+	incomingTransferReused := make([]bool, len(incomingTransferMeta.ChunkHashes))
 
-	for idx := range meta.ChunkHashes {
-		blkName := fmt.Sprintf(
+	for currentChunkIndex := range incomingTransferMeta.ChunkHashes {
+		stagedBlkName := fmt.Sprintf(
 			"chunk_%d.chunk",
-			idx,
+			currentChunkIndex,
 		)
 
-		cachedPath := filepath.Join(
-			rx.projectRoot,
+		stagedCachedPath := filepath.Join(
+			incomingTransferRx.stagedProjectRoot,
 			"File Chunks",
-			meta.FileName,
-			blkName,
+			incomingTransferMeta.FileName,
+			stagedBlkName,
 		)
 
-		_, readErr := readVerifiedChunk(
-			cachedPath,
-			meta,
-			idx,
+		_, readVerifiedError := readVerifiedChunk(
+			stagedCachedPath,
+			incomingTransferMeta,
+			currentChunkIndex,
 		)
 
 		switch {
-		case os.IsNotExist(readErr) ||
-			readErr == errChunkMismatch ||
-			errors.Is(readErr, ErrReceivedChunkIntegrity):
+		case os.IsNotExist(readVerifiedError) ||
+			readVerifiedError == errChunkMismatch ||
+			errors.Is(readVerifiedError, ErrReceivedChunkIntegrity):
 
 			// Resume a valid chunk from a previous incomplete transfer if possible.
-			if resumed, ok := readResumedStagedChunk(
-				priorDirs,
-				meta,
-				idx,
-			); ok {
+			if resumableChunkResumed, hasMatchingValue := readResumableChunk(
+				stagedPriorDirs,
+				incomingTransferMeta,
+				currentChunkIndex,
+			); hasMatchingValue {
 				if os.WriteFile(
-					filepath.Join(stageDir, blkName),
-					resumed,
+					filepath.Join(stagedStageDir, stagedBlkName),
+					resumableChunkResumed,
 					0644,
 				) == nil {
 					continue
 				}
 			}
 
-			missing = append(missing, idx)
+			incomingTransferMissing = append(incomingTransferMissing, currentChunkIndex)
 
-		case readErr != nil:
+		case readVerifiedError != nil:
 			http.Error(
-				w,
+				httpResponseWriter,
 				"Cannot read cached chunk",
 				http.StatusInternalServerError,
 			)
 			return
 
 		default:
-			reused[idx] = true
+			incomingTransferReused[currentChunkIndex] = true
 		}
 	}
 
-	ttl := rx.stagingTTL
-	if ttl <= 0 {
-		ttl = defaultTransferStagingTTL
+	expiryDurationTtl := incomingTransferRx.stagingExpiryDuration
+	if expiryDurationTtl <= 0 {
+		expiryDurationTtl = defaultStagingTtl
 	}
 
 	// Store the negotiated session before returning its requested chunk indexes.
-	rx.transfers[transferID] = &incomingTransfer{
-		senderKey:      peerID,
-		metadata:       meta,
-		root:           stageRoot,
-		reusedChunks:   reused,
-		receivedChunks: make(map[int]int),
-		expires:        time.Now().Add(ttl),
+	incomingTransferRx.activeIncomingTransfers[activeTransferID] = &incomingChunkTransfer{
+		transferSenderKey:    stagedPeerID,
+		transferFileMetadata: incomingTransferMeta,
+		stagedRootText:       stagedStageRoot,
+		reusedChunkCount:     incomingTransferReused,
+		receivedChunkSet:     make(map[int]int),
+		stagedExpiresValue:   time.Now().Add(expiryDurationTtl),
 	}
 
 	writeTransferJSON(
-		w,
+		httpResponseWriter,
 		TransferPlan{
-			TransferID:   transferID,
-			NeededChunks: missing,
+			TransferID:   activeTransferID,
+			NeededChunks: incomingTransferMissing,
 		},
 	)
 }
@@ -502,30 +501,30 @@ var errChunkMismatch = fmt.Errorf(
 // readVerifiedChunk reads a chunk from disk and verifies it against the
 // expected size and SHA-based integrity metadata before returning its bytes.
 func readVerifiedChunk(
-	path string,
-	meta FileMetadata,
-	idx int,
+	candidateFilePath string,
+	verifiedChunkMeta FileMetadata,
+	currentChunkIndex int,
 ) ([]byte, error) {
-	handle, err := os.Open(path)
-	if err != nil {
-		return nil, err
+	openedFileStream, operationOpenError := os.Open(candidateFilePath)
+	if operationOpenError != nil {
+		return nil, operationOpenError
 	}
 
-	defer handle.Close()
+	defer openedFileStream.Close()
 
 	/*
 		Normal chunks use the configured chunk size. The final chunk may be
 		shorter because it contains only the remaining bytes of the file.
 	*/
-	wantSize := meta.ChunkSize
+	stagedWantSize := verifiedChunkMeta.ChunkSize
 
-	if idx == len(meta.ChunkHashes)-1 {
-		wantSize =
-			meta.FileSize -
-				int64(idx)*meta.ChunkSize
+	if currentChunkIndex == len(verifiedChunkMeta.ChunkHashes)-1 {
+		stagedWantSize =
+			verifiedChunkMeta.FileSize -
+				int64(currentChunkIndex)*verifiedChunkMeta.ChunkSize
 	}
 
-	if wantSize > maxTransferChunkSize {
+	if stagedWantSize > maxChunkSize {
 		return nil, fmt.Errorf(
 			"chunk size exceeds transfer limit",
 		)
@@ -535,67 +534,67 @@ func readVerifiedChunk(
 		Read at most one byte beyond the expected size. This lets integrity
 		validation detect an oversized chunk without loading unlimited data.
 	*/
-	buf, err := io.ReadAll(
-		io.LimitReader(handle, wantSize+1),
+	fileReadBuffer, operationOpenError := io.ReadAll(
+		io.LimitReader(openedFileStream, stagedWantSize+1),
 	)
 
-	if err != nil {
-		return nil, err
+	if operationOpenError != nil {
+		return nil, operationOpenError
 	}
 
-	if err := ValidateReceivedChunkIntegrity(
-		meta,
-		idx,
-		buf,
-	); err != nil {
-		return nil, err
+	if validateReceivedError := ValidateReceivedChunkIntegrity(
+		verifiedChunkMeta,
+		currentChunkIndex,
+		fileReadBuffer,
+	); validateReceivedError != nil {
+		return nil, validateReceivedError
 	}
 
-	return buf, nil
+	return fileReadBuffer, nil
 }
 
-// chunk receives one chunk belonging to an existing transfer session.
+// receiveTransferChunk stages one block for an existing transfer session.
 //
 // The peer identity, transfer ID, chunk index, payload size, and integrity are
 // all checked before the chunk is written into the staging directory.
-func (rx *transferReceiver) chunk(
-	w http.ResponseWriter,
-	r *http.Request,
+func (transferChunkRx *stagedTransferReceiver) receiveTransferChunk(
+	httpResponseWriter http.ResponseWriter,
+	incomingHTTPRequest *http.Request,
 ) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
+	if incomingHTTPRequest.Method != http.MethodPost {
+		httpResponseWriter.Header().Set("Allow", "POST")
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Only POST requests are allowed",
 			http.StatusMethodNotAllowed,
 		)
 		return
 	}
 
-	peerID, authErr := authenticatePeerMTLS(
-		rx.registry,
-		r,
+	stagedPeerID, authenticatePeerError := authenticatePeerMTLS(
+		transferChunkRx.activeDeviceRegistry,
+		incomingHTTPRequest,
 		"",
 	)
 
-	if authErr != nil {
+	if authenticatePeerError != nil {
 		http.Error(
-			w,
-			authErr.Error(),
+			httpResponseWriter,
+			authenticatePeerError.Error(),
 			http.StatusUnauthorized,
 		)
 		return
 	}
 
 	// Locate the transfer without holding the receiver-wide mutex afterward.
-	rx.mutex.Lock()
-	session :=
-		rx.transfers[r.URL.Query().Get("transferId")]
-	rx.mutex.Unlock()
+	transferChunkRx.sharedStateMutex.Lock()
+	incomingTransfersSession :=
+		transferChunkRx.activeIncomingTransfers[incomingHTTPRequest.URL.Query().Get("transferId")]
+	transferChunkRx.sharedStateMutex.Unlock()
 
-	if session == nil {
+	if incomingTransfersSession == nil {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Unknown or expired transfer",
 			http.StatusNotFound,
 		)
@@ -606,30 +605,30 @@ func (rx *transferReceiver) chunk(
 		The session read lock prevents completion from changing or removing
 		transfer state while this chunk upload is being validated and stored.
 	*/
-	session.mu.RLock()
-	defer session.mu.RUnlock()
+	incomingTransfersSession.transferStateMutex.RLock()
+	defer incomingTransfersSession.transferStateMutex.RUnlock()
 
-	if session.senderKey != peerID {
+	if incomingTransfersSession.transferSenderKey != stagedPeerID {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Transfer belongs to a different peer",
 			http.StatusUnauthorized,
 		)
 		return
 	}
 
-	if time.Now().After(session.expires) {
+	if time.Now().After(incomingTransfersSession.stagedExpiresValue) {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Unknown or expired transfer",
 			http.StatusNotFound,
 		)
 		return
 	}
 
-	if session.completed {
+	if incomingTransfersSession.stagedCompletedFlag {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Transfer already completed",
 			http.StatusConflict,
 		)
@@ -637,32 +636,32 @@ func (rx *transferReceiver) chunk(
 	}
 
 	// The chunk index must refer to one of the hashes declared at transfer start.
-	idx, err := strconv.Atoi(
-		r.URL.Query().Get("chunkIndex"),
+	currentChunkIndex, numberParseError := strconv.Atoi(
+		incomingHTTPRequest.URL.Query().Get("chunkIndex"),
 	)
 
-	if err != nil ||
-		idx < 0 ||
-		idx >= len(session.metadata.ChunkHashes) {
+	if numberParseError != nil ||
+		currentChunkIndex < 0 ||
+		currentChunkIndex >= len(incomingTransfersSession.transferFileMetadata.ChunkHashes) {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Invalid chunk index",
 			http.StatusBadRequest,
 		)
 		return
 	}
 
-	wantSize := session.metadata.ChunkSize
+	stagedWantSize := incomingTransfersSession.transferFileMetadata.ChunkSize
 
-	if idx == len(session.metadata.ChunkHashes)-1 {
-		wantSize =
-			session.metadata.FileSize -
-				int64(idx)*session.metadata.ChunkSize
+	if currentChunkIndex == len(incomingTransfersSession.transferFileMetadata.ChunkHashes)-1 {
+		stagedWantSize =
+			incomingTransfersSession.transferFileMetadata.FileSize -
+				int64(currentChunkIndex)*incomingTransfersSession.transferFileMetadata.ChunkSize
 	}
 
-	if wantSize > maxTransferChunkSize {
+	if stagedWantSize > maxChunkSize {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Chunk exceeds transfer limit",
 			http.StatusBadRequest,
 		)
@@ -673,16 +672,16 @@ func (rx *transferReceiver) chunk(
 		Limit the HTTP body before reading it so a peer cannot send an
 		arbitrarily large payload for a small expected chunk.
 	*/
-	r.Body = http.MaxBytesReader(
-		w,
-		r.Body,
-		wantSize+1,
+	incomingHTTPRequest.Body = http.MaxBytesReader(
+		httpResponseWriter,
+		incomingHTTPRequest.Body,
+		stagedWantSize+1,
 	)
 
-	payload, err := io.ReadAll(r.Body)
-	if err != nil {
+	currentRequestPayload, numberParseError := io.ReadAll(incomingHTTPRequest.Body)
+	if numberParseError != nil {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Cannot read chunk",
 			http.StatusBadRequest,
 		)
@@ -690,32 +689,32 @@ func (rx *transferReceiver) chunk(
 	}
 
 	// Reject the chunk unless its expected size and hash both match.
-	if err := ValidateReceivedChunkIntegrity(
-		session.metadata,
-		idx,
-		payload,
-	); err != nil {
+	if validateReceivedError := ValidateReceivedChunkIntegrity(
+		incomingTransfersSession.transferFileMetadata,
+		currentChunkIndex,
+		currentRequestPayload,
+	); validateReceivedError != nil {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Chunk size or hash mismatch",
 			http.StatusBadRequest,
 		)
 		return
 	}
 
-	dest := filepath.Join(
-		session.root,
-		session.metadata.FileName,
-		fmt.Sprintf("chunk_%d.chunk", idx),
+	transferChunkDest := filepath.Join(
+		incomingTransfersSession.stagedRootText,
+		incomingTransfersSession.transferFileMetadata.FileName,
+		fmt.Sprintf("chunk_%d.chunk", currentChunkIndex),
 	)
 
-	if err := os.WriteFile(
-		dest,
-		payload,
+	if writeFileError := os.WriteFile(
+		transferChunkDest,
+		currentRequestPayload,
 		0644,
-	); err != nil {
+	); writeFileError != nil {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Cannot save chunk",
 			http.StatusInternalServerError,
 		)
@@ -723,71 +722,71 @@ func (rx *transferReceiver) chunk(
 	}
 
 	// Count each verified chunk once even when the sender retries an upload.
-	session.receivedMu.Lock()
-	session.receivedChunks[idx] = len(payload)
-	session.receivedMu.Unlock()
+	incomingTransfersSession.receivedChunkMutex.Lock()
+	incomingTransfersSession.receivedChunkSet[currentChunkIndex] = len(currentRequestPayload)
+	incomingTransfersSession.receivedChunkMutex.Unlock()
 
-	w.WriteHeader(http.StatusOK)
+	httpResponseWriter.WriteHeader(http.StatusOK)
 }
 
-// complete finalizes a staged transfer.
+// commitIncomingTransfer finalizes a staged transfer.
 //
 // It verifies/materializes every required chunk, passes the complete staged
 // file to reconstruction, handles conflict outcomes, caches accepted chunks,
 // and returns a TransferCompletion result to the sender.
-func (rx *transferReceiver) complete(
-	w http.ResponseWriter,
-	r *http.Request,
+func (incomingTransferRx *stagedTransferReceiver) commitIncomingTransfer(
+	httpResponseWriter http.ResponseWriter,
+	incomingHTTPRequest *http.Request,
 ) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
+	if incomingHTTPRequest.Method != http.MethodPost {
+		httpResponseWriter.Header().Set("Allow", "POST")
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Only POST requests are allowed",
 			http.StatusMethodNotAllowed,
 		)
 		return
 	}
 
-	peerID, authErr := authenticatePeerMTLS(
-		rx.registry,
-		r,
+	stagedPeerID, authenticatePeerError := authenticatePeerMTLS(
+		incomingTransferRx.activeDeviceRegistry,
+		incomingHTTPRequest,
 		"",
 	)
 
-	if authErr != nil {
+	if authenticatePeerError != nil {
 		http.Error(
-			w,
-			authErr.Error(),
+			httpResponseWriter,
+			authenticatePeerError.Error(),
 			http.StatusUnauthorized,
 		)
 		return
 	}
 
-	var req struct {
+	var outboundHTTPRequest struct {
 		TransferID string `json:"transferId"`
 	}
 
-	if err := readTransferJSON(
-		w,
-		r,
-		&req,
-	); err != nil {
+	if readTransferError := readTransferJSON(
+		httpResponseWriter,
+		incomingHTTPRequest,
+		&outboundHTTPRequest,
+	); readTransferError != nil {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Invalid completion request",
 			http.StatusBadRequest,
 		)
 		return
 	}
 
-	rx.mutex.Lock()
-	session := rx.transfers[req.TransferID]
-	rx.mutex.Unlock()
+	incomingTransferRx.sharedStateMutex.Lock()
+	incomingTransfersSession := incomingTransferRx.activeIncomingTransfers[outboundHTTPRequest.TransferID]
+	incomingTransferRx.sharedStateMutex.Unlock()
 
-	if session == nil {
+	if incomingTransfersSession == nil {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Unknown or expired transfer",
 			http.StatusNotFound,
 		)
@@ -799,21 +798,21 @@ func (rx *transferReceiver) complete(
 		uploads can modify the staged transfer while it is being verified and
 		applied.
 	*/
-	session.mu.Lock()
-	defer session.mu.Unlock()
+	incomingTransfersSession.transferStateMutex.Lock()
+	defer incomingTransfersSession.transferStateMutex.Unlock()
 
-	if session.senderKey != peerID {
+	if incomingTransfersSession.transferSenderKey != stagedPeerID {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Transfer belongs to a different peer",
 			http.StatusUnauthorized,
 		)
 		return
 	}
 
-	if time.Now().After(session.expires) {
+	if time.Now().After(incomingTransfersSession.stagedExpiresValue) {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Unknown or expired transfer",
 			http.StatusNotFound,
 		)
@@ -825,16 +824,16 @@ func (rx *transferReceiver) complete(
 		uncertain response, return the already recorded final outcome instead
 		of reconstructing the file again.
 	*/
-	if session.completed {
+	if incomingTransfersSession.stagedCompletedFlag {
 		writeTransferJSON(
-			w,
+			httpResponseWriter,
 			TransferCompletion{
-				TransferID: req.TransferID,
-				Completed: session.conflictFile == "" &&
-					!session.keepLocal,
-				ConflictFile: session.conflictFile,
-				KeepLocal:    session.keepLocal,
-				FileHash:     session.metadata.FileHash,
+				TransferID: outboundHTTPRequest.TransferID,
+				Completed: incomingTransfersSession.stagedConflictFile == "" &&
+					!incomingTransfersSession.stagedKeepLocal,
+				ConflictFile: incomingTransfersSession.stagedConflictFile,
+				KeepLocal:    incomingTransfersSession.stagedKeepLocal,
+				FileHash:     incomingTransfersSession.transferFileMetadata.FileHash,
 			},
 		)
 
@@ -845,19 +844,19 @@ func (rx *transferReceiver) complete(
 		Bring reusable cached chunks into the staging directory and then verify
 		every chunk before reconstruction is allowed to begin.
 	*/
-	if !rx.materializeAndVerifyStaging(
-		w,
-		r,
-		req.TransferID,
-		session,
+	if !incomingTransferRx.verifyTransferStaging(
+		httpResponseWriter,
+		incomingHTTPRequest,
+		outboundHTTPRequest.TransferID,
+		incomingTransfersSession,
 	) {
 		return
 	}
 
 	// The reconstruction logic in this transfer flow was implemented by Nisham Karki.
-	if rx.reconstruct == nil {
+	if incomingTransferRx.stagedReconstructValue == nil {
 		http.Error(
-			w,
+			httpResponseWriter,
 			"Reconstruction unavailable",
 			http.StatusInternalServerError,
 		)
@@ -865,12 +864,12 @@ func (rx *transferReceiver) complete(
 	}
 
 	// Count network data while the session lock keeps uploads out.
-	stats := ReceivedTransferStats{
-		ChunksReceived: len(session.receivedChunks),
+	transferStatsStats := ReceivedTransferStats{
+		ChunksReceived: len(incomingTransfersSession.receivedChunkSet),
 	}
 
-	for _, size := range session.receivedChunks {
-		stats.BytesReceived += int64(size)
+	for _, currentFileSize := range incomingTransfersSession.receivedChunkSet {
+		transferStatsStats.BytesReceived += int64(currentFileSize)
 	}
 
 	/*
@@ -879,52 +878,52 @@ func (rx *transferReceiver) complete(
 		Expected conflict decisions are returned to the sender as normal transfer
 		results rather than generic server failures.
 	*/
-	if applyErr := rx.reconstruct(
-		session.metadata,
-		session.root,
-		stats,
-	); applyErr != nil {
-		var keepErr *KeepLocalError
-		var conflictErr *SyncConflictError
+	if operationReconstructError := incomingTransferRx.stagedReconstructValue(
+		incomingTransfersSession.transferFileMetadata,
+		incomingTransfersSession.stagedRootText,
+		transferStatsStats,
+	); operationReconstructError != nil {
+		var stagedKeepErr *KeepLocalError
+		var stagedConflictErr *SyncConflictError
 
 		switch {
-		case errors.As(applyErr, &keepErr):
-			session.completed = true
-			session.keepLocal = true
+		case errors.As(operationReconstructError, &stagedKeepErr):
+			incomingTransfersSession.stagedCompletedFlag = true
+			incomingTransfersSession.stagedKeepLocal = true
 
-			os.RemoveAll(session.root)
+			os.RemoveAll(incomingTransfersSession.stagedRootText)
 
 			writeTransferJSON(
-				w,
+				httpResponseWriter,
 				TransferCompletion{
-					TransferID: req.TransferID,
+					TransferID: outboundHTTPRequest.TransferID,
 					KeepLocal:  true,
 				},
 			)
 
-		case errors.As(applyErr, &conflictErr):
-			session.completed = true
-			session.conflictFile =
-				conflictErr.ConflictFile
+		case errors.As(operationReconstructError, &stagedConflictErr):
+			incomingTransfersSession.stagedCompletedFlag = true
+			incomingTransfersSession.stagedConflictFile =
+				stagedConflictErr.ConflictFile
 
-			os.RemoveAll(session.root)
+			os.RemoveAll(incomingTransfersSession.stagedRootText)
 
 			writeTransferJSON(
-				w,
+				httpResponseWriter,
 				TransferCompletion{
-					TransferID: req.TransferID,
-					ConflictFile: conflictErr.
+					TransferID: outboundHTTPRequest.TransferID,
+					ConflictFile: stagedConflictErr.
 						ConflictFile,
 				},
 			)
 
 		default:
 			reportTransferFailure(
-				w,
-				req.TransferID,
-				session.metadata.FileName,
+				httpResponseWriter,
+				outboundHTTPRequest.TransferID,
+				incomingTransfersSession.transferFileMetadata.FileName,
 				"Apply verified file",
-				applyErr,
+				operationReconstructError,
 				http.StatusInternalServerError,
 			)
 		}
@@ -936,65 +935,65 @@ func (rx *transferReceiver) complete(
 		Only after reconstruction succeeds are the verified staged chunks copied
 		into FileSync's normal chunk cache for later reuse.
 	*/
-	if err := cacheVerifiedTransfer(
-		rx.projectRoot,
-		session.root,
-		session.metadata,
-		rx.chunkIndex,
-	); err != nil {
+	if cacheVerifiedError := cacheVerifiedTransfer(
+		incomingTransferRx.stagedProjectRoot,
+		incomingTransfersSession.stagedRootText,
+		incomingTransfersSession.transferFileMetadata,
+		incomingTransferRx.cachedChunkIndex,
+	); cacheVerifiedError != nil {
 		reportTransferFailure(
-			w,
-			req.TransferID,
-			session.metadata.FileName,
+			httpResponseWriter,
+			outboundHTTPRequest.TransferID,
+			incomingTransfersSession.transferFileMetadata.FileName,
 			"Cache verified chunks",
-			err,
+			cacheVerifiedError,
 			http.StatusInternalServerError,
 		)
 		return
 	}
 
 	// Remove old staging folders belonging to this file after successful apply.
-	cleanupFileStagingFolders(
+	removeFileStaging(
 		filepath.Join(
-			rx.projectRoot,
+			incomingTransferRx.stagedProjectRoot,
 			"File Chunks",
 			".transfers",
 		),
 		strings.ReplaceAll(
-			session.metadata.FileName,
+			incomingTransfersSession.transferFileMetadata.FileName,
 			"*",
 			"_",
 		)+"-incoming-",
 	)
 
 	// Notify the application that a remote transfer was accepted.
-	if rx.transferAccepted != nil {
-		go rx.transferAccepted()
+	if incomingTransferRx.onTransferAccepted != nil {
+		go incomingTransferRx.onTransferAccepted()
 	}
 
-	session.completed = true
+	incomingTransfersSession.stagedCompletedFlag = true
 
 	writeTransferJSON(
-		w,
+		httpResponseWriter,
 		TransferCompletion{
-			TransferID: req.TransferID,
+			TransferID: outboundHTTPRequest.TransferID,
 			Completed:  true,
-			FileHash:   session.metadata.FileHash,
+			FileHash:   incomingTransfersSession.transferFileMetadata.FileHash,
 		},
 	)
 }
 
-// materializeAndVerifyStaging prepares the staging folder for reconstruction.
+// verifyTransferStaging prepares the staging folder for reconstruction.
 //
 // Valid chunks that were reused from the local cache are copied into staging,
 // then every expected staged chunk is independently verified. If one is
 // unavailable locally, FileSync may attempt retrieval from another registered
 // peer using the expected chunk hash.
-func (rx *transferReceiver) materializeAndVerifyStaging(
-	w http.ResponseWriter,
-	r *http.Request,
-	transferID string,
-	session *incomingTransfer,
+func (transferStagingRx *stagedTransferReceiver) verifyTransferStaging(
+	httpResponseWriter http.ResponseWriter,
+	incomingHTTPRequest *http.Request,
+	activeTransferID string,
+	transferStagingSession *incomingChunkTransfer,
 ) bool {
 
 	/*
@@ -1002,65 +1001,65 @@ func (rx *transferReceiver) materializeAndVerifyStaging(
 		They are re-read through readVerifiedChunk so reuse never bypasses
 		integrity validation.
 	*/
-	for idx, isReused := range session.reusedChunks {
-		if !isReused {
+	for currentChunkIndex, stagedIsReused := range transferStagingSession.reusedChunkCount {
+		if !stagedIsReused {
 			continue
 		}
 
-		blkName := fmt.Sprintf(
+		stagedBlkName := fmt.Sprintf(
 			"chunk_%d.chunk",
-			idx,
+			currentChunkIndex,
 		)
 
-		cachedPath := filepath.Join(
-			rx.projectRoot,
+		stagedCachedPath := filepath.Join(
+			transferStagingRx.stagedProjectRoot,
 			"File Chunks",
-			session.metadata.FileName,
-			blkName,
+			transferStagingSession.transferFileMetadata.FileName,
+			stagedBlkName,
 		)
 
-		payload, err := readVerifiedChunk(
-			cachedPath,
-			session.metadata,
-			idx,
+		currentRequestPayload, readVerifiedError := readVerifiedChunk(
+			stagedCachedPath,
+			transferStagingSession.transferFileMetadata,
+			currentChunkIndex,
 		)
 
-		if err != nil {
+		if readVerifiedError != nil {
 			reportTransferFailure(
-				w,
-				transferID,
-				session.metadata.FileName,
+				httpResponseWriter,
+				activeTransferID,
+				transferStagingSession.transferFileMetadata.FileName,
 				fmt.Sprintf(
 					"Read cached chunk %d",
-					idx,
+					currentChunkIndex,
 				),
-				err,
+				readVerifiedError,
 				http.StatusConflict,
 			)
 
 			return false
 		}
 
-		stagedPath := filepath.Join(
-			session.root,
-			session.metadata.FileName,
-			blkName,
+		stagedChunkPath := filepath.Join(
+			transferStagingSession.stagedRootText,
+			transferStagingSession.transferFileMetadata.FileName,
+			stagedBlkName,
 		)
 
-		if err := os.WriteFile(
-			stagedPath,
-			payload,
+		if writeFileError := os.WriteFile(
+			stagedChunkPath,
+			currentRequestPayload,
 			0644,
-		); err != nil {
+		); writeFileError != nil {
 			reportTransferFailure(
-				w,
-				transferID,
-				session.metadata.FileName,
+				httpResponseWriter,
+				activeTransferID,
+				transferStagingSession.transferFileMetadata.FileName,
 				fmt.Sprintf(
 					"Stage cached chunk %d",
-					idx,
+					currentChunkIndex,
 				),
-				err,
+				writeFileError,
 				http.StatusInternalServerError,
 			)
 
@@ -1073,48 +1072,48 @@ func (rx *transferReceiver) materializeAndVerifyStaging(
 		missing or invalid, ask the device registry for another peer that can
 		provide the expected hash, then verify that fetched copy again.
 	*/
-	for idx, wantHash := range session.metadata.ChunkHashes {
+	for rangeIndexIdx, stagedWantHash := range transferStagingSession.transferFileMetadata.ChunkHashes {
 
-		blkPath := filepath.Join(
-			session.root,
-			session.metadata.FileName,
+		stagedBlkPath := filepath.Join(
+			transferStagingSession.stagedRootText,
+			transferStagingSession.transferFileMetadata.FileName,
 			fmt.Sprintf(
 				"chunk_%d.chunk",
-				idx,
+				rangeIndexIdx,
 			),
 		)
 
-		if _, err := readVerifiedChunk(
-			blkPath,
-			session.metadata,
-			idx,
-		); err != nil {
+		if _, verifiedChunkError := readVerifiedChunk(
+			stagedBlkPath,
+			transferStagingSession.transferFileMetadata,
+			rangeIndexIdx,
+		); verifiedChunkError != nil {
 
-			if rx.registry != nil &&
-				rx.registry.Status().Registered {
+			if transferStagingRx.activeDeviceRegistry != nil &&
+				transferStagingRx.activeDeviceRegistry.Status().Registered {
 
-				if peerBytes, _, peerErr :=
-					rx.registry.RetrieveChunk(
-						r.Context(),
-						wantHash,
-					); peerErr == nil {
+				if stagedPeerBytes, _, retrieveChunkError :=
+					transferStagingRx.activeDeviceRegistry.RetrieveChunk(
+						incomingHTTPRequest.Context(),
+						stagedWantHash,
+					); retrieveChunkError == nil {
 
 					if os.WriteFile(
-						blkPath,
-						peerBytes,
+						stagedBlkPath,
+						stagedPeerBytes,
 						0644,
 					) == nil {
 
-						if _, recheckErr :=
+						if _, stagedRecheckErr :=
 							readVerifiedChunk(
-								blkPath,
-								session.metadata,
-								idx,
-							); recheckErr == nil {
+								stagedBlkPath,
+								transferStagingSession.transferFileMetadata,
+								rangeIndexIdx,
+							); stagedRecheckErr == nil {
 
 							// Count a verified peer fetch as network data for this chunk.
-							session.receivedChunks[idx] =
-								len(peerBytes)
+							transferStagingSession.receivedChunkSet[rangeIndexIdx] =
+								len(stagedPeerBytes)
 
 							continue
 						}
@@ -1123,14 +1122,14 @@ func (rx *transferReceiver) materializeAndVerifyStaging(
 			}
 
 			reportTransferFailure(
-				w,
-				transferID,
-				session.metadata.FileName,
+				httpResponseWriter,
+				activeTransferID,
+				transferStagingSession.transferFileMetadata.FileName,
 				fmt.Sprintf(
 					"Verify chunk %d",
-					idx,
+					rangeIndexIdx,
 				),
-				err,
+				verifiedChunkError,
 				http.StatusConflict,
 			)
 
@@ -1141,99 +1140,99 @@ func (rx *transferReceiver) materializeAndVerifyStaging(
 	return true
 }
 
-// findPriorStagingFolders returns older staging directories for the same file,
+// findResumableStaging returns older staging directories for the same file,
 // excluding the directory belonging to the newly created transfer session.
-func findPriorStagingFolders(
-	stagingRoot string,
-	prefix string,
-	currentRoot string,
+func findResumableStaging(
+	stagedStagingRoot string,
+	resumableStagingPrefix string,
+	stagedCurrentRoot string,
 ) []string {
-	entries, err := os.ReadDir(stagingRoot)
-	if err != nil {
+	readDirEntries, readDirError := os.ReadDir(stagedStagingRoot)
+	if readDirError != nil {
 		return nil
 	}
 
-	var dirs []string
+	var resumableStagingDirs []string
 
-	for _, entry := range entries {
-		if !entry.IsDir() ||
+	for _, currentListEntry := range readDirEntries {
+		if !currentListEntry.IsDir() ||
 			!strings.HasPrefix(
-				entry.Name(),
-				prefix,
+				currentListEntry.Name(),
+				resumableStagingPrefix,
 			) {
 			continue
 		}
 
-		candidate := filepath.Join(
-			stagingRoot,
-			entry.Name(),
+		resumableStagingCandidate := filepath.Join(
+			stagedStagingRoot,
+			currentListEntry.Name(),
 		)
 
-		if filepath.Clean(candidate) !=
-			filepath.Clean(currentRoot) {
-			dirs = append(
-				dirs,
-				candidate,
+		if filepath.Clean(resumableStagingCandidate) !=
+			filepath.Clean(stagedCurrentRoot) {
+			resumableStagingDirs = append(
+				resumableStagingDirs,
+				resumableStagingCandidate,
 			)
 		}
 	}
 
-	return dirs
+	return resumableStagingDirs
 }
 
-// readResumedStagedChunk searches previous staging folders for the requested
-// chunk and returns it only when it still passes current integrity validation.
-func readResumedStagedChunk(
-	priorDirs []string,
-	meta FileMetadata,
-	idx int,
+// readResumableChunk searches previous staging folders for the requested
+// chunk and returns it only when it still matches the current manifest.
+func readResumableChunk(
+	stagedPriorDirs []string,
+	resumableChunkMeta FileMetadata,
+	currentChunkIndex int,
 ) ([]byte, bool) {
-	blkName := fmt.Sprintf(
+	stagedBlkName := fmt.Sprintf(
 		"chunk_%d.chunk",
-		idx,
+		currentChunkIndex,
 	)
 
-	for _, dir := range priorDirs {
-		p := filepath.Join(
-			dir,
-			meta.FileName,
-			blkName,
+	for _, rangeValueDir := range stagedPriorDirs {
+		resumableChunkP := filepath.Join(
+			rangeValueDir,
+			resumableChunkMeta.FileName,
+			stagedBlkName,
 		)
 
-		if data, err :=
+		if currentPayloadData, readVerifiedError :=
 			readVerifiedChunk(
-				p,
-				meta,
-				idx,
-			); err == nil {
-			return data, true
+				resumableChunkP,
+				resumableChunkMeta,
+				currentChunkIndex,
+			); readVerifiedError == nil {
+			return currentPayloadData, true
 		}
 	}
 
 	return nil, false
 }
 
-// cleanupFileStagingFolders removes all temporary incoming staging directories
+// removeFileStaging removes all temporary incoming staging directories
 // whose names match the supplied file-specific prefix.
-func cleanupFileStagingFolders(
-	stagingRoot string,
-	prefix string,
+func removeFileStaging(
+	stagedStagingRoot string,
+	fileStagingPrefix string,
 ) {
-	entries, err := os.ReadDir(stagingRoot)
-	if err != nil {
+	readDirEntries, readDirError := os.ReadDir(stagedStagingRoot)
+	if readDirError != nil {
 		return
 	}
 
-	for _, entry := range entries {
-		if entry.IsDir() &&
+	for _, currentListEntry := range readDirEntries {
+		if currentListEntry.IsDir() &&
 			strings.HasPrefix(
-				entry.Name(),
-				prefix,
+				currentListEntry.Name(),
+				fileStagingPrefix,
 			) {
 			_ = os.RemoveAll(
 				filepath.Join(
-					stagingRoot,
-					entry.Name(),
+					stagedStagingRoot,
+					currentListEntry.Name(),
 				),
 			)
 		}

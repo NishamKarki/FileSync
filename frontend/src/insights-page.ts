@@ -1,11 +1,7 @@
-/*
- * This Sync Insights page was written by Santosh Tripathee.
- *
- * It visualizes synchronization data FileSync already records in
- * sync_metrics.csv and conflict_metrics.csv. The page reads those logs through
- * GetSyncMetrics and GetConflictMetrics from insights.go and does not create
- * artificial performance values on the frontend.
- */
+// Author: Santosh Tripathee
+
+// Sync Insights renders transfer and conflict measurements already recorded by Go.
+// The selected file and direction drive the comparison cards.
 
 import { GetConflictMetrics, GetSyncMetrics } from '../wailsjs/go/main/App';
 import { Activity, ArrowLeft, RefreshCw, createLucideIcon } from './icons';
@@ -65,24 +61,24 @@ const standardChunkSizes = [1024, 4096, 16384, 65536, 262144];
  * Limit the chunk visualization to 512 tiles. Larger files combine multiple
  * real chunks into one displayed tile so the card remains readable.
  */
-const maxTiles = 512;
+const chunkTileLimit = 512;
 
 
 /* Page state shared between rendering and user interactions. */
-let navButton: HTMLButtonElement | null = null;
-let pageEl: HTMLDivElement | null = null;
-let syncRows: SyncRow[] = [];
-let conflictRows: ConflictRow[] = [];
-let currentView: InsightsView = 'sent';
-let selectedFile = '';
-let countFrame = 0;
+let insightsNavButton: HTMLButtonElement | null = null;
+let insightsPageElement: HTMLDivElement | null = null;
+let insightsSyncRows: SyncRow[] = [];
+let insightsConflictRows: ConflictRow[] = [];
+let selectedInsightsView: InsightsView = 'sent';
+let selectedFileName = '';
+let insightsCountFrame = 0;
 
 
 /*
  * Check whether Wails has mounted the generated Go bindings before attempting
  * to read backend performance logs.
  */
-const bindingsAvailable = () => Boolean((window as { go?: unknown }).go);
+const insightsBindingsAvailable = () => Boolean((window as { go?: unknown }).go);
 
 
 /*
@@ -93,55 +89,55 @@ const bindingsAvailable = () => Boolean((window as { go?: unknown }).go);
 export function setupInsightsPage() {
 
     // Place Sync Insights immediately underneath Archive in the sidebar.
-    const archiveButton = document.querySelector<HTMLButtonElement>('#archive-button');
+    const insightsArchiveButton = document.querySelector<HTMLButtonElement>('#archive-button');
 
-    if (!archiveButton || document.getElementById('insights-button')) return;
+    if (!insightsArchiveButton || document.getElementById('insights-button')) return;
 
 
-    navButton = document.createElement('button');
-    navButton.id = 'insights-button';
-    navButton.type = 'button';
-    navButton.className = 'sidebar-action';
+    insightsNavButton = document.createElement('button');
+    insightsNavButton.id = 'insights-button';
+    insightsNavButton.type = 'button';
+    insightsNavButton.className = 'sidebar-action';
 
-    const iconSlot = document.createElement('span');
-    iconSlot.className = 'nav-icon-slot';
-    iconSlot.appendChild(createLucideIcon(Activity, { size: 16 }));
+    const insightsIconSlot = document.createElement('span');
+    insightsIconSlot.className = 'nav-icon-slot';
+    insightsIconSlot.appendChild(createLucideIcon(Activity, { size: 16 }));
 
-    const label = document.createElement('span');
-    label.textContent = 'Sync Insights';
+    const visibleDisplayLabel = document.createElement('span');
+    visibleDisplayLabel.textContent = 'Sync Insights';
 
-    navButton.append(iconSlot, label);
-    archiveButton.insertAdjacentElement('afterend', navButton);
+    insightsNavButton.append(insightsIconSlot, visibleDisplayLabel);
+    insightsArchiveButton.insertAdjacentElement('afterend', insightsNavButton);
 
-    navButton.addEventListener('click', () => {
-        void openInsights();
+    insightsNavButton.addEventListener('click', () => {
+        void openSyncInsights();
     });
 
 
     // Insights is rendered as its own page layered over the normal workspace.
-    pageEl = document.createElement('div');
-    pageEl.id = 'insights-page';
-    pageEl.className = 'insights-page';
-    pageEl.hidden = true;
-    document.body.appendChild(pageEl);
+    insightsPageElement = document.createElement('div');
+    insightsPageElement.id = 'insights-page';
+    insightsPageElement.className = 'insights-page';
+    insightsPageElement.hidden = true;
+    document.body.appendChild(insightsPageElement);
 
 
     // Selecting another main sidebar destination closes Insights.
-    for (const otherID of [
+    for (const insightsOtherID of [
         'sync-dashboard-tab',
         'connections-tab',
         'conflicts-button',
         'archive-button',
         'settings-button',
     ]) {
-        document.getElementById(otherID)?.addEventListener('click', closeInsights);
+        document.getElementById(insightsOtherID)?.addEventListener('click', closeSyncInsights);
     }
 
 
     // Escape returns to the normal workspace, matching the Settings page behavior.
-    document.addEventListener('keydown', (keyEvent) => {
-        if (keyEvent.key === 'Escape' && pageEl && !pageEl.hidden) {
-            closeInsights();
+    document.addEventListener('keydown', (insightsKeyEvent) => {
+        if (insightsKeyEvent.key === 'Escape' && insightsPageElement && !insightsPageElement.hidden) {
+            closeSyncInsights();
         }
     });
 }
@@ -151,16 +147,16 @@ export function setupInsightsPage() {
  * Open the Insights page, load the latest backend metrics, and render the
  * dashboard using the newly retrieved data.
  */
-async function openInsights() {
-    if (!pageEl) return;
+async function openSyncInsights() {
+    if (!insightsPageElement) return;
 
-    pageEl.hidden = false;
+    insightsPageElement.hidden = false;
     document.body.classList.add('insights-open');
-    navButton?.classList.add('insights-nav-open');
-    navButton?.setAttribute('aria-current', 'page');
+    insightsNavButton?.classList.add('insights-nav-open');
+    insightsNavButton?.setAttribute('aria-current', 'page');
 
-    await loadMetrics();
-    renderPage();
+    await loadSyncMetrics();
+    renderInsightsPage();
 }
 
 
@@ -168,16 +164,16 @@ async function openInsights() {
  * Hide Insights, restore the normal navigation appearance, and stop any
  * active count-up animation frame.
  */
-function closeInsights() {
-    if (!pageEl || pageEl.hidden) return;
+function closeSyncInsights() {
+    if (!insightsPageElement || insightsPageElement.hidden) return;
 
-    pageEl.hidden = true;
+    insightsPageElement.hidden = true;
     document.body.classList.remove('insights-open');
 
-    cancelAnimationFrame(countFrame);
+    cancelAnimationFrame(insightsCountFrame);
 
-    navButton?.classList.remove('insights-nav-open');
-    navButton?.removeAttribute('aria-current');
+    insightsNavButton?.classList.remove('insights-nav-open');
+    insightsNavButton?.removeAttribute('aria-current');
 }
 
 
@@ -186,28 +182,28 @@ function closeInsights() {
  * If the page is opened without Wails bindings, keep the datasets empty
  * instead of attempting unavailable backend calls.
  */
-async function loadMetrics() {
-    if (!bindingsAvailable()) {
-        syncRows = [];
-        conflictRows = [];
+async function loadSyncMetrics() {
+    if (!insightsBindingsAvailable()) {
+        insightsSyncRows = [];
+        insightsConflictRows = [];
         return;
     }
 
     try {
         // Both logs are independent, so request them at the same time.
-        const [sentRows, receivedRows] = await Promise.all([
+        const [insightsSentRows, insightsReceivedRows] = await Promise.all([
             GetSyncMetrics(),
             GetConflictMetrics(),
         ]);
 
-        syncRows = (sentRows ?? []) as SyncRow[];
-        conflictRows = (receivedRows ?? []) as ConflictRow[];
+        insightsSyncRows = (insightsSentRows ?? []) as SyncRow[];
+        insightsConflictRows = (insightsReceivedRows ?? []) as ConflictRow[];
 
-    } catch (loadError) {
-        console.error('Could not read the performance logs:', loadError);
+    } catch (insightsLoadError) {
+        console.error('Could not read the performance logs:', insightsLoadError);
 
-        syncRows = [];
-        conflictRows = [];
+        insightsSyncRows = [];
+        insightsConflictRows = [];
     }
 }
 
@@ -216,16 +212,16 @@ async function loadMetrics() {
  * Escape text before inserting filenames or other disk-derived values into
  * generated HTML strings.
  */
-function escapeText(text: string): string {
-    return text.replace(
+function escapeHTMLText(currentDisplayText: string): string {
+    return currentDisplayText.replace(
         /[&<>"']/g,
-        (character) => ({
+        (htmlTextCharacter) => ({
             '&': '&amp;',
             '<': '&lt;',
             '>': '&gt;',
             '"': '&quot;',
             "'": '&#39;',
-        }[character] as string),
+        }[htmlTextCharacter] as string),
     );
 }
 
@@ -234,33 +230,33 @@ function escapeText(text: string): string {
  * Convert a raw byte count into the compact B, KB, or MB format used by
  * Insights cards.
  */
-function formatBytes(byteCount: number): string {
-    if (byteCount < 1024) return `${Math.round(byteCount)} B`;
-    if (byteCount < 1024 * 1024) return `${(byteCount / 1024).toFixed(1)} KB`;
+function formatTransferBytes(insightsByteCount: number): string {
+    if (insightsByteCount < 1024) return `${Math.round(insightsByteCount)} B`;
+    if (insightsByteCount < 1024 * 1024) return `${(insightsByteCount / 1024).toFixed(1)} KB`;
 
-    return `${(byteCount / (1024 * 1024)).toFixed(2)} MB`;
+    return `${(insightsByteCount / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 
 /*
  * Format a configured chunk size using binary KiB units when appropriate.
  */
-function formatChunkSize(byteCount: number): string {
-    return byteCount >= 1024
-        ? `${byteCount / 1024} KiB`
-        : `${byteCount} B`;
+function formatChunkSize(insightsByteCount: number): string {
+    return insightsByteCount >= 1024
+        ? `${insightsByteCount / 1024} KiB`
+        : `${insightsByteCount} B`;
 }
 
 
 /*
  * Convert a backend timestamp into a short local date/time representation.
  */
-function formatTime(timeText: string): string {
-    const parsedTime = new Date(timeText);
+function formatTransferTime(insightsTimeText: string): string {
+    const insightsParsedTime = new Date(insightsTimeText);
 
-    if (Number.isNaN(parsedTime.getTime())) return timeText;
+    if (Number.isNaN(insightsParsedTime.getTime())) return insightsTimeText;
 
-    return parsedTime.toLocaleString(
+    return insightsParsedTime.toLocaleString(
         undefined,
         {
             month: 'short',
@@ -276,8 +272,8 @@ function formatTime(timeText: string): string {
  * Estimate what sending the same data as a whole file would cost by combining
  * the file payload with the logged metadata overhead.
  */
-function wholeFileBytes(row: SyncRow): number {
-    return row.fileSizeBytes + row.metadataBytes;
+function wholeFileBytes(currentDataRow: SyncRow): number {
+    return currentDataRow.fileSizeBytes + currentDataRow.metadataBytes;
 }
 
 
@@ -285,14 +281,14 @@ function wholeFileBytes(row: SyncRow): number {
  * Calculate the percentage of bytes saved by incremental synchronization
  * compared with sending the same file in whole-file mode.
  */
-function savedPercent(row: SyncRow): number {
-    const wholeBytes = wholeFileBytes(row);
+function calculateSavingsPercent(currentDataRow: SyncRow): number {
+    const insightsWholeBytes = wholeFileBytes(currentDataRow);
 
-    if (wholeBytes <= 0) return 0;
+    if (insightsWholeBytes <= 0) return 0;
 
     return Math.max(
         0,
-        (1 - row.totalBytesSent / wholeBytes) * 100,
+        (1 - currentDataRow.totalBytesSent / insightsWholeBytes) * 100,
     );
 }
 
@@ -301,11 +297,11 @@ function savedPercent(row: SyncRow): number {
  * Return successful incremental synchronization records only.
  * Whole-file benchmark sends and failed transfers are excluded.
  */
-function chunkSyncs(): SyncRow[] {
-    return syncRows.filter(
-        (row) =>
-            row.mode === 'incremental' &&
-            row.outcome !== 'failed',
+function listChunkSyncs(): SyncRow[] {
+    return insightsSyncRows.filter(
+        (currentDataRow) =>
+            currentDataRow.mode === 'incremental' &&
+            currentDataRow.outcome !== 'failed',
     );
 }
 
@@ -315,45 +311,45 @@ function chunkSyncs(): SyncRow[] {
  * the most recently encountered file backward.
  */
 function sentFileNames(): string[] {
-    const names: string[] = [];
-    const finishedSyncs = chunkSyncs();
+    const fileNamesNames: string[] = [];
+    const insightsFinishedSyncs = listChunkSyncs();
 
-    for (let rowIndex = finishedSyncs.length - 1; rowIndex >= 0; rowIndex--) {
-        const fileName = finishedSyncs[rowIndex].file;
+    for (let insightsRowIndex = insightsFinishedSyncs.length - 1; insightsRowIndex >= 0; insightsRowIndex--) {
+        const workspaceFileName = insightsFinishedSyncs[insightsRowIndex].file;
 
-        if (!names.includes(fileName)) {
-            names.push(fileName);
+        if (!fileNamesNames.includes(workspaceFileName)) {
+            fileNamesNames.push(workspaceFileName);
         }
     }
 
-    return names;
+    return fileNamesNames;
 }
 
 
 /*
  * Find the most recent successful incremental synchronization for a file.
  */
-function latestChunkSync(fileName: string): SyncRow | undefined {
-    const matchingRows = chunkSyncs().filter(
-        (row) => row.file === fileName,
+function latestChunkSync(workspaceFileName: string): SyncRow | undefined {
+    const insightsMatchingRows = listChunkSyncs().filter(
+        (currentDataRow) => currentDataRow.file === workspaceFileName,
     );
 
-    return matchingRows[matchingRows.length - 1];
+    return insightsMatchingRows[insightsMatchingRows.length - 1];
 }
 
 
 /*
  * Find the latest successful whole-file benchmark send for the selected file.
  */
-function latestWholeFileSend(fileName: string): SyncRow | undefined {
-    const matchingRows = syncRows.filter(
-        (row) =>
-            row.mode === 'whole-file' &&
-            row.outcome !== 'failed' &&
-            row.file === fileName,
+function latestWholeTransfer(workspaceFileName: string): SyncRow | undefined {
+    const insightsMatchingRows = insightsSyncRows.filter(
+        (currentDataRow) =>
+            currentDataRow.mode === 'whole-file' &&
+            currentDataRow.outcome !== 'failed' &&
+            currentDataRow.file === workspaceFileName,
     );
 
-    return matchingRows[matchingRows.length - 1];
+    return insightsMatchingRows[insightsMatchingRows.length - 1];
 }
 
 
@@ -362,38 +358,38 @@ function latestWholeFileSend(fileName: string): SyncRow | undefined {
  * The visible arc is stored in CSS variables so the stylesheet can animate
  * it from an empty ring to the calculated fraction.
  */
-function ring(
-    radius: number,
-    strokeWidth: number,
-    fraction: number,
-    gradientID: string,
-    size: number,
+function buildDonutRing(
+    donutRingRadius: number,
+    insightsStrokeWidth: number,
+    donutRingFraction: number,
+    insightsGradientID: string,
+    currentFileSize: number,
 ): string {
-    const circumference = 2 * Math.PI * radius;
+    const donutRingCircumference = 2 * Math.PI * donutRingRadius;
 
     // Keep the requested fraction inside the valid 0-1 range.
-    const arcLength =
-        circumference *
-        Math.min(Math.max(fraction, 0), 1);
+    const insightsArcLength =
+        donutRingCircumference *
+        Math.min(Math.max(donutRingFraction, 0), 1);
 
-    const center = size / 2;
+    const donutRingCenter = currentFileSize / 2;
 
     return `
-        <circle cx="${center}" cy="${center}" r="${radius}" fill="none" class="ins-ring-track" stroke-width="${strokeWidth}"></circle>
-        <circle cx="${center}" cy="${center}" r="${radius}" fill="none" stroke="url(#${gradientID})" stroke-width="${strokeWidth}" stroke-linecap="round"
-            class="ins-ring-arc" style="--dash: ${arcLength.toFixed(1)} ${circumference.toFixed(1)}; --empty: 0 ${circumference.toFixed(1)}" transform="rotate(-90 ${center} ${center})"></circle>`;
+        <circle cx="${donutRingCenter}" cy="${donutRingCenter}" r="${donutRingRadius}" fill="none" class="ins-ring-track" stroke-width="${insightsStrokeWidth}"></circle>
+        <circle cx="${donutRingCenter}" cy="${donutRingCenter}" r="${donutRingRadius}" fill="none" stroke="url(#${insightsGradientID})" stroke-width="${insightsStrokeWidth}" stroke-linecap="round"
+            class="ins-ring-arc" style="--dash: ${insightsArcLength.toFixed(1)} ${donutRingCircumference.toFixed(1)}; --empty: 0 ${donutRingCircumference.toFixed(1)}" transform="rotate(-90 ${donutRingCenter} ${donutRingCenter})"></circle>`;
 }
 
 
 /*
  * Generate an SVG linear-gradient definition for ring and chart graphics.
  */
-function gradient(
-    gradientID: string,
-    fromColor: string,
-    toColor: string,
+function buildChartGradient(
+    insightsGradientID: string,
+    insightsFromColor: string,
+    insightsToColor: string,
 ): string {
-    return `<defs><linearGradient id="${gradientID}" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${fromColor}"></stop><stop offset="100%" stop-color="${toColor}"></stop></linearGradient></defs>`;
+    return `<defs><linearGradient id="${insightsGradientID}" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${insightsFromColor}"></stop><stop offset="100%" stop-color="${insightsToColor}"></stop></linearGradient></defs>`;
 }
 
 
@@ -401,12 +397,12 @@ function gradient(
  * Create a number placeholder that begins at zero and is later animated
  * toward its real value by playAnimations().
  */
-function countUp(
-    value: number,
-    decimals: number,
-    suffix = '',
+function buildCountLabel(
+    currentFieldValue: number,
+    countLabelDecimals: number,
+    countLabelSuffix = '',
 ): string {
-    return `<span data-count="${value}" data-decimals="${decimals}" data-suffix="${escapeText(suffix)}">0${escapeText(suffix)}</span>`;
+    return `<span data-count="${currentFieldValue}" data-decimals="${countLabelDecimals}" data-suffix="${escapeHTMLText(countLabelSuffix)}">0${escapeHTMLText(countLabelSuffix)}</span>`;
 }
 
 
@@ -414,29 +410,29 @@ function countUp(
  * Build the Data Saved card comparing incremental-transfer bytes against
  * the estimated cost of sending the same file as a whole file.
  */
-function dataSavedCard(row: SyncRow): string {
-    const saved = savedPercent(row);
-    const wholeBytes = wholeFileBytes(row);
+function dataSavedCard(currentDataRow: SyncRow): string {
+    const savingsPercentSaved = calculateSavingsPercent(currentDataRow);
+    const insightsWholeBytes = wholeFileBytes(currentDataRow);
 
     /*
      * Give very small non-zero chunk transfers a minimum visible bar width
      * so they do not disappear completely in the comparison.
      */
-    const sentShare = wholeBytes > 0
-        ? Math.max(row.totalBytesSent / wholeBytes * 100, 1.5)
+    const insightsSentShare = insightsWholeBytes > 0
+        ? Math.max(currentDataRow.totalBytesSent / insightsWholeBytes * 100, 1.5)
         : 0;
 
     return `
         <section class="ins-card ins-span-3 ins-tint-blue" style="--i: 0">
             <div class="ins-card-head"><span>Data saved</span><span class="ins-pill ins-pill-blue">vs whole file</span></div>
             <div class="ins-ring-box">
-                <svg width="112" height="112" viewBox="0 0 128 128" role="img" aria-label="Data saved">${gradient('insRingSaved', '#2563eb', '#e11d48')}${ring(54, 13, saved / 100, 'insRingSaved', 128)}</svg>
-                <div class="ins-ring-label"><strong>${countUp(saved, 1, '%')}</strong><small>less data</small></div>
+                <svg width="112" height="112" viewBox="0 0 128 128" role="img" aria-label="Data saved">${buildChartGradient('insRingSaved', '#2563eb', '#e11d48')}${buildDonutRing(54, 13, savingsPercentSaved / 100, 'insRingSaved', 128)}</svg>
+                <div class="ins-ring-label"><strong>${buildCountLabel(savingsPercentSaved, 1, '%')}</strong><small>less data</small></div>
             </div>
             <div class="ins-bars">
-                <div class="ins-bar-row"><span>Chunk sync</span><b class="ins-blue">${formatBytes(row.totalBytesSent)}</b></div>
-                <div class="ins-bar-track"><div class="ins-bar-fill ins-fill-blue" style="--w: ${sentShare.toFixed(1)}%"></div></div>
-                <div class="ins-bar-row"><span>Whole file</span><b class="ins-red">${formatBytes(wholeBytes)}</b></div>
+                <div class="ins-bar-row"><span>Chunk sync</span><b class="ins-blue">${formatTransferBytes(currentDataRow.totalBytesSent)}</b></div>
+                <div class="ins-bar-track"><div class="ins-bar-fill ins-fill-blue" style="--w: ${insightsSentShare.toFixed(1)}%"></div></div>
+                <div class="ins-bar-row"><span>Whole file</span><b class="ins-red">${formatTransferBytes(insightsWholeBytes)}</b></div>
                 <div class="ins-bar-track"><div class="ins-bar-fill ins-fill-red" style="--w: 100%"></div></div>
             </div>
         </section>`;
@@ -448,59 +444,59 @@ function dataSavedCard(row: SyncRow): string {
  * Small transfers show one tile per chunk; larger files group several chunks
  * into each tile so the visualization never exceeds maxTiles.
  */
-function chunkTilesCard(row: SyncRow): string {
+function chunkTilesCard(currentDataRow: SyncRow): string {
     const chunksPerTile = Math.max(
         1,
-        Math.ceil(row.totalChunks / maxTiles),
+        Math.ceil(currentDataRow.totalChunks / chunkTileLimit),
     );
 
-    const tileCount = Math.ceil(
-        row.totalChunks / chunksPerTile,
+    const insightsTileCount = Math.ceil(
+        currentDataRow.totalChunks / chunksPerTile,
     );
 
-    const sentTiles = row.chunksSent > 0
+    const insightsSentTiles = currentDataRow.chunksSent > 0
         ? Math.max(
             1,
-            Math.round(row.chunksSent / chunksPerTile),
+            Math.round(currentDataRow.chunksSent / chunksPerTile),
         )
         : 0;
 
-    const tiles: string[] = [];
+    const tilesCardTiles: string[] = [];
 
 
     /*
      * Sent chunks receive later animation delays so the neutral scan appears
      * first, followed by the chunks that actually crossed the network.
      */
-    for (let tileIndex = 0; tileIndex < tileCount; tileIndex++) {
-        const isSent = tileIndex < sentTiles;
+    for (let insightsTileIndex = 0; insightsTileIndex < insightsTileCount; insightsTileIndex++) {
+        const insightsIsSent = insightsTileIndex < insightsSentTiles;
 
-        const delay = isSent
-            ? 900 + tileIndex * Math.min(
+        const tilesCardDelay = insightsIsSent
+            ? 900 + insightsTileIndex * Math.min(
                 12,
-                700 / Math.max(sentTiles, 1),
+                700 / Math.max(insightsSentTiles, 1),
             )
-            : tileIndex * (800 / tileCount);
+            : insightsTileIndex * (800 / insightsTileCount);
 
-        tiles.push(
-            `<i class="ins-tile${isSent ? ' ins-tile-sent' : ''}" style="--d: ${Math.round(delay)}ms"></i>`,
+        tilesCardTiles.push(
+            `<i class="ins-tile${insightsIsSent ? ' ins-tile-sent' : ''}" style="--d: ${Math.round(tilesCardDelay)}ms"></i>`,
         );
     }
 
 
-    const tileNote = chunksPerTile > 1
+    const insightsTileNote = chunksPerTile > 1
         ? `1 tile = ${chunksPerTile} chunks`
         : '1 tile = 1 chunk';
 
     return `
         <section class="ins-card ins-span-5 ins-tint-indigo" style="--i: 1">
-            <div class="ins-card-head"><span>Chunks sent <small>· ${tileNote} of ${formatChunkSize(row.chunkSizeBytes)}</small></span>
+            <div class="ins-card-head"><span>Chunks sent <small>· ${insightsTileNote} of ${formatChunkSize(currentDataRow.chunkSizeBytes)}</small></span>
                 <span class="ins-legend"><i class="ins-key"></i>Skipped<i class="ins-key ins-key-sent"></i>Sent</span></div>
-            <div class="ins-tiles-box"><div class="ins-tiles">${tiles.join('')}</div></div>
+            <div class="ins-tiles-box"><div class="ins-tiles">${tilesCardTiles.join('')}</div></div>
             <div class="ins-stat-row">
-                <div class="ins-stat ins-stat-blue"><strong>${countUp(row.chunksSent, 0)}</strong><span>sent</span></div>
-                <div class="ins-stat ins-stat-indigo"><strong>${countUp(Math.max(row.totalChunks - row.chunksSent, 0), 0)}</strong><span>skipped</span></div>
-                <div class="ins-stat ins-stat-red"><strong>${countUp(row.totalChunks, 0)}</strong><span>total</span></div>
+                <div class="ins-stat ins-stat-blue"><strong>${buildCountLabel(currentDataRow.chunksSent, 0)}</strong><span>sent</span></div>
+                <div class="ins-stat ins-stat-indigo"><strong>${buildCountLabel(Math.max(currentDataRow.totalChunks - currentDataRow.chunksSent, 0), 0)}</strong><span>skipped</span></div>
+                <div class="ins-stat ins-stat-red"><strong>${buildCountLabel(currentDataRow.totalChunks, 0)}</strong><span>total</span></div>
             </div>
         </section>`;
 }
@@ -510,14 +506,14 @@ function chunkTilesCard(row: SyncRow): string {
  * Build three donut charts showing the proportion of chunks transmitted,
  * total data sent, and metadata relative to the file.
  */
-function shareCard(row: SyncRow): string {
-    const wholeBytes = wholeFileBytes(row);
+function buildShareCard(currentDataRow: SyncRow): string {
+    const insightsWholeBytes = wholeFileBytes(currentDataRow);
 
-    const donuts = [
+    const shareCardDonuts = [
         {
             label: 'Chunks sent',
-            share: row.totalChunks > 0
-                ? row.chunksSent / row.totalChunks
+            share: currentDataRow.totalChunks > 0
+                ? currentDataRow.chunksSent / currentDataRow.totalChunks
                 : 0,
             id: 'insDonutA',
             from: '#2563eb',
@@ -525,8 +521,8 @@ function shareCard(row: SyncRow): string {
         },
         {
             label: 'Data sent',
-            share: wholeBytes > 0
-                ? row.totalBytesSent / wholeBytes
+            share: insightsWholeBytes > 0
+                ? currentDataRow.totalBytesSent / insightsWholeBytes
                 : 0,
             id: 'insDonutB',
             from: '#e11d48',
@@ -534,8 +530,8 @@ function shareCard(row: SyncRow): string {
         },
         {
             label: 'Metadata',
-            share: row.fileSizeBytes > 0
-                ? row.metadataBytes / row.fileSizeBytes
+            share: currentDataRow.fileSizeBytes > 0
+                ? currentDataRow.metadataBytes / currentDataRow.fileSizeBytes
                 : 0,
             id: 'insDonutC',
             from: '#9333ea',
@@ -544,19 +540,19 @@ function shareCard(row: SyncRow): string {
     ];
 
 
-    const donutHTML = donuts.map((donut) => `
+    const insightsDonutHTML = shareCardDonuts.map((shareCardDonut) => `
         <div class="ins-donut">
             <div class="ins-donut-ring">
-                <svg width="92" height="92" viewBox="0 0 92 92" role="img" aria-label="${donut.label}">${gradient(donut.id, donut.from, donut.to)}${ring(36, 9, Math.max(donut.share, 0.012), donut.id, 92)}</svg>
-                <strong>${countUp(donut.share * 100, donut.share < 0.1 ? 1 : 0, '%')}</strong>
+                <svg width="92" height="92" viewBox="0 0 92 92" role="img" aria-label="${shareCardDonut.label}">${buildChartGradient(shareCardDonut.id, shareCardDonut.from, shareCardDonut.to)}${buildDonutRing(36, 9, Math.max(shareCardDonut.share, 0.012), shareCardDonut.id, 92)}</svg>
+                <strong>${buildCountLabel(shareCardDonut.share * 100, shareCardDonut.share < 0.1 ? 1 : 0, '%')}</strong>
             </div>
-            <span>${donut.label}</span>
+            <span>${shareCardDonut.label}</span>
         </div>`).join('');
 
     return `
         <section class="ins-card ins-span-4 ins-tint-red" style="--i: 2">
             <div class="ins-card-head"><span>Share of the file</span></div>
-            <div class="ins-donuts">${donutHTML}</div>
+            <div class="ins-donuts">${insightsDonutHTML}</div>
         </section>`;
 }
 
@@ -565,63 +561,63 @@ function shareCard(row: SyncRow): string {
  * Build a trend chart from the eight most recent successful incremental
  * synchronizations, showing the percentage of data saved by each transfer.
  */
-function historyCard(): string {
-    const recentRows = chunkSyncs().slice(-8);
+function buildHistoryCard(): string {
+    const insightsRecentRows = listChunkSyncs().slice(-8);
 
-    if (recentRows.length < 2) {
+    if (insightsRecentRows.length < 2) {
         return `<section class="ins-card ins-span-5 ins-tint-purple" style="--i: 3"><div class="ins-card-head"><span>Data saved · recent syncs</span></div><p class="ins-empty">Sync a few more files to see the trend here.</p></section>`;
     }
 
 
-    const lastIndex = recentRows.length - 1;
+    const insightsLastIndex = insightsRecentRows.length - 1;
 
     /*
      * Convert each percentage into SVG coordinates within a 400x100 viewBox.
      * Higher savings appear closer to the top of the graph.
      */
-    const points = recentRows.map(
-        (row, rowIndex) => ({
-            x: rowIndex / lastIndex * 400,
-            y: 100 - savedPercent(row),
-            row,
+    const historyCardPoints = insightsRecentRows.map(
+        (currentDataRow, insightsRowIndex) => ({
+            x: insightsRowIndex / insightsLastIndex * 400,
+            y: 100 - calculateSavingsPercent(currentDataRow),
+            row: currentDataRow,
         }),
     );
 
-    const linePath = points
+    const insightsLinePath = historyCardPoints
         .map(
-            (point, pointIndex) =>
-                `${pointIndex === 0 ? 'M' : 'L'} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`,
+            (historyCardPoint, insightsPointIndex) =>
+                `${insightsPointIndex === 0 ? 'M' : 'L'} ${historyCardPoint.x.toFixed(1)} ${historyCardPoint.y.toFixed(1)}`,
         )
         .join(' ');
 
-    const areaPath =
-        `${linePath} L 400 100 L 0 100 Z`;
+    const insightsAreaPath =
+        `${insightsLinePath} L 400 100 L 0 100 Z`;
 
 
     // Highlight the newest plotted occurrence of the file selected at the top.
-    const selectedIndex = recentRows
-        .map((row) => row.file)
-        .lastIndexOf(selectedFile);
+    const insightsSelectedIndex = insightsRecentRows
+        .map((historyCardRow) => historyCardRow.file)
+        .lastIndexOf(selectedFileName);
 
 
-    const dots = points.map((point, pointIndex) => {
-        const isSelected = pointIndex === selectedIndex;
+    const historyCardDots = historyCardPoints.map((insightsPointValue, benchmarkPointIndex) => {
+        const insightsIsSelected = benchmarkPointIndex === insightsSelectedIndex;
 
-        return `<i class="ins-dot${isSelected ? ' ins-dot-on' : ''}" style="left: ${(point.x / 4).toFixed(2)}%; top: ${point.y.toFixed(1)}%; --d: ${Math.round(300 + pointIndex * 150)}ms" title="${escapeText(point.row.file)}: ${savedPercent(point.row).toFixed(1)}%"></i>`;
+        return `<i class="ins-dot${insightsIsSelected ? ' ins-dot-on' : ''}" style="left: ${(insightsPointValue.x / 4).toFixed(2)}%; top: ${insightsPointValue.y.toFixed(1)}%; --d: ${Math.round(300 + benchmarkPointIndex * 150)}ms" title="${escapeHTMLText(insightsPointValue.row.file)}: ${calculateSavingsPercent(insightsPointValue.row).toFixed(1)}%"></i>`;
     }).join('');
 
 
-    const ticks = recentRows
+    const historyCardTicks = insightsRecentRows
         .map(
-            (row) =>
-                `<span title="${escapeText(row.file)}">${escapeText(shortName(row.file))}</span>`,
+            (insightsRowValue) =>
+                `<span title="${escapeHTMLText(insightsRowValue.file)}">${escapeHTMLText(shortenFileName(insightsRowValue.file))}</span>`,
         )
         .join('');
 
 
     return `
         <section class="ins-card ins-span-5 ins-tint-purple" style="--i: 3">
-            <div class="ins-card-head"><span>Data saved · last ${recentRows.length} syncs</span><small>${formatTime(recentRows[lastIndex].time)}</small></div>
+            <div class="ins-card-head"><span>Data saved · last ${insightsRecentRows.length} syncs</span><small>${formatTransferTime(insightsRecentRows[insightsLastIndex].time)}</small></div>
             <div class="ins-chart">
                 <div class="ins-axis"><span>100%</span><span>50%</span><span>0%</span></div>
                 <div class="ins-plot-col">
@@ -631,12 +627,12 @@ function historyCard(): string {
                                 <linearGradient id="insLine" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#2563eb"></stop><stop offset="55%" stop-color="#9333ea"></stop><stop offset="100%" stop-color="#e11d48"></stop></linearGradient>
                                 <linearGradient id="insArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e11d48" stop-opacity="0.45"></stop><stop offset="100%" stop-color="#4f46e5" stop-opacity="0"></stop></linearGradient>
                             </defs>
-                            <path class="ins-area" d="${areaPath}" fill="url(#insArea)"></path>
-                            <path class="ins-line" d="${linePath}" fill="none" stroke="url(#insLine)" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"></path>
+                            <path class="ins-area" d="${insightsAreaPath}" fill="url(#insArea)"></path>
+                            <path class="ins-line" d="${insightsLinePath}" fill="none" stroke="url(#insLine)" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"></path>
                         </svg>
-                        ${dots}
+                        ${historyCardDots}
                     </div>
-                    <div class="ins-ticks">${ticks}</div>
+                    <div class="ins-ticks">${historyCardTicks}</div>
                 </div>
             </div>
         </section>`;
@@ -647,12 +643,12 @@ function historyCard(): string {
  * Shorten a filename for compact chart-axis labels while retaining the full
  * name elsewhere as a tooltip.
  */
-function shortName(fileName: string): string {
-    const baseName = fileName.split('/').pop() ?? fileName;
+function shortenFileName(workspaceFileName: string): string {
+    const insightsBaseName = workspaceFileName.split('/').pop() ?? workspaceFileName;
 
-    return baseName.length > 12
-        ? `${baseName.slice(0, 11)}…`
-        : baseName;
+    return insightsBaseName.length > 12
+        ? `${insightsBaseName.slice(0, 11)}…`
+        : insightsBaseName;
 }
 
 
@@ -660,56 +656,56 @@ function shortName(fileName: string): string {
  * Build the synchronization timing card showing preparation, transfer, total
  * time, and the whole-file benchmark when one exists for the same file.
  */
-function timeCard(row: SyncRow): string {
-    const wholeSend = latestWholeFileSend(row.file);
+function buildTimeCard(currentDataRow: SyncRow): string {
+    const insightsWholeSend = latestWholeTransfer(currentDataRow.file);
 
-    const capsules = [
+    const timeCardCapsules = [
         {
             label: 'Prepare',
-            ms: row.prepareMs,
+            ms: currentDataRow.prepareMs,
             kind: 'blue',
         },
         {
             label: 'Transfer',
-            ms: row.transferMs,
+            ms: currentDataRow.transferMs,
             kind: 'blue',
         },
         {
             label: 'Total',
-            ms: row.totalMs,
+            ms: currentDataRow.totalMs,
             kind: 'indigo',
         },
     ];
 
 
-    if (wholeSend) {
-        capsules.push({
+    if (insightsWholeSend) {
+        timeCardCapsules.push({
             label: 'Whole file',
-            ms: wholeSend.totalMs,
+            ms: insightsWholeSend.totalMs,
             kind: 'red',
         });
     }
 
 
     // Scale all capsule heights relative to the slowest displayed operation.
-    const tallest = Math.max(
-        ...capsules.map((capsule) => capsule.ms),
+    const timeCardTallest = Math.max(
+        ...timeCardCapsules.map((timeCardCapsule) => timeCardCapsule.ms),
         1,
     );
 
 
-    const capsuleHTML = capsules.map((capsule, capsuleIndex) => `
+    const insightsCapsuleHTML = timeCardCapsules.map((insightsCapsuleValue, insightsCapsuleIndex) => `
         <div class="ins-capsule">
-            <span class="ins-capsule-value">${countUp(capsule.ms, 0, ' ms')}</span>
-            <div class="ins-capsule-bar ins-cap-${capsule.kind}" style="--h: ${Math.max(capsule.ms / tallest * 100, 4).toFixed(1)}%; --d: ${capsuleIndex * 120}ms"></div>
-            <span class="ins-capsule-label">${capsule.label}</span>
+            <span class="ins-capsule-value">${buildCountLabel(insightsCapsuleValue.ms, 0, ' ms')}</span>
+            <div class="ins-capsule-bar ins-cap-${insightsCapsuleValue.kind}" style="--h: ${Math.max(insightsCapsuleValue.ms / timeCardTallest * 100, 4).toFixed(1)}%; --d: ${insightsCapsuleIndex * 120}ms"></div>
+            <span class="ins-capsule-label">${insightsCapsuleValue.label}</span>
         </div>`).join('');
 
 
     return `
         <section class="ins-card ins-span-4 ins-tint-blue" style="--i: 4">
-            <div class="ins-card-head"><span>Sync time</span><small>${wholeSend ? 'chunk sync vs whole file' : 'no whole-file send of this file yet'}</small></div>
-            <div class="ins-capsules">${capsuleHTML}</div>
+            <div class="ins-card-head"><span>Sync time</span><small>${insightsWholeSend ? 'chunk sync vs whole file' : 'no whole-file send of this file yet'}</small></div>
+            <div class="ins-capsules">${insightsCapsuleHTML}</div>
         </section>`;
 }
 
@@ -718,31 +714,31 @@ function timeCard(row: SyncRow): string {
  * Build the detail card containing metadata size, configured chunk size,
  * measured CPU time, and disk space occupied by stored chunks.
  */
-function detailsCard(row: SyncRow): string {
-    const details = [
+function buildDetailsCard(currentDataRow: SyncRow): string {
+    const currentItemDetails = [
         {
             label: 'Metadata',
-            value: countUp(row.metadataBytes, 0, ' B'),
+            value: buildCountLabel(currentDataRow.metadataBytes, 0, ' B'),
             kind: 'purple',
         },
         {
             label: 'Chunk size',
-            value: escapeText(formatChunkSize(row.chunkSizeBytes)),
+            value: escapeHTMLText(formatChunkSize(currentDataRow.chunkSizeBytes)),
             kind: 'blue',
         },
         {
             label: 'CPU time',
-            value: countUp(
-                row.cpuMs,
-                row.cpuMs < 100 ? 1 : 0,
+            value: buildCountLabel(
+                currentDataRow.cpuMs,
+                currentDataRow.cpuMs < 100 ? 1 : 0,
                 ' ms',
             ),
             kind: 'red',
         },
         {
             label: 'Disk used by chunks',
-            value: countUp(
-                row.chunkStorageBytes / (1024 * 1024),
+            value: buildCountLabel(
+                currentDataRow.chunkStorageBytes / (1024 * 1024),
                 1,
                 ' MB',
             ),
@@ -751,10 +747,10 @@ function detailsCard(row: SyncRow): string {
     ];
 
 
-    const detailHTML = details
+    const insightsDetailHTML = currentItemDetails
         .map(
-            (detail) =>
-                `<div class="ins-detail"><i class="ins-detail-dot ins-dot-${detail.kind}"></i><span>${detail.label}</span><strong>${detail.value}</strong></div>`,
+            (detailsCardDetail) =>
+                `<div class="ins-detail"><i class="ins-detail-dot ins-dot-${detailsCardDetail.kind}"></i><span>${detailsCardDetail.label}</span><strong>${detailsCardDetail.value}</strong></div>`,
         )
         .join('');
 
@@ -762,7 +758,7 @@ function detailsCard(row: SyncRow): string {
     return `
         <section class="ins-card ins-span-3 ins-tint-teal" style="--i: 5">
             <div class="ins-card-head"><span>Sync details</span></div>
-            <div class="ins-details">${detailHTML}</div>
+            <div class="ins-details">${insightsDetailHTML}</div>
         </section>`;
 }
 
@@ -772,33 +768,33 @@ function detailsCard(row: SyncRow): string {
  * whether the base, local copy, and incoming copy are treated as the same or
  * different by the recorded conflict decision.
  */
-function fingerprintBars(
-    seed: number,
-    colorClass: string,
-    rowIndex: number,
+function buildFingerprintBars(
+    fingerprintBarsSeed: number,
+    insightsColorClass: string,
+    insightsRowIndex: number,
 ): string {
-    let pseudoRandom = seed * 9301 + 49297;
-    const bars: string[] = [];
+    let insightsPseudoRandom = fingerprintBarsSeed * 9301 + 49297;
+    const fingerprintBarsBars: string[] = [];
 
 
     // The deterministic sequence makes the same seed produce the same pattern.
-    for (let barIndex = 0; barIndex < 32; barIndex++) {
-        pseudoRandom =
-            (pseudoRandom * 9301 + 49297) %
+    for (let insightsBarIndex = 0; insightsBarIndex < 32; insightsBarIndex++) {
+        insightsPseudoRandom =
+            (insightsPseudoRandom * 9301 + 49297) %
             233280;
 
-        const barHeight =
+        const insightsBarHeight =
             30 +
             Math.round(
-                pseudoRandom / 233280 * 70,
+                insightsPseudoRandom / 233280 * 70,
             );
 
-        bars.push(
-            `<i class="${colorClass}" style="height: ${barHeight}%; --d: ${rowIndex * 220 + barIndex * 18}ms"></i>`,
+        fingerprintBarsBars.push(
+            `<i class="${insightsColorClass}" style="height: ${insightsBarHeight}%; --d: ${insightsRowIndex * 220 + insightsBarIndex * 18}ms"></i>`,
         );
     }
 
-    return bars.join('');
+    return fingerprintBarsBars.join('');
 }
 
 
@@ -807,51 +803,51 @@ function fingerprintBars(
  * on this device.
  */
 function conflictCheckCard(): string {
-    const latestCheck =
-        conflictRows[conflictRows.length - 1];
+    const insightsLatestCheck =
+        insightsConflictRows[insightsConflictRows.length - 1];
 
 
-    if (!latestCheck) {
+    if (!insightsLatestCheck) {
         return `<section class="ins-card ins-span-5 ins-tint-green ins-receiver" style="--i: 6"><div class="ins-card-head"><span>Conflict check on this device</span></div><p class="ins-empty">No files received yet. When another device sends a file here, its conflict check shows up.</p></section>`;
     }
 
 
-    const decision = latestCheck.decision;
-    const isConflict = decision === 'conflict';
+    const checkCardDecision = insightsLatestCheck.decision;
+    const insightsIsConflict = checkCardDecision === 'conflict';
 
 
     /*
      * The fingerprint patterns correspond to the recorded conflict result.
      * Matching seeds visually represent copies that matched during comparison.
      */
-    const yourSeed =
-        decision === 'accept-remote'
+    const insightsYourSeed =
+        checkCardDecision === 'accept-remote'
             ? 1
-            : decision === 'in-sync'
+            : checkCardDecision === 'in-sync'
                 ? 2
                 : 3;
 
-    const incomingSeed =
-        decision === 'keep-local'
+    const insightsIncomingSeed =
+        checkCardDecision === 'keep-local'
             ? 1
             : 2;
 
 
-    const yourTag =
-        decision === 'accept-remote'
+    const insightsYourTag =
+        checkCardDecision === 'accept-remote'
             ? ['Same as base', 'ins-tag-green']
-            : decision === 'in-sync'
+            : checkCardDecision === 'in-sync'
                 ? ['Same as incoming', 'ins-tag-green']
                 : ['Changed here', 'ins-tag-red'];
 
 
-    const incomingTag =
-        decision === 'keep-local'
+    const insightsIncomingTag =
+        checkCardDecision === 'keep-local'
             ? ['Same as base', 'ins-tag-green']
             : ['Changed on sender', 'ins-tag-blue'];
 
 
-    const verdicts: Record<string, [string, string]> = {
+    const checkCardVerdicts: Record<string, [string, string]> = {
         'conflict': [
             'CONFLICT FOUND',
             'Both copies changed. Nothing was overwritten.',
@@ -871,22 +867,22 @@ function conflictCheckCard(): string {
     };
 
 
-    const [kicker, verdictText] =
-        verdicts[decision] ?? ['CHECKED', decision];
+    const [checkCardKicker, insightsVerdictText] =
+        checkCardVerdicts[checkCardDecision] ?? ['CHECKED', checkCardDecision];
 
 
     return `
-        <section class="ins-card ins-span-5 ${isConflict ? 'ins-tint-red' : 'ins-tint-green'} ins-receiver" style="--i: 6">
-            <div class="ins-card-head"><span>Conflict check on this device</span><small title="${escapeText(latestCheck.file)}">${escapeText(shortName(latestCheck.file))} · ${formatBytes(latestCheck.fileSizeBytes)}</small></div>
+        <section class="ins-card ins-span-5 ${insightsIsConflict ? 'ins-tint-red' : 'ins-tint-green'} ins-receiver" style="--i: 6">
+            <div class="ins-card-head"><span>Conflict check on this device</span><small title="${escapeHTMLText(insightsLatestCheck.file)}">${escapeHTMLText(shortenFileName(insightsLatestCheck.file))} · ${formatTransferBytes(insightsLatestCheck.fileSizeBytes)}</small></div>
             <div class="ins-check">
                 <div class="ins-fingerprints">
-                    <div class="ins-fp"><div class="ins-fp-head"><span>Base (last synced)</span><b class="ins-tag">Reference</b></div><div class="ins-fp-bars">${fingerprintBars(1, 'ins-fp-gray', 0)}</div></div>
-                    <div class="ins-fp"><div class="ins-fp-head"><span>Your copy</span><b class="ins-tag ${yourTag[1]}">${yourTag[0]}</b></div><div class="ins-fp-bars">${fingerprintBars(yourSeed, yourSeed === 1 ? 'ins-fp-gray' : yourSeed === 2 ? 'ins-fp-blue' : 'ins-fp-red', 1)}</div></div>
-                    <div class="ins-fp"><div class="ins-fp-head"><span>Incoming file</span><b class="ins-tag ${incomingTag[1]}">${incomingTag[0]}</b></div><div class="ins-fp-bars">${fingerprintBars(incomingSeed, incomingSeed === 1 ? 'ins-fp-gray' : 'ins-fp-blue', 2)}</div></div>
+                    <div class="ins-fp"><div class="ins-fp-head"><span>Base (last synced)</span><b class="ins-tag">Reference</b></div><div class="ins-fp-bars">${buildFingerprintBars(1, 'ins-fp-gray', 0)}</div></div>
+                    <div class="ins-fp"><div class="ins-fp-head"><span>Your copy</span><b class="ins-tag ${insightsYourTag[1]}">${insightsYourTag[0]}</b></div><div class="ins-fp-bars">${buildFingerprintBars(insightsYourSeed, insightsYourSeed === 1 ? 'ins-fp-gray' : insightsYourSeed === 2 ? 'ins-fp-blue' : 'ins-fp-red', 1)}</div></div>
+                    <div class="ins-fp"><div class="ins-fp-head"><span>Incoming file</span><b class="ins-tag ${insightsIncomingTag[1]}">${insightsIncomingTag[0]}</b></div><div class="ins-fp-bars">${buildFingerprintBars(insightsIncomingSeed, insightsIncomingSeed === 1 ? 'ins-fp-gray' : 'ins-fp-blue', 2)}</div></div>
                 </div>
                 <div class="ins-check-side">
-                    <div class="ins-stopwatch"><span>Check time</span><strong>${countUp(latestCheck.detectionMs, 3)}<small> ms</small></strong></div>
-                    <div class="ins-verdict ${isConflict ? 'ins-verdict-red' : 'ins-verdict-green'}"><b>${kicker}</b><span>${verdictText}</span></div>
+                    <div class="ins-stopwatch"><span>Check time</span><strong>${buildCountLabel(insightsLatestCheck.detectionMs, 3)}<small> ms</small></strong></div>
+                    <div class="ins-verdict ${insightsIsConflict ? 'ins-verdict-red' : 'ins-verdict-green'}"><b>${checkCardKicker}</b><span>${insightsVerdictText}</span></div>
                 </div>
             </div>
         </section>`;
@@ -898,18 +894,18 @@ function conflictCheckCard(): string {
  * average percentage of transfer data saved and metadata overhead for each.
  */
 function chunkSizeCard(): string {
-    const groups = new Map<number, SyncRow[]>();
+    const sizeCardGroups = new Map<number, SyncRow[]>();
 
 
     // Collect all recorded incremental runs under their configured chunk size.
-    for (const row of chunkSyncs()) {
-        if (row.chunkSizeBytes <= 0) continue;
+    for (const currentDataRow of listChunkSyncs()) {
+        if (currentDataRow.chunkSizeBytes <= 0) continue;
 
-        groups.set(
-            row.chunkSizeBytes,
+        sizeCardGroups.set(
+            currentDataRow.chunkSizeBytes,
             [
-                ...(groups.get(row.chunkSizeBytes) ?? []),
-                row,
+                ...(sizeCardGroups.get(currentDataRow.chunkSizeBytes) ?? []),
+                currentDataRow,
             ],
         );
     }
@@ -919,23 +915,23 @@ function chunkSizeCard(): string {
      * Include both standard test sizes and any additional chunk sizes that
      * actually appear in the logs.
      */
-    const sizes = [
+    const sizeCardSizes = [
         ...new Set([
             ...standardChunkSizes,
-            ...groups.keys(),
+            ...sizeCardGroups.keys(),
         ]),
     ].sort(
-        (first, second) => first - second,
+        (sizeCardFirst, sizeCardSecond) => sizeCardFirst - sizeCardSecond,
     );
 
 
-    const rowsHTML = sizes.map((chunkSize, sizeIndex) => {
-        const sizeRows = groups.get(chunkSize);
+    const insightsRowsHTML = sizeCardSizes.map((configuredChunkSize, insightsSizeIndex) => {
+        const insightsSizeRows = sizeCardGroups.get(configuredChunkSize);
 
 
         // An untested standard chunk size remains visible as a pending row.
-        if (!sizeRows) {
-            return `<div class="ins-size-row"><span>${formatChunkSize(chunkSize)}</span><div class="ins-size-track ins-size-pending"></div><b class="ins-muted">not run</b></div>`;
+        if (!insightsSizeRows) {
+            return `<div class="ins-size-row"><span>${formatChunkSize(configuredChunkSize)}</span><div class="ins-size-track ins-size-pending"></div><b class="ins-muted">not run</b></div>`;
         }
 
 
@@ -943,50 +939,50 @@ function chunkSizeCard(): string {
          * Aggregate bytes across every run before calculating percentages.
          * This avoids giving very small test files disproportionate weight.
          */
-        const bytesSent = sizeRows.reduce(
-            (total, row) => total + row.totalBytesSent,
+        const insightsBytesSent = insightsSizeRows.reduce(
+            (sizeCardTotal, sizeCardRow) => sizeCardTotal + sizeCardRow.totalBytesSent,
             0,
         );
 
-        const wholeBytes = sizeRows.reduce(
-            (total, row) => total + wholeFileBytes(row),
+        const insightsWholeBytes = insightsSizeRows.reduce(
+            (insightsTotalValue, insightsRowValue) => insightsTotalValue + wholeFileBytes(insightsRowValue),
             0,
         );
 
-        const fileBytes = sizeRows.reduce(
-            (total, row) => total + row.fileSizeBytes,
+        const insightsFileBytes = insightsSizeRows.reduce(
+            (benchmarkTotalValue, benchmarkRowValue) => benchmarkTotalValue + benchmarkRowValue.fileSizeBytes,
             0,
         );
 
-        const metadataBytes = sizeRows.reduce(
-            (total, row) => total + row.metadataBytes,
+        const insightsMetadataBytes = insightsSizeRows.reduce(
+            (transferTotalValue, transferRowValue) => transferTotalValue + transferRowValue.metadataBytes,
             0,
         );
 
 
-        const averageSaved = wholeBytes > 0
+        const insightsAverageSaved = insightsWholeBytes > 0
             ? Math.max(
                 0,
-                (1 - bytesSent / wholeBytes) * 100,
+                (1 - insightsBytesSent / insightsWholeBytes) * 100,
             )
             : 0;
 
 
-        const averageMetadata = fileBytes > 0
-            ? metadataBytes / fileBytes * 100
+        const insightsAverageMetadata = insightsFileBytes > 0
+            ? insightsMetadataBytes / insightsFileBytes * 100
             : 0;
 
 
-        return `<div class="ins-size-row" title="${sizeRows.length} syncs · metadata ${averageMetadata.toFixed(1)}% of the file"><span>${formatChunkSize(chunkSize)}</span>
-            <div class="ins-size-track"><div class="ins-size-fill ${sizeIndex % 2 ? 'ins-fill-red' : 'ins-fill-blue'}" style="--w: ${Math.max(averageSaved, 2).toFixed(1)}%; --d: ${sizeIndex * 120}ms"></div></div>
-            <b>${averageSaved.toFixed(0)}% · ${averageMetadata.toFixed(1)}%</b></div>`;
+        return `<div class="ins-size-row" title="${insightsSizeRows.length} syncs · metadata ${insightsAverageMetadata.toFixed(1)}% of the file"><span>${formatChunkSize(configuredChunkSize)}</span>
+            <div class="ins-size-track"><div class="ins-size-fill ${insightsSizeIndex % 2 ? 'ins-fill-red' : 'ins-fill-blue'}" style="--w: ${Math.max(insightsAverageSaved, 2).toFixed(1)}%; --d: ${insightsSizeIndex * 120}ms"></div></div>
+            <b>${insightsAverageSaved.toFixed(0)}% · ${insightsAverageMetadata.toFixed(1)}%</b></div>`;
     }).join('');
 
 
     return `
         <section class="ins-card ins-span-4 ins-tint-purple" style="--i: 7">
             <div class="ins-card-head"><span>Chunk size comparison</span><small>avg saved · metadata</small></div>
-            <div class="ins-sizes">${rowsHTML}</div>
+            <div class="ins-sizes">${insightsRowsHTML}</div>
         </section>`;
 }
 
@@ -996,26 +992,26 @@ function chunkSizeCard(): string {
  * became actual conflicts and the average/slowest detection time.
  */
 function conflictSummaryCard(): string {
-    const totalChecks = conflictRows.length;
+    const insightsTotalChecks = insightsConflictRows.length;
 
-    const conflictCount = conflictRows.filter(
-        (row) => row.decision === 'conflict',
+    const insightsConflictCount = insightsConflictRows.filter(
+        (currentDataRow) => currentDataRow.decision === 'conflict',
     ).length;
 
 
-    const averageMs = totalChecks
-        ? conflictRows.reduce(
-            (total, row) =>
-                total + row.detectionMs,
+    const insightsAverageMs = insightsTotalChecks
+        ? insightsConflictRows.reduce(
+            (summaryCardTotal, summaryCardRow) =>
+                summaryCardTotal + summaryCardRow.detectionMs,
             0,
-        ) / totalChecks
+        ) / insightsTotalChecks
         : 0;
 
 
-    const slowestMs = totalChecks
+    const insightsSlowestMs = insightsTotalChecks
         ? Math.max(
-            ...conflictRows.map(
-                (row) => row.detectionMs,
+            ...insightsConflictRows.map(
+                (insightsRowValue) => insightsRowValue.detectionMs,
             ),
         )
         : 0;
@@ -1026,13 +1022,13 @@ function conflictSummaryCard(): string {
             <div class="ins-card-head"><span>Received files</span><small>conflict_metrics.csv</small></div>
             <div class="ins-summary">
                 <div class="ins-ring-box ins-ring-small">
-                    <svg width="100" height="100" viewBox="0 0 104 104" role="img" aria-label="Conflicts among received files">${gradient('insRingConflict', '#e11d48', '#9333ea')}${ring(42, 11, totalChecks ? conflictCount / totalChecks : 0, 'insRingConflict', 104)}</svg>
-                    <div class="ins-ring-label"><strong>${countUp(conflictCount, 0)}</strong><small>of ${totalChecks}</small></div>
+                    <svg width="100" height="100" viewBox="0 0 104 104" role="img" aria-label="Conflicts among received files">${buildChartGradient('insRingConflict', '#e11d48', '#9333ea')}${buildDonutRing(42, 11, insightsTotalChecks ? insightsConflictCount / insightsTotalChecks : 0, 'insRingConflict', 104)}</svg>
+                    <div class="ins-ring-label"><strong>${buildCountLabel(insightsConflictCount, 0)}</strong><small>of ${insightsTotalChecks}</small></div>
                 </div>
                 <div class="ins-summary-text">
                     <span>conflicts</span>
-                    <div><small>Average check</small><b>${countUp(averageMs, 3, ' ms')}</b></div>
-                    <div><small>Slowest check</small><b>${countUp(slowestMs, 3, ' ms')}</b></div>
+                    <div><small>Average check</small><b>${buildCountLabel(insightsAverageMs, 3, ' ms')}</b></div>
+                    <div><small>Slowest check</small><b>${buildCountLabel(insightsSlowestMs, 3, ' ms')}</b></div>
                 </div>
             </div>
         </section>`;
@@ -1043,28 +1039,28 @@ function conflictSummaryCard(): string {
  * Rebuild the complete Insights page from the currently loaded performance
  * logs and connect all controls to their corresponding actions.
  */
-function renderPage() {
-    if (!pageEl) return;
+function renderInsightsPage() {
+    if (!insightsPageElement) return;
 
 
-    const fileNames = sentFileNames();
+    const insightsFileNames = sentFileNames();
 
 
     // Keep the selected filename valid after metrics are reloaded.
-    if (!fileNames.includes(selectedFile)) {
-        selectedFile = fileNames[0] ?? '';
+    if (!insightsFileNames.includes(selectedFileName)) {
+        selectedFileName = insightsFileNames[0] ?? '';
     }
 
 
-    const currentRow = selectedFile
-        ? latestChunkSync(selectedFile)
+    const insightsCurrentRow = selectedFileName
+        ? latestChunkSync(selectedFileName)
         : undefined;
 
 
-    const fileOptions = fileNames
+    const insightsFileOptions = insightsFileNames
         .map(
-            (fileName) =>
-                `<option value="${escapeText(fileName)}"${fileName === selectedFile ? ' selected' : ''}>${escapeText(fileName)}</option>`,
+            (workspaceFileName) =>
+                `<option value="${escapeHTMLText(workspaceFileName)}"${workspaceFileName === selectedFileName ? ' selected' : ''}>${escapeHTMLText(workspaceFileName)}</option>`,
         )
         .join('');
 
@@ -1073,10 +1069,10 @@ function renderPage() {
      * The subtitle changes between sender performance information and the
      * number of conflict checks recorded on this receiving device.
      */
-    const subtitle = currentView === 'received'
-        ? `Files received on this device · ${conflictRows.length} checks logged`
-        : currentRow
-            ? `${escapeText(currentRow.file)} · ${formatTime(currentRow.time)}`
+    const insightsPageSubtitle = selectedInsightsView === 'received'
+        ? `Files received on this device · ${insightsConflictRows.length} checks logged`
+        : insightsCurrentRow
+            ? `${escapeHTMLText(insightsCurrentRow.file)} · ${formatTransferTime(insightsCurrentRow.time)}`
             : 'No chunk syncs logged yet';
 
 
@@ -1084,13 +1080,13 @@ function renderPage() {
      * Sender cards require a selected successful chunk-sync record.
      * Otherwise a single empty-state card explains how to generate data.
      */
-    const senderCards = currentRow
-        ? dataSavedCard(currentRow)
-        + chunkTilesCard(currentRow)
-        + shareCard(currentRow)
-        + historyCard()
-        + timeCard(currentRow)
-        + detailsCard(currentRow)
+    const insightsSenderCards = insightsCurrentRow
+        ? dataSavedCard(insightsCurrentRow)
+        + chunkTilesCard(insightsCurrentRow)
+        + buildShareCard(insightsCurrentRow)
+        + buildHistoryCard()
+        + buildTimeCard(insightsCurrentRow)
+        + buildDetailsCard(insightsCurrentRow)
         : `<section class="ins-card ins-span-12 ins-tint-blue" style="--i: 0"><div class="ins-card-head"><span>Nothing sent yet</span></div><p class="ins-empty">Select a file in Sync Workspace and press Sync Now. Every send is logged and shows up here.</p></section>`;
 
 
@@ -1100,34 +1096,34 @@ function renderPage() {
      * recorded transfer therefore sent every chunk.
      */
     const everyChunkChanged =
-        currentView === 'sent' &&
+        selectedInsightsView === 'sent' &&
         Boolean(
-            currentRow &&
-            currentRow.totalChunks > 1 &&
-            currentRow.chunksSent >= currentRow.totalChunks,
+            insightsCurrentRow &&
+            insightsCurrentRow.totalChunks > 1 &&
+            insightsCurrentRow.chunksSent >= insightsCurrentRow.totalChunks,
         );
 
 
-    pageEl.innerHTML = `
+    insightsPageElement.innerHTML = `
         <header class="ins-header">
             <div class="ins-title">
                 <button id="insights-back" class="ins-icon-button" type="button" aria-label="Back to workspace"></button>
-                <div><h1>Sync Insights</h1><p><i class="ins-live-dot"></i>${subtitle}</p></div>
+                <div><h1>Sync Insights</h1><p><i class="ins-live-dot"></i>${insightsPageSubtitle}</p></div>
             </div>
             <div class="ins-controls">
                 <div class="ins-toggle" role="group" aria-label="Which log to show">
-                    <button type="button" data-view="sent" class="${currentView === 'sent' ? 'ins-on' : ''}">Sent</button>
-                    <button type="button" data-view="received" class="${currentView === 'received' ? 'ins-on' : ''}">Received</button>
+                    <button type="button" data-view="sent" class="${selectedInsightsView === 'sent' ? 'ins-on' : ''}">Sent</button>
+                    <button type="button" data-view="received" class="${selectedInsightsView === 'received' ? 'ins-on' : ''}">Received</button>
                 </div>
                 <label class="ins-file-pick" for="insights-file">File
-                    <select id="insights-file" ${fileNames.length ? '' : 'disabled'}>${fileOptions || '<option>No files yet</option>'}</select>
+                    <select id="insights-file" ${insightsFileNames.length ? '' : 'disabled'}>${insightsFileOptions || '<option>No files yet</option>'}</select>
                 </label>
                 <button id="insights-refresh" class="ins-icon-button" type="button" aria-label="Reload the logs"></button>
                 <button id="insights-replay" class="ins-replay" type="button">Replay</button>
             </div>
         </header>
-        <div class="ins-grid${currentView === 'received' ? ' ins-view-received' : ''}">
-            ${senderCards}
+        <div class="ins-grid${selectedInsightsView === 'received' ? ' ins-view-received' : ''}">
+            ${insightsSenderCards}
             ${conflictCheckCard()}
             ${chunkSizeCard()}
             ${conflictSummaryCard()}
@@ -1140,7 +1136,7 @@ function renderPage() {
 
 
     // Add icons after the generated page structure has been inserted.
-    pageEl
+    insightsPageElement
         .querySelector('#insights-back')
         ?.appendChild(
             createLucideIcon(
@@ -1149,7 +1145,7 @@ function renderPage() {
             ),
         );
 
-    pageEl
+    insightsPageElement
         .querySelector('#insights-refresh')
         ?.appendChild(
             createLucideIcon(
@@ -1160,25 +1156,25 @@ function renderPage() {
 
 
     // Connect the page navigation and replay controls.
-    pageEl
+    insightsPageElement
         .querySelector('#insights-back')
         ?.addEventListener(
             'click',
-            closeInsights,
+            closeSyncInsights,
         );
 
-    pageEl
+    insightsPageElement
         .querySelector('#insights-replay')
         ?.addEventListener(
             'click',
-            playAnimations,
+            animateInsightsCounters,
         );
 
 
-    pageEl
+    insightsPageElement
         .querySelector('#insights-toast-close')
         ?.addEventListener('click', () => {
-            pageEl
+            insightsPageElement
                 ?.querySelector('.ins-toast')
                 ?.classList.remove('ins-toast-show');
         });
@@ -1187,11 +1183,11 @@ function renderPage() {
     /*
      * Refresh requests fresh backend logs before rebuilding the dashboard.
      */
-    pageEl
+    insightsPageElement
         .querySelector('#insights-refresh')
         ?.addEventListener('click', async () => {
-            await loadMetrics();
-            renderPage();
+            await loadSyncMetrics();
+            renderInsightsPage();
         });
 
 
@@ -1199,13 +1195,13 @@ function renderPage() {
      * Selecting another file changes the sender cards to its most recent
      * successful incremental synchronization.
      */
-    pageEl
+    insightsPageElement
         .querySelector<HTMLSelectElement>('#insights-file')
-        ?.addEventListener('change', (changeEvent) => {
-            selectedFile =
-                (changeEvent.target as HTMLSelectElement).value;
+        ?.addEventListener('change', (insightsChangeEvent) => {
+            selectedFileName =
+                (insightsChangeEvent.target as HTMLSelectElement).value;
 
-            renderPage();
+            renderInsightsPage();
         });
 
 
@@ -1213,21 +1209,21 @@ function renderPage() {
      * Sent and Received reuse the same dashboard but alter which information
      * is emphasized by the corresponding CSS view state.
      */
-    pageEl
+    insightsPageElement
         .querySelectorAll<HTMLButtonElement>('.ins-toggle button')
-        .forEach((toggleButton) => {
-            toggleButton.addEventListener('click', () => {
-                currentView =
-                    toggleButton.dataset.view === 'received'
+        .forEach((insightsToggleButton) => {
+            insightsToggleButton.addEventListener('click', () => {
+                selectedInsightsView =
+                    insightsToggleButton.dataset.view === 'received'
                         ? 'received'
                         : 'sent';
 
-                renderPage();
+                renderInsightsPage();
             });
         });
 
 
-    playAnimations();
+    animateInsightsCounters();
 }
 
 
@@ -1235,8 +1231,8 @@ function renderPage() {
  * Restart the dashboard transitions and animate every data-count element
  * smoothly from zero to its recorded value.
  */
-function playAnimations() {
-    if (!pageEl) return;
+function animateInsightsCounters() {
+    if (!insightsPageElement) return;
 
 
     /*
@@ -1244,68 +1240,68 @@ function playAnimations() {
      * Reading offsetWidth forces the browser to process the reset before
      * the class is restored on the next animation frame.
      */
-    pageEl.classList.remove('ins-play');
+    insightsPageElement.classList.remove('ins-play');
 
-    void pageEl.offsetWidth;
+    void insightsPageElement.offsetWidth;
 
     requestAnimationFrame(
-        () => pageEl?.classList.add('ins-play'),
+        () => insightsPageElement?.classList.add('ins-play'),
     );
 
 
     // Stop a previous count animation before starting another replay.
-    cancelAnimationFrame(countFrame);
+    cancelAnimationFrame(insightsCountFrame);
 
-    const counters = Array.from(
-        pageEl.querySelectorAll<HTMLElement>('[data-count]'),
+    const insightsCountersCounters = Array.from(
+        insightsPageElement.querySelectorAll<HTMLElement>('[data-count]'),
     );
 
-    const startTime = performance.now();
-    const duration = 1600;
+    const insightsStartTime = performance.now();
+    const insightsCountersDuration = 1600;
 
 
     /*
      * Update every animated number using an ease-out curve until the
      * configured 1.6-second animation reaches completion.
      */
-    const step = (now: number) => {
-        const progress = Math.min(
-            (now - startTime) / duration,
+    const insightsCountersStep = (insightsCountersNow: number) => {
+        const reportTransferProgress = Math.min(
+            (insightsCountersNow - insightsStartTime) / insightsCountersDuration,
             1,
         );
 
-        const eased =
-            1 - Math.pow(1 - progress, 3);
+        const insightsCountersEased =
+            1 - Math.pow(1 - reportTransferProgress, 3);
 
 
-        for (const counter of counters) {
-            const target =
-                Number(counter.dataset.count ?? 0);
+        for (const insightsCountersCounter of insightsCountersCounters) {
+            const selectedTransferTarget =
+                Number(insightsCountersCounter.dataset.count ?? 0);
 
-            const decimals =
-                Number(counter.dataset.decimals ?? 0);
+            const insightsCountersDecimals =
+                Number(insightsCountersCounter.dataset.decimals ?? 0);
 
-            const shownValue =
-                target * eased;
+            const insightsShownValue =
+                selectedTransferTarget * insightsCountersEased;
 
-            counter.textContent =
-                `${shownValue.toLocaleString(
+            insightsCountersCounter.textContent =
+                `${insightsShownValue.toLocaleString(
                     undefined,
                     {
-                        minimumFractionDigits: decimals,
-                        maximumFractionDigits: decimals,
+                        minimumFractionDigits: insightsCountersDecimals,
+                        maximumFractionDigits: insightsCountersDecimals,
                     },
-                )}${counter.dataset.suffix ?? ''}`;
+                )}${insightsCountersCounter.dataset.suffix ?? ''}`;
         }
 
 
-        if (progress < 1) {
-            countFrame =
-                requestAnimationFrame(step);
+        if (reportTransferProgress < 1) {
+            insightsCountFrame =
+                requestAnimationFrame(insightsCountersStep);
         }
     };
 
 
-    countFrame =
-        requestAnimationFrame(step);
+    insightsCountFrame =
+        requestAnimationFrame(insightsCountersStep);
 }

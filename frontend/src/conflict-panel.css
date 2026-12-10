@@ -1,14 +1,9 @@
 /*
-   This synchronization-conflict interface was written by Santosh Tripathee.
-
-   The stylesheet controls FileSync's conflict notification banner, native
-   conflict-resolution dialog, side-by-side version comparison, available
-   resolution choices, and the confirmation notice displayed after a
-   conflict decision is saved.
-
-   The visual design follows the same dark obsidian-slate theme used by the
-   rest of the FileSync desktop interface.
-*/
+ * Author: Santosh Tripathee
+ *
+ * The alert, version comparison, and resolution confirmation use a common dialog palette.
+ * The version columns can adapt when the desktop window narrows.
+ */
 
 
 /* ==========================================================================

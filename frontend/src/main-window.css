@@ -1,7 +1,6 @@
 @import "tailwindcss";
 
-/* FileSync Desktop Utility Styles — calm obsidian-slate elevation, 1px hairlines, Lucide strokes, native popover & tactile press physics */
-/* colors and sizes we use everywhere */
+/* Shared workspace styles, including the sidebar, file table, and connection controls. */
 :root {
     /* Set the initial width before the saved resize preference loads. */
     --sidebar-width: 220px;
@@ -84,7 +83,6 @@
 /* Tactile controls & micro-interactions */
 button,
 .dashboard-tab,
-.role-card,
 .device,
 .chunk-pill,
 .peer-option,
@@ -96,7 +94,6 @@ button,
 /* lighter border on hover for buttons, tabs and cards */
 button:hover:not(:disabled),
 .dashboard-tab:hover:not(:disabled),
-.role-card:hover:not(:has(input:disabled)),
 .device:hover:not(:disabled),
 .diagnostics-summary:hover {
     border-color: rgba(255, 255, 255, 0.18);
@@ -105,7 +102,6 @@ button:hover:not(:disabled),
 /* small press effect on click */
 button:active:not(:disabled),
 .dashboard-tab:active:not(:disabled),
-.role-card:active:not(:has(input:disabled)),
 .device:active:not(:disabled) {
     transform: translateY(1px) scale(0.985);
     box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.38);
@@ -114,7 +110,6 @@ button:active:not(:disabled),
 /* focus ring for keyboard */
 button:focus-visible,
 .dashboard-tab:focus-visible,
-.role-card:focus-within,
 .device:focus-visible,
 .diagnostics-summary:focus-visible,
 input:focus-visible {
@@ -1373,7 +1368,6 @@ body.is-resizing-sidebar {
     outline: 2px solid var(--accent-blue);
     outline-offset: 2px;
 }
-.role-card.is-disabled { opacity: 0.55; cursor: not-allowed; }
 .coordinator-pairing-card {
     display: flex;
     flex-direction: column;
@@ -2427,68 +2421,12 @@ body.is-resizing-sidebar {
     height: 100%;
 }
 
-/* Keep the role choices in the same row when space allows. */
-/* Coordinator or Client */
-.role-options {
-    grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-    margin: 0;
-    padding: 12px;
-    border: 1px solid var(--border-hairline);
-    border-radius: 8px;
-    background: var(--bg-surface);
-}
-
-/* "Node role" label */
-.role-options legend {
-    padding: 0 6px;
-    margin-left: 4px;
-    background: var(--bg-base);
-    border-radius: 4px;
-    color: var(--text-primary);
-    font-size: 12px;
-    font-weight: 600;
-}
-
-/* role card */
-.role-card {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 10px 12px;
-    border: 1px solid var(--border-hairline);
-    border-radius: 7px;
-    background: var(--bg-base);
-    cursor: pointer;
-}
-
-/* Use the checked input to style the selected role. */
-/* selected role */
-.role-card:has(input:checked) {
-    border-color: var(--accent-blue);
-    background: color-mix(in srgb, var(--accent-blue) 9%, transparent);
-}
-
-/* whole card is clickable */
+/* Highlight the role selector when opened from the Local Node card. */
 .role-card-target {
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-blue) 28%, transparent);
 }
 
-.role-card strong {
-    font-size: 13px;
-    color: var(--text-primary);
-}
-
-.role-card small {
-    display: block;
-    margin-top: 2px;
-    color: var(--text-muted);
-    font-size: 11.5px;
-}
-
-/* small window: role cards stack */
+/* Give the connection form full width when its two columns no longer fit. */
 @media (max-width: 680px) {
     .connection-panel {
         grid-template-columns: 1fr;
@@ -2502,10 +2440,6 @@ body.is-resizing-sidebar {
 }
 
 @media (max-width: 560px) {
-    .role-options {
-        grid-template-columns: 1fr;
-    }
-
     .connection-panel {
         min-height: 0;
     }

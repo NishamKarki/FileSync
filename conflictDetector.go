@@ -1,18 +1,12 @@
 // Author: Santosh Tripathee
-//
-// Three-way conflict decision logic for FileSync.
-//
-// The detector compares the last hash both peers agreed on with the current
-// local and incoming SHA-256 hashes. This allows FileSync to distinguish a
-// normal one-sided update from two devices editing the same file independently.
+
+// The receiver compares the two current digests with the last version both peers shared.
+// When both copies diverge, FileSync preserves them for review.
 
 package main
 
-// ConflictDecision classifies the outcome of comparing a received file against local state.
-//
-// The decision is later used by the receiver to determine whether the incoming
-// revision can be applied automatically, should be ignored in favor of the
-// local copy, or must be preserved as a conflict for user resolution.
+// ConflictDecision tells the receiver whether to keep its copy, accept the
+// incoming copy, or keep both pending a user decision.
 type ConflictDecision string
 
 const (
@@ -36,35 +30,24 @@ const (
 	Conflict ConflictDecision = "conflict"
 )
 
-// DetectConflict evaluates base, local, and remote SHA-256 digests to determine
-// whether an incoming transfer can be applied directly or must be flagged as a conflict.
-//
-// baseHash represents the last whole-file digest both peers agreed on.
-// localHash represents the receiver's current file, while remoteHash represents
-// the incoming revision. Comparing all three values provides a simple three-way
-// conflict check without relying only on timestamps or version numbers.
-func DetectConflict(baseHash string, localHash string, remoteHash string) ConflictDecision {
+// DetectConflict compares the receiver and sender digests against the shared
+// SHA-256 digest. An empty local digest means the receiver has no copy. An
+// empty shared digest means there is no recorded baseline for divergent copies.
+func DetectConflict(sharedFileDigest string, localFileDigest string, incomingFileDigest string) ConflictDecision {
 	switch {
-	// Identical current hashes mean both peers already contain the same bytes,
-	// regardless of which version number or transfer path produced them.
-	case localHash == remoteHash:
+	// Two identical copies need no file replacement.
+	case localFileDigest == incomingFileDigest:
 		return InSync
 
-	// This branch represents the case where the local side is considered
-	// unchanged relative to the shared base, allowing the incoming revision
-	// to become the new active version.
-	case localHash == "", baseHash != "" && localHash == baseHash:
+	// The incoming copy can be installed when there is no local edit to lose.
+	case localFileDigest == "", sharedFileDigest != "" && localFileDigest == sharedFileDigest:
 		return AcceptRemote
 
-	// If the incoming hash is still equal to the shared base, the peer has not
-	// changed the file while the local device has. Keep the newer local work
-	// instead of replacing it with the previously synchronized contents.
-	case baseHash != "" && remoteHash == baseHash:
+	// An unchanged sender cannot replace a divergent local copy.
+	case sharedFileDigest != "" && incomingFileDigest == sharedFileDigest:
 		return KeepLocal
 
-	// Any remaining combination means FileSync cannot safely determine that
-	// only one side changed. This includes independent edits and cases where
-	// there is no usable shared base, so both versions must be preserved.
+	// Divergent edits and unknown history both require preserving the copies.
 	default:
 		return Conflict
 	}

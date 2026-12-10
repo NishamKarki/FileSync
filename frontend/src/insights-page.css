@@ -1,13 +1,9 @@
 /*
-   This Sync Insights interface was written by Santosh Tripathee.
-
-   It styles the FileSync Insights dashboard, including transfer statistics,
-   chunk activity, comparison charts, conflict checks, received-file summaries,
-   and the animated replay sequence used when the page opens.
-
-   The page uses a deep indigo background with blue, red, purple, teal, and
-   green accents to separate different synchronization metrics visually.
-*/
+ * Author: Santosh Tripathee
+ *
+ * Transfer charts and conflict figures use the same grid and chart tokens.
+ * The section styles handle dashboard resizing and replayed transitions.
+ */
 
 
 /* ==========================================================================

@@ -1,13 +1,9 @@
 /*
-   This Windows-style Settings interface was written by Santosh Tripathee.
-
-   It styles the full-page FileSync Settings view, including the left-side
-   settings navigation, selected-category state, individual setting rows,
-   folder controls, status messages, and responsive behavior.
-
-   The page follows the same obsidian-slate visual theme used throughout the
-   rest of the FileSync desktop application.
-*/
+ * Author: Santosh Tripathee
+ *
+ * The settings sheet pairs category navigation with the selected editor and status area.
+ * The layout adapts the navigation and controls to narrower desktop windows.
+ */
 
 
 /* ==========================================================================

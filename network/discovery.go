@@ -1,8 +1,8 @@
 // Author: Rabindra Neupane
-//
-// Local network discovery helpers for FileSync.
-// This file determines the machine's active IPv4 address and scans the local
-// /24 subnet for other FileSync devices listening on the default port.
+
+// LAN discovery probes possible coordinator addresses and gathers matching responses.
+// A discovered address is presented to the client before pairing starts.
+
 package network
 
 import (
@@ -16,19 +16,19 @@ import (
 // It first checks the address used for an outbound UDP connection, then falls
 // back to the system's network interfaces when that approach is unavailable.
 func GetLocalIP() (string, error) {
-	if conn, err := net.Dial("udp", "8.8.8.8:80"); err == nil {
-		defer conn.Close()
-		return conn.LocalAddr().(*net.UDPAddr).IP.String(), nil
+	if localIPConn, operationDialError := net.Dial("udp", "8.8.8.8:80"); operationDialError == nil {
+		defer localIPConn.Close()
+		return localIPConn.LocalAddr().(*net.UDPAddr).IP.String(), nil
 	} else {
 		// Fall back to the first non-loopback IPv4 interface address.
-		addrs, ifErr := net.InterfaceAddrs()
-		if ifErr != nil {
-			return "", err
+		interfaceAddrsAddrs, interfaceAddrsError := net.InterfaceAddrs()
+		if interfaceAddrsError != nil {
+			return "", operationDialError
 		}
-		for _, addr := range addrs {
-			if ipNet, ok := addr.(*net.IPNet); ok && !ipNet.IP.IsLoopback() {
-				if v4 := ipNet.IP.To4(); v4 != nil {
-					return v4.String(), nil
+		for _, rangeValueAddr := range interfaceAddrsAddrs {
+			if discoveryIPNet, hasMatchingValue := rangeValueAddr.(*net.IPNet); hasMatchingValue && !discoveryIPNet.IP.IsLoopback() {
+				if localIPV4 := discoveryIPNet.IP.To4(); localIPV4 != nil {
+					return localIPV4.String(), nil
 				}
 			}
 		}
@@ -43,15 +43,15 @@ func GetLocalIP() (string, error) {
 // DiscoverDevices probes every host in the local /24 IPv4 subnet on port 8080
 // and returns FileSync peers that respond successfully to the /ping endpoint.
 func DiscoverDevices() []Device {
-	hostIP, err := GetLocalIP()
-	if err != nil {
-		fmt.Println("Could not get local IP address:", err)
+	discoveryHostIP, getLocalError := GetLocalIP()
+	if getLocalError != nil {
+		fmt.Println("Could not get local IP address:", getLocalError)
 		return []Device{}
 	}
 
-	v4 := net.ParseIP(hostIP).To4()
-	if v4 == nil {
-		fmt.Println("Could not parse local IPv4 address:", hostIP)
+	discoverDevicesV4 := net.ParseIP(discoveryHostIP).To4()
+	if discoverDevicesV4 == nil {
+		fmt.Println("Could not parse local IPv4 address:", discoveryHostIP)
 		return []Device{}
 	}
 
@@ -60,42 +60,42 @@ func DiscoverDevices() []Device {
 		The buffered channel is large enough to receive one result from each
 		candidate without blocking the scanning goroutines.
 	*/
-	probeCh := make(chan Device, 254)
-	for octet := 1; octet <= 254; octet++ {
-		candidateIP := fmt.Sprintf("%d.%d.%d.%d", v4[0], v4[1], v4[2], octet)
-		if candidateIP == hostIP {
+	discoveryProbeCh := make(chan Device, 254)
+	for discoverDevicesOctet := 1; discoverDevicesOctet <= 254; discoverDevicesOctet++ {
+		discoveryCandidateIP := fmt.Sprintf("%d.%d.%d.%d", discoverDevicesV4[0], discoverDevicesV4[1], discoverDevicesV4[2], discoverDevicesOctet)
+		if discoveryCandidateIP == discoveryHostIP {
 			continue
 		}
 
-		go func(ip string) {
+		go func(discoverDevicesIP string) {
 			// Ping the standard FileSync port and build a peer record when found.
-			resp, pingErr := PingDevice(ip + ":8080")
-			if pingErr == nil && resp.Success {
-				peer := Device{
-					Coordinator:   resp.Coordinator,
-					CAFingerprint: resp.CAFingerprint,
-					DeviceName:    resp.DeviceName,
-					DeviceIP:      ip,
+			remoteHTTPResponse, pingDeviceError := PingDevice(discoverDevicesIP + ":8080")
+			if pingDeviceError == nil && remoteHTTPResponse.Success {
+				selectedRemotePeer := Device{
+					Coordinator:   remoteHTTPResponse.Coordinator,
+					CAFingerprint: remoteHTTPResponse.CAFingerprint,
+					DeviceName:    remoteHTTPResponse.DeviceName,
+					DeviceIP:      discoverDevicesIP,
 					DevicePort:    8080,
 					DeviceOnline:  true,
 				}
-				fmt.Println("FileSync device found:", peer.DeviceName, peer.DeviceIP)
-				probeCh <- peer
+				fmt.Println("FileSync device found:", selectedRemotePeer.DeviceName, selectedRemotePeer.DeviceIP)
+				discoveryProbeCh <- selectedRemotePeer
 				return
 			}
 
 			// Send an empty result so the collector knows this probe completed.
-			probeCh <- Device{}
-		}(candidateIP)
+			discoveryProbeCh <- Device{}
+		}(discoveryCandidateIP)
 	}
 
 	// Collect one response for every address that was actually probed.
-	found := make([]Device, 0)
-	for i := 0; i < 253; i++ {
-		if peer := <-probeCh; peer.DeviceIP != "" {
-			found = append(found, peer)
+	hasMatchingEntry := make([]Device, 0)
+	for currentItemIndex := 0; currentItemIndex < 253; currentItemIndex++ {
+		if probeChPeer := <-discoveryProbeCh; probeChPeer.DeviceIP != "" {
+			hasMatchingEntry = append(hasMatchingEntry, probeChPeer)
 		}
 	}
 
-	return found
+	return hasMatchingEntry
 }

@@ -1,12 +1,9 @@
 //go:build !windows
 
-// Santosh Tripathee
-// Reads CPU time consumed by the FileSync process on macOS and Linux.
-//
-// This implementation is selected only for non-Windows builds. FileSync uses
-// process CPU time during performance evaluation so synchronization benchmarks
-// can report how much processor time the application consumed rather than only
-// measuring wall-clock duration.
+// Author: Santosh Tripathee
+
+// The benchmark uses the fallback process CPU timing on non-Windows builds.
+// This implementation keeps the timing interface available across build targets.
 
 package main
 
