@@ -5,7 +5,7 @@
  */
 
 import {
-    CheckArchive,
+    CheckArchiveCopyIntegrity,
     DeleteArchivedFilePermanently,
     GetArchivedFiles,
     GetArchiveSettings,
@@ -564,7 +564,7 @@ async function runArchiveCheck() {
 
 
     try {
-        const res = await CheckArchive();
+        const res = await CheckArchiveCopyIntegrity();
 
         latestCheck = new Date();
 

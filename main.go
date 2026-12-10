@@ -1,3 +1,6 @@
+// The desktop entry point embeds the compiled frontend and gives Wails the app instance, window
+// options, and lifecycle callbacks.
+
 package main
 
 import (
@@ -9,22 +12,23 @@ import (
 )
 
 //go:embed all:frontend/dist
-var assets embed.FS
+var embeddedFrontendAssets embed.FS
 
-// main creates the Wails desktop application and starts its event loop.
+// main hands Wails the desktop configuration and a bound App instance, then runs the desktop event
+// loop.
 func main() {
 
-	// Create the application state before Wails starts lifecycle callbacks.
-	app := NewApp()
+	// Set up the application state before Wails starts lifecycle callbacks.
+	fileSyncApp := NewFileSyncApp()
 
-	// Configure the desktop window, embedded assets, and Go bindings.
+	// ConfigureDeviceRegistryRole the desktop window, embedded assets, and Go bindings.
 	applicationRunError := wails.Run(&options.App{
 		Title:  "FileSync",
 		Width:  920,
 		Height: 700,
 		// Serve the compiled frontend from the embedded assets.
 		AssetServer: &assetserver.Options{
-			Assets: assets,
+			Assets: embeddedFrontendAssets,
 		},
 		BackgroundColour: &options.RGBA{R: 27, G: 38, B: 54, A: 1},
 		// Accept file drops only from frontend elements marked as a valid drop target.
@@ -33,12 +37,12 @@ func main() {
 			CSSDropProperty: "--wails-drop-target",
 			CSSDropValue:    "drop",
 		},
-		// Register the callbacks that own the app's startup and cleanup.
-		OnStartup:  app.startup,
-		OnShutdown: app.shutdown,
+		// Install the callbacks that own the app's startup and cleanup.
+		OnStartup:  fileSyncApp.startFileSyncServices,
+		OnShutdown: fileSyncApp.shutdownFileSyncServices,
 		// Expose the app methods the frontend calls through Wails.
 		Bind: []interface{}{
-			app,
+			fileSyncApp,
 		},
 	})
 

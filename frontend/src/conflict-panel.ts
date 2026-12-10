@@ -4,7 +4,7 @@
  * resolution choices, navigation badge, and post-resolution confirmation.
  */
 
-import { GetConflictDetails, GetConflicts, GetRegisteredDevices, GetRegistrationStatus, ResolveConflict } from '../wailsjs/go/main/App';
+import { GetConflictDetails, GetOpenFileConflicts, GetRegisteredDevices, GetRegistrationStatus, ResolveFileVersionConflict } from '../wailsjs/go/main/App';
 import { main } from '../wailsjs/go/models';
 import { EventsOn } from '../wailsjs/runtime/runtime';
 import { AlertTriangle, ArrowLeftRight, Check, Copy, Download, Laptop, ShieldCheck, X, createLucideIcon } from './icons';
@@ -255,7 +255,7 @@ function setNavBadgeCount(pending: number) {
  */
 async function syncConflictBadge() {
     try {
-        const list = await GetConflicts();
+        const list = await GetOpenFileConflicts();
         setNavBadgeCount(list.length);
 
     } catch (err) {
@@ -288,7 +288,7 @@ async function renderActiveConflict() {
     let pending: main.ConflictRecord[];
 
     try {
-        pending = await GetConflicts();
+        pending = await GetOpenFileConflicts();
 
     } catch (err) {
         bodyEl.textContent = `Cannot load conflicts: ${err}`;
@@ -613,7 +613,7 @@ async function applyResolutionChoice(
 
 
     try {
-        const outcome = await ResolveConflict(record.id, choice);
+        const outcome = await ResolveFileVersionConflict(record.id, choice);
 
 
         /*
@@ -643,7 +643,7 @@ async function applyResolutionChoice(
          * Reload unresolved conflicts after the backend finishes. Close the
          * dialog when the queue is empty; otherwise advance to the next one.
          */
-        const left = await GetConflicts();
+        const left = await GetOpenFileConflicts();
         setNavBadgeCount(left.length);
 
         if (left.length === 0) {

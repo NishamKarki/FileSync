@@ -1,10 +1,7 @@
 // Author: Nisham Karki
 //
-// Filename collision handling for files imported into a synchronization folder.
-//
-// FileSync prefers to keep the original filename when possible. If that name
-// already exists, the existing file is compared byte-for-byte through SHA-256
-// before a numbered alternative such as "file (1).txt" is chosen.
+// Import tries the original filename, then numbered variants that retain its extension. An
+// occupied candidate can be reused when its SHA-256 digest matches the imported file.
 
 package main
 
@@ -15,44 +12,43 @@ import (
 	"strings"
 )
 
-// GetAvailableFilePath resolves a non-colliding path inside the target sync directory.
-// It returns true when an existing file at the candidate path already matches byte-for-byte.
+// GetAvailableFilePath determines a non-colliding path inside the target sync directory. It
+// returns true when an existing file at the candidate path already matches byte-for-byte.
 //
-// The original filename is tried first. If a different file already occupies
-// that path, numbered variants are tested until FileSync either finds an
-// identical existing copy or reaches an unused destination.
-func GetAvailableFilePath(sourcePath string, targetDir string) (string, bool) {
-	// Split the source filename into its stem and extension so numeric suffixes
-	// can be inserted before the extension rather than after it.
-	baseName := filepath.Base(sourcePath)
-	ext := filepath.Ext(baseName)
-	stem := strings.TrimSuffix(baseName, ext)
+// Candidates are checked in suffix order so a prior import of the same bytes can be reused.
+func GetAvailableFilePath(sourceInputPath string, targetFolderDirectory string) (string, bool) {
+	// Separate the source filename into its stem and extension so numeric suffixes can be inserted
+	// before the extension rather than after it.
+	entryBaseName := filepath.Base(sourceInputPath)
+	fileNameExtension := filepath.Ext(entryBaseName)
+	fileNameStem := strings.TrimSuffix(entryBaseName, fileNameExtension)
 
-	// Keep testing the original name and then numbered alternatives until a
-	// safe destination is found. The loop exits only by returning a result.
-	for suffix := 0; ; suffix++ {
-		candidateName := baseName
+	// Try the plain filename first, then increment the suffix until a candidate is available or an
+	// identical file can be reused.
+	for nameCollisionSuffix := 0; ; nameCollisionSuffix++ {
+		candidateEntryName := entryBaseName
 
-		// Preserve the exact source name on the first attempt. Later attempts
-		// use the familiar "name (1).ext", "name (2).ext" pattern.
-		if suffix > 0 {
-			candidateName = fmt.Sprintf("%s (%d)%s", stem, suffix, ext)
+		// Leave the base name intact at suffix zero. Insert a positive suffix before the extension
+		// on later attempts.
+		if nameCollisionSuffix > 0 {
+			candidateEntryName = fmt.Sprintf("%s (%d)%s", fileNameStem, nameCollisionSuffix, fileNameExtension)
 		}
 
-		candidatePath := filepath.Join(targetDir, candidateName)
+		// Resolve each candidate within the requested import folder before checking for a
+		// collision.
+		candidateEntryPath := filepath.Join(targetFolderDirectory, candidateEntryName)
 
-		// An unused path can be selected immediately because no existing file
-		// would be overwritten. The false result tells the caller that a new
-		// copy still needs to be written there.
-		if _, statErr := os.Stat(candidatePath); os.IsNotExist(statErr) {
-			return candidatePath, false
+		// A missing candidate is available for a new copy. The false flag tells the caller that it
+		// still has to write the bytes.
+		if _, fileStatusError := os.Stat(candidateEntryPath); os.IsNotExist(fileStatusError) {
+			return candidateEntryPath, false
 		}
 
-		// If the candidate already exists, compare its contents with the source.
-		// Matching SHA-256 digests mean FileSync can reuse the existing file
-		// instead of creating a redundant numbered duplicate.
-		if CompareFiles(sourcePath, candidatePath) {
-			return candidatePath, true
+		// If the candidate is already present, compare its contents with the source. Matching
+		// SHA-256 digests mean FileSync can reuse the existing file instead of creating a
+		// redundant numbered duplicate.
+		if CompareFileContentDigests(sourceInputPath, candidateEntryPath) {
+			return candidateEntryPath, true
 		}
 
 		// A different existing file occupies this name, so continue to the next

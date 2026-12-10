@@ -1,11 +1,8 @@
 /////// AUTHOR : Nisham Karki
 //
-// Workspace import, organization, browsing, and export helpers for FileSync.
-//
-// The functions in this file manage user-facing operations around Synced Files:
-// importing local files/folders, creating and reorganizing workspace entries,
-// keeping watcher state aligned with moves, presenting workspace metadata, and
-// exporting files or folders without exposing partially written output.
+// Workspace actions import, organize, list, open, and export files for the desktop interface.
+// Relative paths identify entries within Synced Files, and directory export packages a tree into a
+// ZIP archive.
 
 package main
 
@@ -24,368 +21,369 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// FileImportResult reports successfully imported workspace paths and per-item failures.
+// FileImportResult provides successfully imported workspace paths and per-item failures.
 // Rabindra Neupane (multi-file selection extends Nisham Karki's picker workflow).
 type FileImportResult struct {
-	Names  []string `json:"names"`
-	Errors []string `json:"errors"`
+	ImportedWorkspaceNames []string `json:"names"`
+	WorkspaceImportErrors  []string `json:"errors"`
 }
 
 // Rabindra Neupane
-// AddFiles prompts for one or more local files and imports them into Synced Files.
-func (app *App) AddFiles() (*FileImportResult, error) {
+// ImportSelectedWorkspaceFiles prompts for one or more local files and imports them into Synced Files.
+func (fileSyncApp *App) ImportSelectedWorkspaceFiles() (*FileImportResult, error) {
 	// Let the user select multiple source files in one dialog. The returned paths
 	// remain outside FileSync until the shared import helper copies them in.
-	paths, err := runtime.OpenMultipleFilesDialog(app.ctx, runtime.OpenDialogOptions{
+	cachedPathList, currentOperationError := runtime.OpenMultipleFilesDialog(fileSyncApp.desktopRuntimeContext, runtime.OpenDialogOptions{
 		Title: "Select files to add to FileSync",
 	})
-	if err != nil {
-		return nil, err
+	if currentOperationError != nil {
+		return nil, currentOperationError
 	}
 
 	// Import into the Synced Files root; per-item failures are collected instead
 	// of aborting the whole multi-file selection.
-	return app.importPathsIntoFolder(paths, ""), nil
+	return fileSyncApp.importPathsIntoFolder(cachedPathList, ""), nil
 }
 
 // AddDroppedFilesToFolder imports drag-and-dropped files or directories into a workspace subfolder.
-func (app *App) AddDroppedFilesToFolder(selectedFilePaths []string, targetFolderRelPath string) *FileImportResult {
-	// Drag-and-drop uses the same validated import pipeline as the picker so
-	// collision handling and folder recreation stay consistent.
-	return app.importPathsIntoFolder(selectedFilePaths, targetFolderRelPath)
+func (fileSyncApp *App) AddDroppedFilesToFolder(selectedFilePaths []string, targetFolderRelPath string) *FileImportResult {
+	// Drag-and-drop shares the validated import pipeline as the picker so collision handling and
+	// folder recreation stay consistent.
+	return fileSyncApp.importPathsIntoFolder(selectedFilePaths, targetFolderRelPath)
 }
 
-// AddFolder prompts for a directory and copies its contents into Synced Files.
-func (app *App) AddFolder() (*FileImportResult, error) {
-	// Select one external directory; importDirectoryTree later recreates its
-	// hierarchy under Synced Files rather than moving the original folder.
-	chosenDir, err := runtime.OpenDirectoryDialog(app.ctx, runtime.OpenDialogOptions{
+// ImportSelectedWorkspaceFolder prompts for a directory and copies its contents into Synced Files.
+func (fileSyncApp *App) ImportSelectedWorkspaceFolder() (*FileImportResult, error) {
+	// Choose one external directory; importDirectoryTree later recreates its hierarchy under
+	// Synced Files rather than moving the original folder.
+	selectedDestinationDirectory, currentOperationError := runtime.OpenDirectoryDialog(fileSyncApp.desktopRuntimeContext, runtime.OpenDialogOptions{
 		Title: "Select a folder to add to FileSync",
 	})
-	if err != nil {
-		return nil, err
+	if currentOperationError != nil {
+		return nil, currentOperationError
 	}
 
 	// A blank selection means the user cancelled the dialog, not an import error.
-	if chosenDir == "" {
-		return &FileImportResult{Names: []string{}, Errors: []string{}}, nil
+	if selectedDestinationDirectory == "" {
+		return &FileImportResult{ImportedWorkspaceNames: []string{}, WorkspaceImportErrors: []string{}}, nil
 	}
 
 	// Route folder import through the same batch helper used by files and drops.
-	return app.importPathsIntoFolder([]string{chosenDir}, ""), nil
+	return fileSyncApp.importPathsIntoFolder([]string{selectedDestinationDirectory}, ""), nil
 }
 
-// CreateSyncFolder creates a subfolder inside Synced Files and attaches a filesystem watch.
-func (app *App) CreateSyncFolder(relativeFolderPath string) error {
+// CreateSyncFolder sets up a subfolder inside Synced Files and attaches a filesystem watch.
+func (fileSyncApp *App) CreateSyncFolder(relativeFolderPath string) error {
 	// Workspace operations require the startup path to be initialized first.
-	if app.syncFolderPath == "" {
+	if fileSyncApp.syncFolderPath == "" {
 		return fmt.Errorf("Synced Files is not ready")
 	}
 
-	// Normalize and confine the requested relative path before joining it with
-	// the managed workspace root.
-	cleanRel, err := validateSyncedRelativePath(relativeFolderPath)
-	if err != nil {
+	// Standardize and confine the requested relative path before joining it with the managed
+	// workspace root.
+	normalizedRelativePath, currentOperationError := validateSyncedRelativePath(relativeFolderPath)
+	if currentOperationError != nil {
 		return fmt.Errorf("enter a valid folder name")
 	}
 
 	// MkdirAll supports nested folder creation while leaving existing parents intact.
-	fullDir := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRel))
-	if err := os.MkdirAll(fullDir, 0755); err != nil {
-		return fmt.Errorf("create folder %s: %w", cleanRel, err)
+	absoluteFolderPath := filepath.Join(fileSyncApp.syncFolderPath, filepath.FromSlash(normalizedRelativePath))
+	if directoryCreationError := os.MkdirAll(absoluteFolderPath, 0755); directoryCreationError != nil {
+		return fmt.Errorf("create folder %s: %w", normalizedRelativePath, directoryCreationError)
 	}
 
-	// Register the new directory with the watcher immediately so later file
-	// changes inside it can enter the normal processing pipeline.
-	if app.fileWatcher != nil {
-		_ = app.fileWatcher.Add(fullDir)
+	// Install the new directory with the watcher immediately so later file changes inside it can
+	// enter the normal processing pipeline.
+	if fileSyncApp.workspaceFileWatcher != nil {
+		_ = fileSyncApp.workspaceFileWatcher.Add(absoluteFolderPath)
 	}
 
 	// Notify the desktop only when the Wails event runtime is available.
-	if app.ctx != nil && app.ctx.Value("events") != nil {
-		runtime.EventsEmit(app.ctx, "file-change", "Created folder: "+cleanRel)
+	if fileSyncApp.desktopRuntimeContext != nil && fileSyncApp.desktopRuntimeContext.Value("events") != nil {
+		runtime.EventsEmit(fileSyncApp.desktopRuntimeContext, "file-change", "Created folder: "+normalizedRelativePath)
 	}
 
 	// Keep a persistent activity entry in addition to the transient UI event.
-	app.emitSystemLog("info", "Workspace", "Created folder "+cleanRel)
+	fileSyncApp.emitSystemLog("info", "Workspace", "Created folder "+normalizedRelativePath)
 	return nil
 }
 
 // DeleteSyncedFolder snapshots a workspace directory into Archive before removing it from Synced Files.
-func (app *App) DeleteSyncedFolder(folderRelPath string) error {
+func (fileSyncApp *App) DeleteSyncedFolder(folderRelPath string) error {
 	// Deletion is allowed only after the managed workspace has been initialized.
-	if app.syncFolderPath == "" {
+	if fileSyncApp.syncFolderPath == "" {
 		return fmt.Errorf("Synced Files is not ready")
 	}
 
-	// Reject paths that do not resolve to a safe location under Synced Files.
-	cleanRel, err := validateSyncedRelativePath(folderRelPath)
-	if err != nil {
+	// Refuse paths that do not resolve to a safe location under Synced Files.
+	normalizedRelativePath, currentOperationError := validateSyncedRelativePath(folderRelPath)
+	if currentOperationError != nil {
 		return fmt.Errorf("select a valid folder name")
 	}
 
 	// Serialize archive-and-delete with file processing so watcher work cannot
 	// race with the snapshot or removal of the directory tree.
-	app.fileProcessingMutex.Lock()
-	defer app.fileProcessingMutex.Unlock()
+	fileSyncApp.fileProcessingMutex.Lock()
+	defer fileSyncApp.fileProcessingMutex.Unlock()
 
-	// Resolve the directory through the archive path helper before touching disk.
-	dirPath, err := archiveWorkspacePath(app.syncFolderPath, cleanRel)
-	if err != nil {
-		return err
+	// Determine the directory through the archive path helper before touching disk.
+	targetDirectoryPath, currentOperationError := archiveWorkspacePath(fileSyncApp.syncFolderPath, normalizedRelativePath)
+	if currentOperationError != nil {
+		return currentOperationError
 	}
 
 	// Confirm the target still exists and is actually a directory. A stale UI
 	// selection should not archive or remove a different filesystem object.
-	stat, err := os.Stat(dirPath)
+	currentFileInfo, currentOperationError := os.Stat(targetDirectoryPath)
 	switch {
-	case os.IsNotExist(err):
-		return fmt.Errorf("%s is no longer in Synced Files", cleanRel)
-	case err != nil:
-		return err
-	case !stat.IsDir():
-		return fmt.Errorf("%s is not a folder", cleanRel)
+	case os.IsNotExist(currentOperationError):
+		return fmt.Errorf("%s is no longer in Synced Files", normalizedRelativePath)
+	case currentOperationError != nil:
+		return currentOperationError
+	case !currentFileInfo.IsDir():
+		return fmt.Errorf("%s is not a folder", normalizedRelativePath)
 	}
 
-	// Create the archive snapshot before any destructive operation. If this
-	// fails, the live folder remains in Synced Files.
-	if err := app.saveFolderArchive(cleanRel, dirPath); err != nil {
-		return fmt.Errorf("archive folder %s: %w", cleanRel, err)
+	// Set up the archive snapshot before any destructive operation. If this fails, the live folder
+	// remains in Synced Files.
+	if currentOperationError := fileSyncApp.saveFolderArchive(normalizedRelativePath, targetDirectoryPath); currentOperationError != nil {
+		return fmt.Errorf("archive folder %s: %w", normalizedRelativePath, currentOperationError)
 	}
 
 	// Suppress archive handling for every path about to disappear and detach
 	// watcher registrations from directories. Otherwise the deliberate delete
 	// could be mistaken for an external removal and archived a second time.
-	_ = filepath.WalkDir(dirPath, func(p string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
+	_ = filepath.WalkDir(targetDirectoryPath, func(walkedEntryPath string, walkDirectoryEntry os.DirEntry, directoryWalkError error) error {
+		if directoryWalkError != nil {
 			return nil
 		}
-		suppressArchiveForPath(p)
-		if app.fileWatcher != nil && d.IsDir() {
-			_ = app.fileWatcher.Remove(p)
+		suppressArchiveForPath(walkedEntryPath)
+		if fileSyncApp.workspaceFileWatcher != nil && walkDirectoryEntry.IsDir() {
+			_ = fileSyncApp.workspaceFileWatcher.Remove(walkedEntryPath)
 		}
 		return nil
 	})
 
 	// Remove the live tree only after the archive has succeeded. If removal is
 	// partial, refresh archive state and report that distinction to the caller.
-	if err := os.RemoveAll(dirPath); err != nil {
-		app.notifyArchiveChange("")
-		return fmt.Errorf("folder %s was archived but could not be fully removed: %w", cleanRel, err)
+	if directoryRemovalError := os.RemoveAll(targetDirectoryPath); directoryRemovalError != nil {
+		fileSyncApp.notifyArchiveChange("")
+		return fmt.Errorf("folder %s was archived but could not be fully removed: %w", normalizedRelativePath, directoryRemovalError)
 	}
 
 	// Refresh the archive UI and record the completed user action.
-	app.notifyArchiveChange("Archived folder: " + cleanRel)
-	app.emitSystemLog("info", "Archive", "Archived folder "+cleanRel)
+	fileSyncApp.notifyArchiveChange("Archived folder: " + normalizedRelativePath)
+	fileSyncApp.emitSystemLog("info", "Archive", "Archived folder "+normalizedRelativePath)
 	return nil
 }
 
 // MoveSyncedEntry relocates a workspace file or directory into targetFolderRelPath ("" for root).
-func (app *App) MoveSyncedEntry(sourceRelPath string, targetFolderRelPath string) (string, error) {
+func (fileSyncApp *App) MoveSyncedEntry(sourceRelPath string, targetFolderRelPath string) (string, error) {
 	// Moves operate only inside an initialized Synced Files workspace.
-	if app.syncFolderPath == "" {
+	if fileSyncApp.syncFolderPath == "" {
 		return "", fmt.Errorf("Synced Files is not ready")
 	}
 
-	// Validate the source path before resolving it on disk.
-	srcRel, err := validateSyncedRelativePath(sourceRelPath)
-	if err != nil {
+	// Check the source path before resolving it on disk.
+	sourceRelativePath, currentOperationError := validateSyncedRelativePath(sourceRelPath)
+	if currentOperationError != nil {
 		return "", fmt.Errorf("invalid source path")
 	}
 
 	// The empty target denotes the workspace root; non-empty targets must also
 	// be validated as relative Synced Files paths.
-	dstRel := ""
+	destinationRelativePath := ""
 	if strings.TrimSpace(targetFolderRelPath) != "" {
-		dstRel, err = validateSyncedRelativePath(targetFolderRelPath)
-		if err != nil {
+		destinationRelativePath, currentOperationError = validateSyncedRelativePath(targetFolderRelPath)
+		if currentOperationError != nil {
 			return "", fmt.Errorf("invalid target folder")
 		}
 	}
 
 	// Inspect the source before selecting a destination so folder-specific
 	// safety checks and watcher rescheduling can be applied correctly.
-	srcFull := filepath.Join(app.syncFolderPath, filepath.FromSlash(srcRel))
-	srcStat, err := os.Stat(srcFull)
-	if err != nil {
-		return "", fmt.Errorf("source not found: %w", err)
+	sourceAbsolutePath := filepath.Join(fileSyncApp.syncFolderPath, filepath.FromSlash(sourceRelativePath))
+	sourceFileStatus, currentOperationError := os.Stat(sourceAbsolutePath)
+	if currentOperationError != nil {
+		return "", fmt.Errorf("source not found: %w", currentOperationError)
 	}
 
 	// Prevent recursive moves such as placing a folder inside itself or one of
 	// its descendants, which would create an invalid directory operation.
-	if srcStat.IsDir() && (dstRel == srcRel || strings.HasPrefix(dstRel, srcRel+"/")) {
+	if sourceFileStatus.IsDir() && (destinationRelativePath == sourceRelativePath || strings.HasPrefix(destinationRelativePath, sourceRelativePath+"/")) {
 		return "", fmt.Errorf("cannot move a folder into itself")
 	}
 
 	// Preserve the source basename while changing only its parent directory.
-	base := filepath.Base(filepath.FromSlash(srcRel))
-	dstParentFull := app.syncFolderPath
+	currentBaseName := filepath.Base(filepath.FromSlash(sourceRelativePath))
+	dstParentFull := fileSyncApp.syncFolderPath
 
-	// Create a missing destination folder when the move targets a nested path.
-	if dstRel != "" {
-		dstParentFull = filepath.Join(app.syncFolderPath, filepath.FromSlash(dstRel))
-		if err := os.MkdirAll(dstParentFull, 0755); err != nil {
-			return "", fmt.Errorf("prepare target folder: %w", err)
+	// Set up a missing destination folder when the move targets a nested path.
+	if destinationRelativePath != "" {
+		dstParentFull = filepath.Join(fileSyncApp.syncFolderPath, filepath.FromSlash(destinationRelativePath))
+		if directoryCreationError := os.MkdirAll(dstParentFull, 0755); directoryCreationError != nil {
+			return "", fmt.Errorf("prepare target folder: %w", directoryCreationError)
 		}
 	}
 
 	// Returning early for an identical source/destination avoids unnecessary
 	// watcher churn and filesystem rename calls.
-	dstFull := filepath.Join(dstParentFull, base)
-	if filepath.Clean(srcFull) == filepath.Clean(dstFull) {
-		return srcRel, nil
+	targetAbsolutePath := filepath.Join(dstParentFull, currentBaseName)
+	if filepath.Clean(sourceAbsolutePath) == filepath.Clean(targetAbsolutePath) {
+		return sourceRelativePath, nil
 	}
 
 	// If another item already uses the destination name, choose a numbered
 	// variant rather than overwriting unrelated workspace data.
-	dstFull = resolveUniqueMoveTarget(dstParentFull, base, dstFull)
+	targetAbsolutePath = resolveUniqueMoveTarget(dstParentFull, currentBaseName, targetAbsolutePath)
 
 	// Suppress archive reactions before the rename. Moving an entry causes the
 	// watcher to observe disappearance at the old path, but that disappearance
 	// is intentional and must not create an Archive copy.
-	if srcStat.IsDir() {
-		_ = filepath.WalkDir(srcFull, func(p string, _ os.DirEntry, walkErr error) error {
-			if walkErr == nil {
-				suppressArchiveForPath(p)
+	if sourceFileStatus.IsDir() {
+		_ = filepath.WalkDir(sourceAbsolutePath, func(walkedEntryPath string, _ os.DirEntry, directoryWalkError error) error {
+			if directoryWalkError == nil {
+				suppressArchiveForPath(walkedEntryPath)
 			}
 			return nil
 		})
 	} else {
-		suppressArchiveForPath(srcFull)
+		suppressArchiveForPath(sourceAbsolutePath)
 	}
 
 	// Perform the filesystem rename only after validation and suppression setup.
-	if err := os.Rename(srcFull, dstFull); err != nil {
-		return "", fmt.Errorf("move %s: %w", srcRel, err)
+	if fileRenameError := os.Rename(sourceAbsolutePath, targetAbsolutePath); fileRenameError != nil {
+		return "", fmt.Errorf("move %s: %w", sourceRelativePath, fileRenameError)
 	}
 
-	// Convert the final location back to the slash-normalized relative form used
-	// by the frontend and FileSync metadata.
-	movedRel, err := filepath.Rel(app.syncFolderPath, dstFull)
-	if err != nil {
-		return "", err
+	// Translate the final location back to the slash-normalized relative form used by the frontend
+	// and FileSync metadata.
+	movedRelativePath, currentOperationError := filepath.Rel(fileSyncApp.syncFolderPath, targetAbsolutePath)
+	if currentOperationError != nil {
+		return "", currentOperationError
 	}
 
-	movedSlash := filepath.ToSlash(movedRel)
+	// Return the moved entry as a slash-delimited workspace path so the frontend can refer to it
+	// consistently across platforms.
+	movedWorkspacePath := filepath.ToSlash(movedRelativePath)
 
 	// Reattach watches and schedule processing at the new path so metadata and
 	// chunk state catch up with the move.
-	app.rescheduleMovedEntry(dstFull, srcStat.IsDir())
+	fileSyncApp.rescheduleMovedEntry(targetAbsolutePath, sourceFileStatus.IsDir())
 
 	// Broadcast the visible workspace change and persist it in the activity log.
-	if app.ctx != nil && app.ctx.Value("events") != nil {
-		runtime.EventsEmit(app.ctx, "file-change", fmt.Sprintf("Moved %s to %s", srcRel, movedSlash))
+	if fileSyncApp.desktopRuntimeContext != nil && fileSyncApp.desktopRuntimeContext.Value("events") != nil {
+		runtime.EventsEmit(fileSyncApp.desktopRuntimeContext, "file-change", fmt.Sprintf("Moved %s to %s", sourceRelativePath, movedWorkspacePath))
 	}
 
-	app.emitSystemLog("info", "Workspace", fmt.Sprintf("Moved %s -> %s", srcRel, movedSlash))
-	return movedSlash, nil
+	fileSyncApp.emitSystemLog("info", "Workspace", fmt.Sprintf("Moved %s -> %s", sourceRelativePath, movedWorkspacePath))
+	return movedWorkspacePath, nil
 }
 
 // RenameSyncedEntry renames a file or folder within its current directory inside Synced Files.
-func (app *App) RenameSyncedEntry(relPath string, newName string) (string, error) {
+func (fileSyncApp *App) RenameSyncedEntry(workspaceRelativePath string, newEntryName string) (string, error) {
 	// Renaming requires an initialized workspace.
-	if app.syncFolderPath == "" {
+	if fileSyncApp.syncFolderPath == "" {
 		return "", fmt.Errorf("Synced Files is not ready")
 	}
 
-	// Validate the current path so the operation cannot escape Synced Files.
-	srcRel, err := validateSyncedRelativePath(relPath)
-	if err != nil {
+	// Check the current path so the operation cannot escape Synced Files.
+	sourceRelativePath, currentOperationError := validateSyncedRelativePath(workspaceRelativePath)
+	if currentOperationError != nil {
 		return "", fmt.Errorf("invalid source path")
 	}
 
-	// Reject empty names, traversal tokens, path separators, and characters that
-	// are invalid in common desktop filesystems.
-	trimmed := strings.TrimSpace(newName)
-	if trimmed == "" || trimmed == "." || trimmed == ".." || strings.ContainsAny(trimmed, `<>:"/\|?*`) {
+	// Refuse empty names, traversal tokens, path separators, and characters that are invalid in
+	// common desktop filesystems.
+	trimmedInputText := strings.TrimSpace(newEntryName)
+	if trimmedInputText == "" || trimmedInputText == "." || trimmedInputText == ".." || strings.ContainsAny(trimmedInputText, `<>:"/\|?*`) {
 		return "", fmt.Errorf("invalid file or folder name")
 	}
 
 	// Stat the current entry to determine whether extension preservation and
 	// recursive watcher handling are needed.
-	srcFull := filepath.Join(app.syncFolderPath, filepath.FromSlash(srcRel))
-	srcStat, err := os.Stat(srcFull)
-	if err != nil {
-		return "", fmt.Errorf("source not found: %w", err)
+	sourceAbsolutePath := filepath.Join(fileSyncApp.syncFolderPath, filepath.FromSlash(sourceRelativePath))
+	sourceFileStatus, currentOperationError := os.Stat(sourceAbsolutePath)
+	if currentOperationError != nil {
+		return "", fmt.Errorf("source not found: %w", currentOperationError)
 	}
 
 	// For regular files, preserve the original extension when the user enters
 	// only a new stem. This avoids accidentally changing the file type.
-	if !srcStat.IsDir() {
-		if origExt := filepath.Ext(srcRel); origExt != "" && !strings.HasSuffix(strings.ToLower(trimmed), strings.ToLower(origExt)) {
-			trimmed += origExt
+	if !sourceFileStatus.IsDir() {
+		if originalFileExtension := filepath.Ext(sourceRelativePath); originalFileExtension != "" && !strings.HasSuffix(strings.ToLower(trimmedInputText), strings.ToLower(originalFileExtension)) {
+			trimmedInputText += originalFileExtension
 		}
 	}
 
 	// Renames stay within the current parent directory.
-	parentDir := filepath.Dir(srcFull)
-	dstFull := filepath.Join(parentDir, trimmed)
-	if filepath.Clean(srcFull) == filepath.Clean(dstFull) {
-		return srcRel, nil
+	destinationParentDirectory := filepath.Dir(sourceAbsolutePath)
+	targetAbsolutePath := filepath.Join(destinationParentDirectory, trimmedInputText)
+	if filepath.Clean(sourceAbsolutePath) == filepath.Clean(targetAbsolutePath) {
+		return sourceRelativePath, nil
 	}
 
 	// Refuse to overwrite another entry. Equal-fold handling allows case-only
 	// renames on filesystems where the source and destination refer to one item.
-	if _, statErr := os.Stat(dstFull); statErr == nil && !strings.EqualFold(srcFull, dstFull) {
-		return "", fmt.Errorf("an item named %q already exists", trimmed)
+	if _, fileStatusError := os.Stat(targetAbsolutePath); fileStatusError == nil && !strings.EqualFold(sourceAbsolutePath, targetAbsolutePath) {
+		return "", fmt.Errorf("an item named %q already exists", trimmedInputText)
 	}
 
 	// Suppress the old path before renaming so FileSync does not interpret the
 	// watcher removal event as a user deletion that needs archiving.
-	if srcStat.IsDir() {
-		_ = filepath.WalkDir(srcFull, func(p string, _ os.DirEntry, walkErr error) error {
-			if walkErr == nil {
-				suppressArchiveForPath(p)
+	if sourceFileStatus.IsDir() {
+		_ = filepath.WalkDir(sourceAbsolutePath, func(walkedEntryPath string, _ os.DirEntry, directoryWalkError error) error {
+			if directoryWalkError == nil {
+				suppressArchiveForPath(walkedEntryPath)
 			}
 			return nil
 		})
 	} else {
-		suppressArchiveForPath(srcFull)
+		suppressArchiveForPath(sourceAbsolutePath)
 	}
 
-	// Apply the rename after all path and collision checks have passed.
-	if err := os.Rename(srcFull, dstFull); err != nil {
-		return "", fmt.Errorf("rename %s: %w", srcRel, err)
+	// Apply the rename once all path and collision checks have passed.
+	if fileRenameError := os.Rename(sourceAbsolutePath, targetAbsolutePath); fileRenameError != nil {
+		return "", fmt.Errorf("rename %s: %w", sourceRelativePath, fileRenameError)
 	}
 
-	// Normalize the new relative path for UI and metadata use.
-	renamedRel, err := filepath.Rel(app.syncFolderPath, dstFull)
-	if err != nil {
-		return "", err
+	// Standardize the new relative path for UI and metadata use.
+	renamedRelativePath, currentOperationError := filepath.Rel(fileSyncApp.syncFolderPath, targetAbsolutePath)
+	if currentOperationError != nil {
+		return "", currentOperationError
 	}
 
-	renamedSlash := filepath.ToSlash(renamedRel)
+	renamedWorkspacePath := filepath.ToSlash(renamedRelativePath)
 
 	// Re-register watchers or schedule file processing at the renamed location.
-	app.rescheduleMovedEntry(dstFull, srcStat.IsDir())
+	fileSyncApp.rescheduleMovedEntry(targetAbsolutePath, sourceFileStatus.IsDir())
 
 	// Notify the desktop and log the completed rename.
-	if app.ctx != nil && app.ctx.Value("events") != nil {
-		runtime.EventsEmit(app.ctx, "file-change", fmt.Sprintf("Renamed %s to %s", srcRel, renamedSlash))
+	if fileSyncApp.desktopRuntimeContext != nil && fileSyncApp.desktopRuntimeContext.Value("events") != nil {
+		runtime.EventsEmit(fileSyncApp.desktopRuntimeContext, "file-change", fmt.Sprintf("Renamed %s to %s", sourceRelativePath, renamedWorkspacePath))
 	}
 
-	app.emitSystemLog("info", "Workspace", fmt.Sprintf("Renamed %s -> %s", srcRel, renamedSlash))
-	return renamedSlash, nil
+	fileSyncApp.emitSystemLog("info", "Workspace", fmt.Sprintf("Renamed %s -> %s", sourceRelativePath, renamedWorkspacePath))
+	return renamedWorkspacePath, nil
 }
 
-// resolveUniqueMoveTarget returns the requested destination when available,
-// otherwise it searches numbered filename variants until it finds a free path.
-// This keeps MoveSyncedEntry non-destructive when the destination already contains
-// another item with the same basename.
-func resolveUniqueMoveTarget(parentDir, baseName, initialDest string) string {
+// resolveUniqueMoveTarget reports the requested destination when available, otherwise it searches
+// numbered filename variants until it finds a free path. This keeps MoveSyncedEntry
+// non-destructive when the destination already contains another item with the same basename.
+func resolveUniqueMoveTarget(destinationParentDirectory, entryBaseName, initialDestinationPath string) string {
 	// Prefer the original destination when nothing already occupies it.
-	if _, err := os.Stat(initialDest); err != nil {
-		return initialDest
+	if _, fileStatError := os.Stat(initialDestinationPath); fileStatError != nil {
+		return initialDestinationPath
 	}
 
 	// Insert numeric suffixes before the extension so names remain recognizable
 	// and retain their original file type.
-	ext := filepath.Ext(baseName)
-	stem := strings.TrimSuffix(baseName, ext)
-	for seq := 1; ; seq++ {
-		candidate := filepath.Join(parentDir, fmt.Sprintf("%s (%d)%s", stem, seq, ext))
-		if _, err := os.Stat(candidate); os.IsNotExist(err) {
-			return candidate
+	fileNameExtension := filepath.Ext(entryBaseName)
+	fileNameStem := strings.TrimSuffix(entryBaseName, fileNameExtension)
+	for currentChunkSequence := 1; ; currentChunkSequence++ {
+		candidateOutputPath := filepath.Join(destinationParentDirectory, fmt.Sprintf("%s (%d)%s", fileNameStem, currentChunkSequence, fileNameExtension))
+		if _, fileStatError := os.Stat(candidateOutputPath); os.IsNotExist(fileStatError) {
+			return candidateOutputPath
 		}
 	}
 }
@@ -393,555 +391,554 @@ func resolveUniqueMoveTarget(parentDir, baseName, initialDest string) string {
 // rescheduleMovedEntry reconnects watcher/processing state after a workspace move or rename.
 // Files can be processed directly, while directories must be walked so every new
 // subdirectory is watched and every regular file is scheduled at its new path.
-func (app *App) rescheduleMovedEntry(destFull string, isDir bool) {
+func (fileSyncApp *App) rescheduleMovedEntry(destinationAbsolutePath string, isDirectoryEntry bool) {
 	// A single file needs no recursive watcher setup.
-	if !isDir {
-		app.ScheduleFileProcessing(destFull)
+	if !isDirectoryEntry {
+		fileSyncApp.ScheduleFileProcessing(destinationAbsolutePath)
 		return
 	}
 
 	// Walk a moved directory because watcher registrations are path-based and the
 	// old directory paths are no longer useful after os.Rename.
-	_ = filepath.WalkDir(destFull, func(p string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
+	_ = filepath.WalkDir(destinationAbsolutePath, func(walkedEntryPath string, walkDirectoryEntry os.DirEntry, directoryWalkError error) error {
+		if directoryWalkError != nil {
 			return nil
 		}
 
 		// Reattach directory watches and queue regular files for the normal
 		// metadata/chunk processing pipeline.
 		switch {
-		case d.IsDir() && app.fileWatcher != nil:
-			_ = app.fileWatcher.Add(p)
-		case d.Type().IsRegular():
-			app.ScheduleFileProcessing(p)
+		case walkDirectoryEntry.IsDir() && fileSyncApp.workspaceFileWatcher != nil:
+			_ = fileSyncApp.workspaceFileWatcher.Add(walkedEntryPath)
+		case walkDirectoryEntry.Type().IsRegular():
+			fileSyncApp.ScheduleFileProcessing(walkedEntryPath)
 		}
 		return nil
 	})
 }
 
 // importPathsIntoFolder copies external files and folders into targetFolderRelPath inside Synced Files.
-func (app *App) importPathsIntoFolder(selectedPaths []string, targetFolderRelPath string) *FileImportResult {
+func (fileSyncApp *App) importPathsIntoFolder(selectedImportPaths []string, targetFolderRelPath string) *FileImportResult {
 	// Return successes and failures together so one bad selection does not hide
 	// files that were imported successfully.
-	outcome := &FileImportResult{Names: []string{}, Errors: []string{}}
+	currentSyncOutcome := &FileImportResult{ImportedWorkspaceNames: []string{}, WorkspaceImportErrors: []string{}}
 
-	// Track returned workspace paths to avoid duplicate names in the UI result.
-	visited := make(map[string]bool)
+	// Maintain returned workspace paths to avoid duplicate names in the UI result.
+	visitedDirectoryPaths := make(map[string]bool)
 
 	// Imports default to the workspace root unless the caller supplied a
 	// validated subfolder destination.
-	destRoot := app.syncFolderPath
+	destinationStorageRoot := fileSyncApp.syncFolderPath
 	if strings.TrimSpace(targetFolderRelPath) != "" {
-		cleanTarget, err := validateSyncedRelativePath(targetFolderRelPath)
-		if err != nil {
-			outcome.Errors = append(outcome.Errors, "Invalid target folder")
-			return outcome
+		validatedTargetPath, currentOperationError := validateSyncedRelativePath(targetFolderRelPath)
+		if currentOperationError != nil {
+			currentSyncOutcome.WorkspaceImportErrors = append(currentSyncOutcome.WorkspaceImportErrors, "Invalid target folder")
+			return currentSyncOutcome
 		}
 
-		// Ensure the chosen workspace subfolder exists before processing selections.
-		destRoot = filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanTarget))
-		if err := os.MkdirAll(destRoot, 0755); err != nil {
-			outcome.Errors = append(outcome.Errors, "Could not prepare target folder")
-			return outcome
+		// Make sure the chosen workspace subfolder exists before processing selections.
+		destinationStorageRoot = filepath.Join(fileSyncApp.syncFolderPath, filepath.FromSlash(validatedTargetPath))
+		if directoryCreationError := os.MkdirAll(destinationStorageRoot, 0755); directoryCreationError != nil {
+			currentSyncOutcome.WorkspaceImportErrors = append(currentSyncOutcome.WorkspaceImportErrors, "Could not prepare target folder")
+			return currentSyncOutcome
 		}
 	}
 
 	// Process each selection independently so batch import can continue after
 	// a missing, inaccessible, or unsupported item.
-	for _, srcPath := range selectedPaths {
-		stat, err := os.Stat(srcPath)
-		if err != nil {
-			outcome.Errors = append(outcome.Errors, "Could not import "+filepath.Base(srcPath))
+	for _, sourceWorkspacePath := range selectedImportPaths {
+		currentFileInfo, fileStatError := os.Stat(sourceWorkspacePath)
+		if fileStatError != nil {
+			currentSyncOutcome.WorkspaceImportErrors = append(currentSyncOutcome.WorkspaceImportErrors, "Could not import "+filepath.Base(sourceWorkspacePath))
 			continue
 		}
 
 		// Directories are mirrored recursively; the helper also attaches watches
 		// to recreated subdirectories as it walks the source tree.
-		if stat.IsDir() {
-			dirRel, files, dirErr := app.importDirectoryTree(srcPath, destRoot)
-			if dirErr != nil {
-				outcome.Errors = append(outcome.Errors, fmt.Sprintf("Could not import folder %s: %v", filepath.Base(srcPath), dirErr))
+		if currentFileInfo.IsDir() {
+			workspaceDirectoryRelativePath, trackedWorkspaceFiles, directoryAccessError := fileSyncApp.importDirectoryTree(sourceWorkspacePath, destinationStorageRoot)
+			if directoryAccessError != nil {
+				currentSyncOutcome.WorkspaceImportErrors = append(currentSyncOutcome.WorkspaceImportErrors, fmt.Sprintf("Could not import folder %s: %v", filepath.Base(sourceWorkspacePath), directoryAccessError))
 			}
 
 			// Report the top-level imported folder once, while still marking the
 			// files returned by the recursive helper as already visited.
-			if dirRel != "" && !visited[dirRel] {
-				outcome.Names = append(outcome.Names, dirRel)
-				visited[dirRel] = true
+			if workspaceDirectoryRelativePath != "" && !visitedDirectoryPaths[workspaceDirectoryRelativePath] {
+				currentSyncOutcome.ImportedWorkspaceNames = append(currentSyncOutcome.ImportedWorkspaceNames, workspaceDirectoryRelativePath)
+				visitedDirectoryPaths[workspaceDirectoryRelativePath] = true
 			}
-			for _, f := range files {
-				visited[f] = true
+			for _, openedFileHandle := range trackedWorkspaceFiles {
+				visitedDirectoryPaths[openedFileHandle] = true
 			}
 			continue
 		}
 
 		// Ignore special filesystem objects because FileSync imports only normal
 		// files and directories into its managed workspace.
-		if !stat.Mode().IsRegular() {
-			outcome.Errors = append(outcome.Errors, "Could not import "+filepath.Base(srcPath))
+		if !currentFileInfo.Mode().IsRegular() {
+			currentSyncOutcome.WorkspaceImportErrors = append(currentSyncOutcome.WorkspaceImportErrors, "Could not import "+filepath.Base(sourceWorkspacePath))
 			continue
 		}
 
 		// Single files use collision-aware copying so an unrelated existing file
 		// is never overwritten by an import.
-		rel := app.addSelectedFileToDir(srcPath, destRoot)
-		if rel == "" {
-			outcome.Errors = append(outcome.Errors, "Could not import "+filepath.Base(srcPath))
-		} else if !visited[rel] {
-			outcome.Names = append(outcome.Names, rel)
-			visited[rel] = true
+		relativeEntryPath := fileSyncApp.addSelectedFileToDir(sourceWorkspacePath, destinationStorageRoot)
+		if relativeEntryPath == "" {
+			currentSyncOutcome.WorkspaceImportErrors = append(currentSyncOutcome.WorkspaceImportErrors, "Could not import "+filepath.Base(sourceWorkspacePath))
+		} else if !visitedDirectoryPaths[relativeEntryPath] {
+			currentSyncOutcome.ImportedWorkspaceNames = append(currentSyncOutcome.ImportedWorkspaceNames, relativeEntryPath)
+			visitedDirectoryPaths[relativeEntryPath] = true
 		}
 	}
 
-	// Record one summary event for the batch. Any per-item failure raises the
-	// severity to warn while retaining successful imports.
-	if len(selectedPaths) > 0 {
-		severity := "info"
-		if len(outcome.Errors) > 0 {
-			severity = "warn"
+	// Log one summary event for the batch. Any per-item failure raises the severity to warn while
+	// retaining successful imports.
+	if len(selectedImportPaths) > 0 {
+		systemLogSeverity := "info"
+		if len(currentSyncOutcome.WorkspaceImportErrors) > 0 {
+			systemLogSeverity = "warn"
 		}
-		app.emitSystemLog(severity, "Workspace", fmt.Sprintf("Imported %d item(s) into Synced Files", len(outcome.Names)))
+		fileSyncApp.emitSystemLog(systemLogSeverity, "Workspace", fmt.Sprintf("Imported %d item(s) into Synced Files", len(currentSyncOutcome.ImportedWorkspaceNames)))
 	}
 
-	return outcome
+	return currentSyncOutcome
 }
 
 // importDirectoryTree mirrors an external directory hierarchy into destParent.
-func (app *App) importDirectoryTree(sourceDir string, destParent string) (string, []string, error) {
+func (fileSyncApp *App) importDirectoryTree(sourceDirectoryPath string, destinationParentDirectory string) (string, []string, error) {
 	// Recreate the selected folder under the requested workspace parent using
 	// the source directory's basename.
-	dirName := filepath.Base(sourceDir)
-	destDir := filepath.Join(destParent, dirName)
-	if err := os.MkdirAll(destDir, 0755); err != nil {
-		return "", nil, err
+	currentDirectoryName := filepath.Base(sourceDirectoryPath)
+	destinationFolderPath := filepath.Join(destinationParentDirectory, currentDirectoryName)
+	if directoryCreationError := os.MkdirAll(destinationFolderPath, 0755); directoryCreationError != nil {
+		return "", nil, directoryCreationError
 	}
 
 	// Watch the new root immediately so changes made during/after import are seen.
-	if app.fileWatcher != nil {
-		_ = app.fileWatcher.Add(destDir)
+	if fileSyncApp.workspaceFileWatcher != nil {
+		_ = fileSyncApp.workspaceFileWatcher.Add(destinationFolderPath)
 	}
 
 	// Keep the successfully copied workspace file paths for the batch result.
-	copied := make([]string, 0)
+	copiedByteCount := make([]string, 0)
 
 	// Walk the external tree and recreate its relative hierarchy under destDir.
-	walkErr := filepath.WalkDir(sourceDir, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
+	directoryWalkError := filepath.WalkDir(sourceDirectoryPath, func(walkedEntryPath string, walkDirectoryEntry os.DirEntry, walkedEntryError error) error {
+		if walkedEntryError != nil {
+			return walkedEntryError
 		}
 
-		// Compute each entry's path relative to the selected source root so the
-		// same directory structure can be reproduced inside Synced Files.
-		rel, relErr := filepath.Rel(sourceDir, p)
-		if relErr != nil || rel == "." {
-			return relErr
+		// Calculate each entry's path relative to the selected source root so the same directory
+		// structure can be reproduced inside Synced Files.
+		relativeEntryPath, relativePathError := filepath.Rel(sourceDirectoryPath, walkedEntryPath)
+		if relativePathError != nil || relativeEntryPath == "." {
+			return relativePathError
 		}
 
 		// Directory entries are created and watched; regular files are copied by
 		// the same collision-aware helper used for individual imports.
-		target := filepath.Join(destDir, rel)
-		if d.IsDir() {
-			if mkErr := os.MkdirAll(target, 0755); mkErr != nil {
-				return mkErr
+		resolvedTargetPath := filepath.Join(destinationFolderPath, relativeEntryPath)
+		if walkDirectoryEntry.IsDir() {
+			if directoryCreationError := os.MkdirAll(resolvedTargetPath, 0755); directoryCreationError != nil {
+				return directoryCreationError
 			}
-			if app.fileWatcher != nil {
-				_ = app.fileWatcher.Add(target)
+			if fileSyncApp.workspaceFileWatcher != nil {
+				_ = fileSyncApp.workspaceFileWatcher.Add(resolvedTargetPath)
 			}
 			return nil
 		}
 
 		// Skip symlinks and other special entries rather than importing objects
 		// whose behavior would not match a normal synchronized file.
-		if !d.Type().IsRegular() {
+		if !walkDirectoryEntry.Type().IsRegular() {
 			return nil
 		}
 
-		if relPath := app.addSelectedFileToDir(p, filepath.Dir(target)); relPath != "" {
-			copied = append(copied, relPath)
+		if workspaceRelativePath := fileSyncApp.addSelectedFileToDir(walkedEntryPath, filepath.Dir(resolvedTargetPath)); workspaceRelativePath != "" {
+			copiedByteCount = append(copiedByteCount, workspaceRelativePath)
 		}
 		return nil
 	})
 
 	// Return the imported directory using FileSync's slash-normalized workspace
 	// path. File-level successes are preserved even if the walk later failed.
-	relDir, relErr := filepath.Rel(app.syncFolderPath, destDir)
-	if relErr != nil {
-		return dirName, copied, walkErr
+	relativeFolderPath, relativePathError := filepath.Rel(fileSyncApp.syncFolderPath, destinationFolderPath)
+	if relativePathError != nil {
+		return currentDirectoryName, copiedByteCount, directoryWalkError
 	}
 
-	return filepath.ToSlash(relDir), copied, walkErr
+	return filepath.ToSlash(relativeFolderPath), copiedByteCount, directoryWalkError
 }
 
 // addSelectedFileToDir copies a single file into targetDir using a non-colliding filename.
-func (app *App) addSelectedFileToDir(sourcePath string, targetDir string) string {
-	// Ensure the destination directory exists before resolving a filename.
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
+func (fileSyncApp *App) addSelectedFileToDir(sourceInputPath string, targetFolderDirectory string) string {
+	// Make sure the destination directory exists before resolving a filename.
+	if directoryCreationError := os.MkdirAll(targetFolderDirectory, 0755); directoryCreationError != nil {
 		return ""
 	}
 
 	// Reuse an identical existing file when possible; otherwise the helper
 	// returns an unused numbered path so unrelated data is not overwritten.
-	destPath, alreadySynced := GetAvailableFilePath(sourcePath, targetDir)
-	if !alreadySynced {
+	destinationOutputPath, wasAlreadySynchronized := GetAvailableFilePath(sourceInputPath, targetFolderDirectory)
+	if !wasAlreadySynchronized {
 		// Open the external source only when a copy is actually required.
-		src, err := os.Open(sourcePath)
-		if err != nil {
+		sourceInputFile, inputOpenError := os.Open(sourceInputPath)
+		if inputOpenError != nil {
 			return ""
 		}
-		defer src.Close()
+		defer sourceInputFile.Close()
 
-		// Create the selected destination and stream bytes instead of loading the
-		// entire source file into memory.
-		dst, err := os.Create(destPath)
-		if err != nil {
+		// Set up the selected destination and stream bytes instead of loading the entire source
+		// file into memory.
+		destinationFileHandle, inputOpenError := os.Create(destinationOutputPath)
+		if inputOpenError != nil {
 			return ""
 		}
-		defer dst.Close()
+		defer destinationFileHandle.Close()
 
 		// Treat either a copy failure or final close/flush failure as incomplete;
 		// remove the partial destination so it is never presented as a valid import.
-		_, copyErr := io.Copy(dst, src)
-		closeErr := dst.Close()
-		if copyErr != nil || closeErr != nil {
-			os.Remove(destPath)
+		_, fileCopyError := io.Copy(destinationFileHandle, sourceInputFile)
+		fileCloseError := destinationFileHandle.Close()
+		if fileCopyError != nil || fileCloseError != nil {
+			os.Remove(destinationOutputPath)
 			return ""
 		}
 	}
 
-	// Convert the copied/reused destination back to a workspace-relative path for
-	// display and later FileSync operations.
-	rel, err := filepath.Rel(app.syncFolderPath, destPath)
-	if err != nil {
-		return filepath.Base(destPath)
+	// Translate the copied/reused destination back to a workspace-relative path for display and
+	// later FileSync operations.
+	relativeEntryPath, relativePathError := filepath.Rel(fileSyncApp.syncFolderPath, destinationOutputPath)
+	if relativePathError != nil {
+		return filepath.Base(destinationOutputPath)
 	}
 
-	return filepath.ToSlash(rel)
+	return filepath.ToSlash(relativeEntryPath)
 }
 
 // Rabindra Neupane
-// SyncedFile describes an entry inside Synced Files.
+// SyncedFile represents an entry inside Synced Files.
 type SyncedFile struct {
-	Name              string `json:"name"`
-	Size              int64  `json:"size"`
-	Modified          string `json:"modified"`
-	IsDir             bool   `json:"isDir"`
-	LastSyncChunkSize int64  `json:"lastSyncChunkSize"`
+	WorkspaceEntryName       string `json:"name"`
+	WorkspaceEntrySize       int64  `json:"size"`
+	WorkspaceEntryModifiedAt string `json:"modified"`
+	IsWorkspaceDirectory     bool   `json:"isDir"`
+	LastSyncChunkSize        int64  `json:"lastSyncChunkSize"`
 }
 
 // lastSyncChunkSizes collects each file's most recent synced chunk size from SQLite,
 // falling back to historical sync metrics or multi-chunk cache files when absent.
-func (app *App) lastSyncChunkSizes() map[string]int64 {
-	// Build one lookup keyed by slash-normalized workspace file IDs.
-	chunkSizes := make(map[string]int64)
+func (fileSyncApp *App) lastSyncChunkSizes() map[string]int64 {
+	// Assemble one lookup keyed by slash-normalized workspace file IDs.
+	storedChunkSizes := make(map[string]int64)
 
 	// Historical metrics provide a useful fallback for older records that may
 	// not yet have last_sync_chunk_size stored in the files table.
-	if metrics, err := app.GetSyncMetrics(); err == nil {
-		for _, record := range metrics {
-			if record.Outcome == "synced" && record.ChunkSizeBytes > 0 {
-				chunkSizes[filepath.ToSlash(record.File)] = record.ChunkSizeBytes
+	if syncPerformanceMetrics, currentOperationError := fileSyncApp.GetSyncMetrics(); currentOperationError == nil {
+		for _, currentMetricsRecord := range syncPerformanceMetrics {
+			if currentMetricsRecord.SyncOperationOutcome == "synced" && currentMetricsRecord.ChunkSizeBytes > 0 {
+				storedChunkSizes[filepath.ToSlash(currentMetricsRecord.SyncedFileName)] = currentMetricsRecord.ChunkSizeBytes
 			}
 		}
 	}
 
 	// Prefer current metadata from SQLite when available. Database values are
 	// applied after metrics so they overwrite older historical observations.
-	if app.db != nil {
-		if rows, err := app.db.Query("SELECT id, COALESCE(last_sync_chunk_size, 0) FROM files"); err == nil {
-			defer rows.Close()
+	if fileSyncApp.syncMetadataDatabase != nil {
+		if databaseResultRows, databaseQueryError := fileSyncApp.syncMetadataDatabase.Query("SELECT id, COALESCE(last_sync_chunk_size, 0) FROM files"); databaseQueryError == nil {
+			defer databaseResultRows.Close()
 
 			// Ignore invalid/zero sizes; only a positive recorded chunk size is useful.
-			for rows.Next() {
-				var fileID string
-				var chunkSize int64
-				if scanErr := rows.Scan(&fileID, &chunkSize); scanErr == nil && chunkSize > 0 {
-					chunkSizes[fileID] = chunkSize
+			for databaseResultRows.Next() {
+				var trackedFileID string
+				var configuredChunkSize int64
+				if rowScanError := databaseResultRows.Scan(&trackedFileID, &configuredChunkSize); rowScanError == nil && configuredChunkSize > 0 {
+					storedChunkSizes[trackedFileID] = configuredChunkSize
 				}
 			}
-			_ = rows.Err()
+			_ = databaseResultRows.Err()
 		}
 	}
 
 	// Callers may still infer a size from cached chunks when no entry exists here.
-	return chunkSizes
+	return storedChunkSizes
 }
 
-// inferredCachedChunkSize returns chunk_0 size when at least two cached chunks exist for relSlash.
-func (app *App) inferredCachedChunkSize(relSlash string) int64 {
+// inferredCachedChunkSize reports chunk_0 size when at least two cached chunks exist for relSlash.
+func (fileSyncApp *App) inferredCachedChunkSize(slashRelativePath string) int64 {
 	// Without a chunk-storage root there is no cache from which to infer a size.
-	if app.chunkStoragePath == "" {
+	if fileSyncApp.chunkStoragePath == "" {
 		return 0
 	}
 
 	// Require chunk_1 to exist before treating chunk_0 length as the configured
 	// chunk size. A one-chunk file may be shorter than the actual setting.
-	chunkDir := filepath.Join(app.chunkStoragePath, filepath.FromSlash(relSlash))
-	if _, err := os.Stat(filepath.Join(chunkDir, "chunk_1.chunk")); err != nil {
+	chunkStorageDirectory := filepath.Join(fileSyncApp.chunkStoragePath, filepath.FromSlash(slashRelativePath))
+	if _, fileStatError := os.Stat(filepath.Join(chunkStorageDirectory, "chunk_1.chunk")); fileStatError != nil {
 		return 0
 	}
 
 	// For a multi-chunk fixed-size file, chunk_0 is a full block and therefore
 	// reveals the chunk size used for that cached snapshot.
-	info, err := os.Stat(filepath.Join(chunkDir, "chunk_0.chunk"))
-	if err != nil {
+	currentFileDetails, fileStatError := os.Stat(filepath.Join(chunkStorageDirectory, "chunk_0.chunk"))
+	if fileStatError != nil {
 		return 0
 	}
 
-	return info.Size()
+	return currentFileDetails.Size()
 }
 
 // Rabindra Neupane
 // ListSyncedFiles enumerates directories and regular files under Synced Files with rolled-up folder sizes.
-func (app *App) ListSyncedFiles() ([]SyncedFile, error) {
+func (fileSyncApp *App) ListSyncedFiles() ([]SyncedFile, error) {
 	// The listing is unavailable until the workspace root has been established.
-	if app.syncFolderPath == "" {
+	if fileSyncApp.syncFolderPath == "" {
 		return nil, fmt.Errorf("Synced Files is not ready")
 	}
 
 	// Preload known chunk sizes once instead of querying metadata for every file.
-	chunkSizes := app.lastSyncChunkSizes()
+	storedChunkSizes := fileSyncApp.lastSyncChunkSizes()
 
 	// dirBytes accumulates descendant file sizes so directory entries can display
 	// rolled-up totals even though directories themselves report no useful size.
-	entries := make([]SyncedFile, 0)
-	dirBytes := make(map[string]int64)
+	currentDirectoryEntries := make([]SyncedFile, 0)
+	directoryTotalBytes := make(map[string]int64)
 
 	// Walk the complete workspace so nested files and folders can be shown in one
 	// slash-normalized list.
-	walkErr := filepath.WalkDir(app.syncFolderPath, func(p string, d os.DirEntry, err error) error {
+	directoryWalkError := filepath.WalkDir(fileSyncApp.syncFolderPath, func(walkedEntryPath string, walkDirectoryEntry os.DirEntry, walkedEntryError error) error {
 		// Entries can disappear while a live workspace is being enumerated; ignore
 		// that race but surface other filesystem failures.
-		if err != nil {
-			if os.IsNotExist(err) {
+		if walkedEntryError != nil {
+			if os.IsNotExist(walkedEntryError) {
 				return nil
 			}
-			return err
+			return walkedEntryError
 		}
 
 		// Skip the workspace root itself and ignore special non-regular entries.
-		if p == app.syncFolderPath || (!d.IsDir() && !d.Type().IsRegular()) {
+		if walkedEntryPath == fileSyncApp.syncFolderPath || (!walkDirectoryEntry.IsDir() && !walkDirectoryEntry.Type().IsRegular()) {
 			return nil
 		}
 
-		// Store relative paths because absolute machine paths should not leak into
-		// the frontend's workspace model.
-		rel, relErr := filepath.Rel(app.syncFolderPath, p)
-		if relErr != nil || rel == "." {
-			return relErr
+		// Record relative paths because absolute machine paths should not leak into the frontend's
+		// workspace model.
+		relativeEntryPath, relativePathError := filepath.Rel(fileSyncApp.syncFolderPath, walkedEntryPath)
+		if relativePathError != nil || relativeEntryPath == "." {
+			return relativePathError
 		}
 
 		// Read fresh metadata for size and modification time. A file removed between
 		// WalkDir and Info is skipped as another benign live-workspace race.
-		stat, statErr := d.Info()
-		if os.IsNotExist(statErr) {
+		currentFileInfo, fileStatusError := walkDirectoryEntry.Info()
+		if os.IsNotExist(fileStatusError) {
 			return nil
 		}
-		if statErr != nil {
-			return statErr
+		if fileStatusError != nil {
+			return fileStatusError
 		}
 
-		// Normalize path separators so UI keys remain stable across operating systems.
-		relSlash := filepath.ToSlash(rel)
-		size := stat.Size()
+		// Standardize path separators so UI keys remain stable across operating systems.
+		slashRelativePath := filepath.ToSlash(relativeEntryPath)
+		workspaceEntrySize := currentFileInfo.Size()
 
 		// Regular-file bytes are added to every ancestor directory so folder sizes
 		// represent the total contents of each subtree.
-		if d.IsDir() {
-			size = 0
+		if walkDirectoryEntry.IsDir() {
+			workspaceEntrySize = 0
 		} else {
-			for anc := relSlash; ; {
-				pos := strings.LastIndex(anc, "/")
-				if pos <= 0 {
+			for ancestorFolderPath := slashRelativePath; ; {
+				currentBytePosition := strings.LastIndex(ancestorFolderPath, "/")
+				if currentBytePosition <= 0 {
 					break
 				}
-				anc = anc[:pos]
-				dirBytes[anc] += size
+				ancestorFolderPath = ancestorFolderPath[:currentBytePosition]
+				directoryTotalBytes[ancestorFolderPath] += workspaceEntrySize
 			}
 		}
 
 		// Display the chunk size used by the most recent sync when known. For older
 		// data, infer it from a multi-chunk local cache.
 		var lastSyncChunkSize int64
-		if !d.IsDir() {
-			lastSyncChunkSize = chunkSizes[relSlash]
+		if !walkDirectoryEntry.IsDir() {
+			lastSyncChunkSize = storedChunkSizes[slashRelativePath]
 			if lastSyncChunkSize <= 0 {
-				lastSyncChunkSize = app.inferredCachedChunkSize(relSlash)
+				lastSyncChunkSize = fileSyncApp.inferredCachedChunkSize(slashRelativePath)
 			}
 		}
 
-		// Add the entry now; directory sizes are filled in after the full walk has
-		// accumulated all descendant file bytes.
-		entries = append(entries, SyncedFile{
-			Name:              relSlash,
-			Size:              size,
-			Modified:          stat.ModTime().UTC().Format(time.RFC3339Nano),
-			IsDir:             d.IsDir(),
-			LastSyncChunkSize: lastSyncChunkSize,
+		// Include the entry now; directory sizes are filled in after the full walk has accumulated
+		// all descendant file bytes.
+		currentDirectoryEntries = append(currentDirectoryEntries, SyncedFile{
+			WorkspaceEntryName:       slashRelativePath,
+			WorkspaceEntrySize:       workspaceEntrySize,
+			WorkspaceEntryModifiedAt: currentFileInfo.ModTime().UTC().Format(time.RFC3339Nano),
+			IsWorkspaceDirectory:     walkDirectoryEntry.IsDir(),
+			LastSyncChunkSize:        lastSyncChunkSize,
 		})
 		return nil
 	})
 
 	// Fail the listing only for walk errors that were not safely ignored above.
-	if walkErr != nil {
-		return nil, fmt.Errorf("read Synced Files: %w", walkErr)
+	if directoryWalkError != nil {
+		return nil, fmt.Errorf("read Synced Files: %w", directoryWalkError)
 	}
 
 	// Replace each directory's temporary zero size with its rolled-up byte total.
-	for idx := range entries {
-		if entries[idx].IsDir {
-			entries[idx].Size = dirBytes[entries[idx].Name]
+	for workspaceEntryIndex := range currentDirectoryEntries {
+		if currentDirectoryEntries[workspaceEntryIndex].IsWorkspaceDirectory {
+			currentDirectoryEntries[workspaceEntryIndex].WorkspaceEntrySize = directoryTotalBytes[currentDirectoryEntries[workspaceEntryIndex].WorkspaceEntryName]
 		}
 	}
 
 	// Present folders before files, then sort names case-insensitively for a
 	// predictable file-browser style order.
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].IsDir != entries[j].IsDir {
-			return entries[i].IsDir
+	sort.Slice(currentDirectoryEntries, func(leftSortIndex, rightLoopIndex int) bool {
+		if currentDirectoryEntries[leftSortIndex].IsWorkspaceDirectory != currentDirectoryEntries[rightLoopIndex].IsWorkspaceDirectory {
+			return currentDirectoryEntries[leftSortIndex].IsWorkspaceDirectory
 		}
-		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+		return strings.ToLower(currentDirectoryEntries[leftSortIndex].WorkspaceEntryName) < strings.ToLower(currentDirectoryEntries[rightLoopIndex].WorkspaceEntryName)
 	})
 
-	return entries, nil
+	return currentDirectoryEntries, nil
 }
 
 // Rabindra Neupane
-// folderLaunchCommand resolves the platform file explorer executable and arguments.
-func folderLaunchCommand(goos string, folderPath string) (string, []string, error) {
+// folderLaunchCommand determines the platform file explorer executable and arguments.
+func folderLaunchCommand(targetOperatingSystem string, workspaceFolderPath string) (string, []string, error) {
 	// Use the native shell opener for each supported desktop platform.
-	switch goos {
+	switch targetOperatingSystem {
 	case "windows":
-		return "explorer.exe", []string{folderPath}, nil
+		return "explorer.exe", []string{workspaceFolderPath}, nil
 	case "darwin":
-		return "open", []string{folderPath}, nil
+		return "open", []string{workspaceFolderPath}, nil
 	case "linux":
-		return "xdg-open", []string{folderPath}, nil
+		return "xdg-open", []string{workspaceFolderPath}, nil
 	default:
-		return "", nil, fmt.Errorf("opening folders is not supported on %s", goos)
+		return "", nil, fmt.Errorf("opening folders is not supported on %s", targetOperatingSystem)
 	}
 }
 
-// WorkspaceFolderInfo describes a managed FileSync workspace directory for Settings.
-// The stable Key is used by the frontend for actions, while Label/Path/SizeBytes
-// provide the human-readable settings information.
+// WorkspaceFolderInfo represents a managed FileSync workspace directory for Settings. The stable
+// Key is used by the frontend for actions, while Label/Path/SizeBytes provide the human-readable
+// settings information.
 type WorkspaceFolderInfo struct {
-	Key       string `json:"key"`
-	Label     string `json:"label"`
-	Path      string `json:"path"`
-	SizeBytes int64  `json:"sizeBytes"`
+	WorkspaceFolderKey   string `json:"key"`
+	WorkspaceFolderLabel string `json:"label"`
+	WorkspaceFolderPath  string `json:"path"`
+	WorkspaceFolderBytes int64  `json:"sizeBytes"`
 }
 
 // calculateDirectoryBytes totals regular file sizes beneath a directory.
 // Individual unreadable entries are skipped so Settings can still show a best-effort
 // size for the rest of the managed workspace.
-func calculateDirectoryBytes(dirPath string) int64 {
-	var sum int64
+func calculateDirectoryBytes(targetDirectoryPath string) int64 {
+	var computedDigestBytes int64
 
 	// Walk recursively and ignore directory entries themselves; only file sizes
 	// contribute to the byte total.
-	_ = filepath.WalkDir(dirPath, func(_ string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	_ = filepath.WalkDir(targetDirectoryPath, func(_ string, walkDirectoryEntry os.DirEntry, walkedEntryError error) error {
+		if walkedEntryError != nil || walkDirectoryEntry.IsDir() {
 			return nil
 		}
 
 		// If metadata for one entry cannot be read, leave it out rather than failing
 		// the entire Settings overview.
-		if stat, statErr := d.Info(); statErr == nil {
-			sum += stat.Size()
+		if currentFileInfo, fileStatusError := walkDirectoryEntry.Info(); fileStatusError == nil {
+			computedDigestBytes += currentFileInfo.Size()
 		}
 		return nil
 	})
 
-	return sum
+	return computedDigestBytes
 }
 
-// workspaceFolderList resolves the six directories managed by FileSync.
-// It centralizes their keys and paths so Settings and folder-opening actions use
-// the same workspace layout.
-func (app *App) workspaceFolderList() ([]WorkspaceFolderInfo, error) {
+// workspaceFolderList determines the six directories managed by FileSync. It centralizes their
+// keys and paths so Settings and folder-opening actions use the same workspace layout.
+func (fileSyncApp *App) workspaceFolderList() ([]WorkspaceFolderInfo, error) {
 	// Synced Files anchors the rest of the workspace layout.
-	if app.syncFolderPath == "" {
+	if fileSyncApp.syncFolderPath == "" {
 		return nil, fmt.Errorf("Synced Files is not ready")
 	}
 
-	// Derive sibling directories from the Synced Files parent, while honoring
-	// explicit reconstructed/chunk paths already configured on the App.
-	root := filepath.Dir(app.syncFolderPath)
-	rebuilt := app.reconstructedFilesPath
-	if rebuilt == "" {
-		rebuilt = filepath.Join(root, "Reconstructed Files")
+	// Determine sibling directories from the Synced Files parent, while honoring explicit
+	// reconstructed/chunk paths already configured on the App.
+	activeStorageRoot := filepath.Dir(fileSyncApp.syncFolderPath)
+	rebuiltFileHandle := fileSyncApp.reconstructedFilesPath
+	if rebuiltFileHandle == "" {
+		rebuiltFileHandle = filepath.Join(activeStorageRoot, "Reconstructed Files")
 	}
 
-	chunks := app.chunkStoragePath
-	if chunks == "" {
-		chunks = filepath.Join(root, "File Chunks")
+	orderedFileChunks := fileSyncApp.chunkStoragePath
+	if orderedFileChunks == "" {
+		orderedFileChunks = filepath.Join(activeStorageRoot, "File Chunks")
 	}
 
 	// Keep stable keys for frontend commands and human-readable labels for Settings.
 	return []WorkspaceFolderInfo{
-		{Key: "synced", Label: "Synced Files", Path: app.syncFolderPath},
-		{Key: "reconstructed", Label: "Reconstructed Files", Path: rebuilt},
-		{Key: "conflict", Label: "Synced Files Conflict", Path: filepath.Join(root, "Synced Files Conflict")},
-		{Key: "logs", Label: "Performance Logs", Path: filepath.Join(root, "Performance Logs")},
-		{Key: "archive", Label: "Archive", Path: app.archiveFolderPath()},
-		{Key: "chunks", Label: "File Chunks", Path: chunks},
+		{WorkspaceFolderKey: "synced", WorkspaceFolderLabel: "Synced Files", WorkspaceFolderPath: fileSyncApp.syncFolderPath},
+		{WorkspaceFolderKey: "reconstructed", WorkspaceFolderLabel: "Reconstructed Files", WorkspaceFolderPath: rebuiltFileHandle},
+		{WorkspaceFolderKey: "conflict", WorkspaceFolderLabel: "Synced Files Conflict", WorkspaceFolderPath: filepath.Join(activeStorageRoot, "Synced Files Conflict")},
+		{WorkspaceFolderKey: "logs", WorkspaceFolderLabel: "Performance Logs", WorkspaceFolderPath: filepath.Join(activeStorageRoot, "Performance Logs")},
+		{WorkspaceFolderKey: "archive", WorkspaceFolderLabel: "Archive", WorkspaceFolderPath: fileSyncApp.archiveFolderPath()},
+		{WorkspaceFolderKey: "chunks", WorkspaceFolderLabel: "File Chunks", WorkspaceFolderPath: orderedFileChunks},
 	}, nil
 }
 
-// GetWorkspaceFolders returns all six managed directories with their current byte totals.
-func (app *App) GetWorkspaceFolders() ([]WorkspaceFolderInfo, error) {
-	// Resolve the canonical managed paths first.
-	list, err := app.workspaceFolderList()
-	if err != nil {
-		return nil, err
+// GetWorkspaceFolders reports all six managed directories with their current byte totals.
+func (fileSyncApp *App) GetWorkspaceFolders() ([]WorkspaceFolderInfo, error) {
+	// Determine the canonical managed paths first.
+	currentRecordList, currentOperationError := fileSyncApp.workspaceFolderList()
+	if currentOperationError != nil {
+		return nil, currentOperationError
 	}
 
-	// Calculate sizes on demand so the Settings page reflects current disk usage.
-	for idx := range list {
-		list[idx].SizeBytes = calculateDirectoryBytes(list[idx].Path)
+	// Compute sizes on demand so the Settings page reflects current disk usage.
+	for workspaceFolderIndex := range currentRecordList {
+		currentRecordList[workspaceFolderIndex].WorkspaceFolderBytes = calculateDirectoryBytes(currentRecordList[workspaceFolderIndex].WorkspaceFolderPath)
 	}
 
-	return list, nil
+	return currentRecordList, nil
 }
 
 // OpenWorkspaceFolder opens a known FileSync directory in the host file browser.
-func (app *App) OpenWorkspaceFolder(folderKey string) error {
-	// Resolve only known managed folders; arbitrary filesystem paths are not
-	// accepted from the frontend.
-	list, err := app.workspaceFolderList()
-	if err != nil {
-		return err
+func (fileSyncApp *App) OpenWorkspaceFolder(workspaceFolderKey string) error {
+	// Determine only known managed folders; arbitrary filesystem paths are not accepted from the
+	// frontend.
+	currentRecordList, currentOperationError := fileSyncApp.workspaceFolderList()
+	if currentOperationError != nil {
+		return currentOperationError
 	}
 
 	// Match the stable key supplied by the UI to one canonical workspace entry.
-	var chosen *WorkspaceFolderInfo
-	for idx := range list {
-		if list[idx].Key == folderKey {
-			chosen = &list[idx]
+	var selectedWorkspaceFolder *WorkspaceFolderInfo
+	for workspaceFolderIndex := range currentRecordList {
+		if currentRecordList[workspaceFolderIndex].WorkspaceFolderKey == workspaceFolderKey {
+			selectedWorkspaceFolder = &currentRecordList[workspaceFolderIndex]
 			break
 		}
 	}
 
-	// Reject unknown keys rather than passing untrusted paths to the OS launcher.
-	if chosen == nil {
-		return fmt.Errorf("unknown folder key: %s", folderKey)
+	// Refuse unknown keys rather than passing untrusted paths to the OS launcher.
+	if selectedWorkspaceFolder == nil {
+		return fmt.Errorf("unknown folder key: %s", workspaceFolderKey)
 	}
 
-	// Create a managed folder if it has not been used yet so opening it is reliable.
-	if err := os.MkdirAll(chosen.Path, 0755); err != nil {
-		return fmt.Errorf("prepare %s folder: %w", chosen.Label, err)
+	// Set up a managed folder if it has not been used yet so opening it is reliable.
+	if directoryCreationError := os.MkdirAll(selectedWorkspaceFolder.WorkspaceFolderPath, 0755); directoryCreationError != nil {
+		return fmt.Errorf("prepare %s folder: %w", selectedWorkspaceFolder.WorkspaceFolderLabel, directoryCreationError)
 	}
 
 	// Translate the platform into the appropriate native file-browser command.
-	bin, args, err := folderLaunchCommand(goruntime.GOOS, chosen.Path)
-	if err != nil {
-		return err
+	launcherBinaryName, commandLineArguments, currentOperationError := folderLaunchCommand(goruntime.GOOS, selectedWorkspaceFolder.WorkspaceFolderPath)
+	if currentOperationError != nil {
+		return currentOperationError
 	}
 
-	// Start asynchronously; FileSync does not need to wait for the external
-	// file manager process to exit.
-	if err := exec.Command(bin, args...).Start(); err != nil {
-		return fmt.Errorf("open %s folder: %w", chosen.Label, err)
+	// Begin asynchronously; FileSync does not need to wait for the external file manager process
+	// to exit.
+	if currentOperationError := exec.Command(launcherBinaryName, commandLineArguments...).Start(); currentOperationError != nil {
+		return fmt.Errorf("open %s folder: %w", selectedWorkspaceFolder.WorkspaceFolderLabel, currentOperationError)
 	}
 
 	return nil
@@ -949,244 +946,246 @@ func (app *App) OpenWorkspaceFolder(folderKey string) error {
 
 // Rabindra Neupane
 // OpenSyncedFilesFolder opens Synced Files in the native file manager.
-func (app *App) OpenSyncedFilesFolder() error {
-	return app.OpenWorkspaceFolder("synced")
+func (fileSyncApp *App) OpenSyncedFilesFolder() error {
+	return fileSyncApp.OpenWorkspaceFolder("synced")
 }
 
 // OpenSyncedFile launches a regular file inside Synced Files using the host OS default application.
-func (app *App) OpenSyncedFile(fileName string) error {
+func (fileSyncApp *App) OpenSyncedFile(workspaceFileName string) error {
 	// Opening is unavailable until Synced Files has been initialized.
-	if app.syncFolderPath == "" {
+	if fileSyncApp.syncFolderPath == "" {
 		return fmt.Errorf("Synced Files is not ready")
 	}
 
-	// Validate and confine the relative path before launching anything externally.
-	cleanRel, err := validateSyncedRelativePath(fileName)
-	if err != nil {
+	// Check and confine the relative path before launching anything externally.
+	normalizedRelativePath, currentOperationError := validateSyncedRelativePath(workspaceFileName)
+	if currentOperationError != nil {
 		return fmt.Errorf("select a valid file name")
 	}
 
 	// Confirm the target exists and is a file rather than a directory.
-	fullPath := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRel))
-	stat, err := os.Stat(fullPath)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", cleanRel, err)
+	absoluteFilePath := filepath.Join(fileSyncApp.syncFolderPath, filepath.FromSlash(normalizedRelativePath))
+	currentFileInfo, currentOperationError := os.Stat(absoluteFilePath)
+	if currentOperationError != nil {
+		return fmt.Errorf("open %s: %w", normalizedRelativePath, currentOperationError)
 	}
-	if stat.IsDir() {
-		return fmt.Errorf("%s is a folder", cleanRel)
+	if currentFileInfo.IsDir() {
+		return fmt.Errorf("%s is a folder", normalizedRelativePath)
 	}
 
 	// Reuse the platform launcher so the host OS opens the file with its default app.
-	bin, args, err := folderLaunchCommand(goruntime.GOOS, fullPath)
-	if err != nil {
-		return err
+	launcherBinaryName, commandLineArguments, currentOperationError := folderLaunchCommand(goruntime.GOOS, absoluteFilePath)
+	if currentOperationError != nil {
+		return currentOperationError
 	}
 
-	if err := exec.Command(bin, args...).Start(); err != nil {
-		return fmt.Errorf("open %s: %w", cleanRel, err)
+	if currentOperationError := exec.Command(launcherBinaryName, commandLineArguments...).Start(); currentOperationError != nil {
+		return fmt.Errorf("open %s: %w", normalizedRelativePath, currentOperationError)
 	}
 
 	return nil
 }
 
 // SaveSyncedFileToComputer exports a workspace file or zipped folder to a user-selected path.
-func (app *App) SaveSyncedFileToComputer(fileName string) (string, error) {
-	// Validate the requested workspace path before constructing the source location.
-	cleanRel, err := validateSyncedRelativePath(fileName)
-	if err != nil {
+func (fileSyncApp *App) SaveSyncedFileToComputer(workspaceFileName string) (string, error) {
+	// Check the requested workspace path before constructing the source location.
+	normalizedRelativePath, currentOperationError := validateSyncedRelativePath(workspaceFileName)
+	if currentOperationError != nil {
 		return "", fmt.Errorf("select a valid file or folder name")
 	}
 
 	// Export requires both the workspace and Wails dialog context to be ready.
-	if app.syncFolderPath == "" || app.ctx == nil {
+	if fileSyncApp.syncFolderPath == "" || fileSyncApp.desktopRuntimeContext == nil {
 		return "", fmt.Errorf("Synced Files is not ready")
 	}
 
 	// Inspect the source and permit only normal files or directories.
-	srcPath := filepath.Join(app.syncFolderPath, filepath.FromSlash(cleanRel))
-	srcStat, err := os.Stat(srcPath)
-	if err != nil {
-		return "", fmt.Errorf("read synced item: %w", err)
+	sourceWorkspacePath := filepath.Join(fileSyncApp.syncFolderPath, filepath.FromSlash(normalizedRelativePath))
+	sourceFileStatus, currentOperationError := os.Stat(sourceWorkspacePath)
+	if currentOperationError != nil {
+		return "", fmt.Errorf("read synced item: %w", currentOperationError)
 	}
-	isDir := srcStat.IsDir()
-	if !isDir && !srcStat.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file or folder", cleanRel)
+	isDirectoryEntry := sourceFileStatus.IsDir()
+	if !isDirectoryEntry && !sourceFileStatus.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file or folder", normalizedRelativePath)
 	}
 
 	// Prefer the user's Downloads directory as a convenient default when it exists.
-	defaultDir := ""
-	if home, homeErr := os.UserHomeDir(); homeErr == nil {
-		dl := filepath.Join(home, "Downloads")
-		if dlStat, dlErr := os.Stat(dl); dlErr == nil && dlStat.IsDir() {
-			defaultDir = dl
+	defaultOutputDirectory := ""
+	if currentHomeDirectory, homeDirectoryError := os.UserHomeDir(); homeDirectoryError == nil {
+		downloadResultData := filepath.Join(currentHomeDirectory, "Downloads")
+		if downloadedFileInfo, downloadRequestError := os.Stat(downloadResultData); downloadRequestError == nil && downloadedFileInfo.IsDir() {
+			defaultOutputDirectory = downloadResultData
 		}
 	}
 
-	// Configure the save dialog differently for files and folders. Directories
+	// ConfigureDeviceRegistryRole the save dialog differently for files and folders. Directories
 	// are exported as ZIP archives because a save dialog selects one destination file.
-	base := filepath.Base(srcPath)
-	opts := runtime.SaveDialogOptions{
+	currentBaseName := filepath.Base(sourceWorkspacePath)
+	certificateVerifyOptions := runtime.SaveDialogOptions{
 		Title:            "Save FileSync file to computer",
-		DefaultDirectory: defaultDir,
-		DefaultFilename:  base,
+		DefaultDirectory: defaultOutputDirectory,
+		DefaultFilename:  currentBaseName,
 	}
-	if isDir {
-		opts.Title = "Save FileSync folder as ZIP"
-		opts.DefaultFilename = base + ".zip"
-		opts.Filters = []runtime.FileFilter{{DisplayName: "ZIP Archive (*.zip)", Pattern: "*.zip"}}
+	if isDirectoryEntry {
+		certificateVerifyOptions.Title = "Save FileSync folder as ZIP"
+		certificateVerifyOptions.DefaultFilename = currentBaseName + ".zip"
+		certificateVerifyOptions.Filters = []runtime.FileFilter{{DisplayName: "ZIP Archive (*.zip)", Pattern: "*.zip"}}
 	}
 
 	// Let the user choose the final destination; an empty path is a normal cancel.
-	destPath, err := runtime.SaveFileDialog(app.ctx, opts)
-	if err != nil {
-		return "", fmt.Errorf("choose save location: %w", err)
+	destinationOutputPath, currentOperationError := runtime.SaveFileDialog(fileSyncApp.desktopRuntimeContext, certificateVerifyOptions)
+	if currentOperationError != nil {
+		return "", fmt.Errorf("choose save location: %w", currentOperationError)
 	}
-	if destPath == "" {
+	if destinationOutputPath == "" {
 		return "", nil
 	}
 
-	// Ensure folder exports retain a .zip extension even if the user omitted it.
-	if isDir && !strings.EqualFold(filepath.Ext(destPath), ".zip") {
-		destPath += ".zip"
+	// Make sure folder exports retain a .zip extension even if the user omitted it.
+	if isDirectoryEntry && !strings.EqualFold(filepath.Ext(destinationOutputPath), ".zip") {
+		destinationOutputPath += ".zip"
 	}
 
 	// Refuse an export destination that resolves to the exact source path. This
 	// avoids replacing a live Synced Files item with its own exported output.
-	absSrc, srcAbsErr := filepath.Abs(srcPath)
-	absDst, dstAbsErr := filepath.Abs(destPath)
-	if srcAbsErr == nil && dstAbsErr == nil && filepath.Clean(absSrc) == filepath.Clean(absDst) {
+	absoluteSourcePath, srcAbsErr := filepath.Abs(sourceWorkspacePath)
+	absoluteDestinationPath, dstAbsErr := filepath.Abs(destinationOutputPath)
+	if srcAbsErr == nil && dstAbsErr == nil && filepath.Clean(absoluteSourcePath) == filepath.Clean(absoluteDestinationPath) {
 		return "", fmt.Errorf("choose a folder outside Synced Files")
 	}
 
 	// Serialize the final read/export with other file processing so the source
 	// remains stable while its bytes are being copied or archived.
-	app.fileProcessingMutex.Lock()
-	defer app.fileProcessingMutex.Unlock()
+	fileSyncApp.fileProcessingMutex.Lock()
+	defer fileSyncApp.fileProcessingMutex.Unlock()
 
 	// Folders are packaged as ZIPs; regular files use an atomic temporary-copy path.
-	if isDir {
-		if err := writeFolderZipToComputer(srcPath, destPath, false); err != nil {
-			return "", err
+	if isDirectoryEntry {
+		if currentOperationError := writeFolderZipToComputer(sourceWorkspacePath, destinationOutputPath, false); currentOperationError != nil {
+			return "", currentOperationError
 		}
-		app.emitSystemLog("info", "Workspace", "Downloaded folder "+cleanRel+" as ZIP")
-		return destPath, nil
+		fileSyncApp.emitSystemLog("info", "Workspace", "Downloaded folder "+normalizedRelativePath+" as ZIP")
+		return destinationOutputPath, nil
 	}
 
-	if err := copyFileToComputer(srcPath, destPath, srcStat.Mode()); err != nil {
-		return "", err
+	// Copy the selected regular file to the user's destination with its source permissions.
+	if currentOperationError := copyFileToComputer(sourceWorkspacePath, destinationOutputPath, sourceFileStatus.Mode()); currentOperationError != nil {
+		return "", currentOperationError
 	}
 
-	app.emitSystemLog("info", "Workspace", "Downloaded "+cleanRel+" to the computer")
-	return destPath, nil
+	fileSyncApp.emitSystemLog("info", "Workspace", "Downloaded "+normalizedRelativePath+" to the computer")
+	return destinationOutputPath, nil
 }
 
-// writeFolderZipToComputer writes a complete ZIP before publishing it.
-func writeFolderZipToComputer(sourceDir string, destinationZipPath string, requireAllEntries bool) error {
+// writeFolderZipToComputer saves a complete ZIP before publishing it.
+func writeFolderZipToComputer(sourceDirectoryPath string, destinationZipPath string, requireAllEntries bool) error {
 	// Stage in the destination directory so the final rename stays on the same
 	// filesystem and can publish the completed archive atomically.
-	destinationDirectory := filepath.Dir(destinationZipPath)
+	outputDestinationDirectory := filepath.Dir(destinationZipPath)
 
-	// Stage the ZIP in a temporary file before exposing the download.
-	temporaryFile, temporaryFileError := os.CreateTemp(destinationDirectory, ".filesync-zip-*")
+	// Write the ZIP under a temporary name while entries are still being added.
+	temporaryOutputFile, temporaryFileError := os.CreateTemp(outputDestinationDirectory, ".filesync-zip-*")
 	if temporaryFileError != nil {
 		return temporaryFileError
 	}
 
-	temporaryPath := temporaryFile.Name()
-	defer os.Remove(temporaryPath)
+	temporaryOutputPath := temporaryOutputFile.Name()
+	// Register cleanup for the staging path so an early return discards the temporary output.
+	defer os.Remove(temporaryOutputPath)
 
 	// Keep the selected directory as the ZIP's top-level folder rather than
 	// flattening all descendants into the archive root.
-	zipWriter := zip.NewWriter(temporaryFile)
-	rootName := filepath.Base(sourceDir)
+	archiveZIPWriter := zip.NewWriter(temporaryOutputFile)
+	extractionRootName := filepath.Base(sourceDirectoryPath)
 
 	// Walk every entry and translate platform-specific paths into slash-based
 	// ZIP entry names.
-	walkErr := filepath.WalkDir(sourceDir, func(walkPath string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
+	directoryWalkError := filepath.WalkDir(sourceDirectoryPath, func(walkedFilePath string, currentDirectoryEntry os.DirEntry, walkedEntryError error) error {
+		if walkedEntryError != nil {
+			return walkedEntryError
 		}
 
 		// Preserve the directory hierarchy relative to sourceDir.
-		relPath, relErr := filepath.Rel(sourceDir, walkPath)
-		if relErr != nil {
-			return relErr
+		workspaceRelativePath, relativePathError := filepath.Rel(sourceDirectoryPath, walkedFilePath)
+		if relativePathError != nil {
+			return relativePathError
 		}
 
-		zipEntryName := rootName
-		if relPath != "." {
-			zipEntryName = filepath.ToSlash(filepath.Join(rootName, relPath))
+		zipEntryName := extractionRootName
+		if workspaceRelativePath != "." {
+			zipEntryName = filepath.ToSlash(filepath.Join(extractionRootName, workspaceRelativePath))
 		}
 
-		// Emit explicit directory entries so empty folders survive the export.
-		if entry.IsDir() {
-			_, headerErr := zipWriter.Create(zipEntryName + "/")
-			return headerErr
+		// Publish explicit directory entries so empty folders survive the export.
+		if currentDirectoryEntry.IsDir() {
+			_, archiveHeaderError := archiveZIPWriter.Create(zipEntryName + "/")
+			return archiveHeaderError
 		}
 
-		if !entry.Type().IsRegular() {
-			// Reject entries the archive cannot restore before removing the folder.
+		if !currentDirectoryEntry.Type().IsRegular() {
+			// Refuse entries the archive cannot restore before removing the folder.
 			if requireAllEntries {
-				return fmt.Errorf("unsupported folder entry %s", relPath)
+				return fmt.Errorf("unsupported folder entry %s", workspaceRelativePath)
 			}
 			return nil
 		}
 
 		// Capture metadata before copying; strict archive mode later compares it
 		// again to detect files that changed during the snapshot.
-		info, infoErr := entry.Info()
-		if infoErr != nil {
-			return infoErr
+		currentFileDetails, fileInfoError := currentDirectoryEntry.Info()
+		if fileInfoError != nil {
+			return fileInfoError
 		}
 
-		// Build a ZIP header from the source metadata and use deflate compression.
-		header, headerErr := zip.FileInfoHeader(info)
-		if headerErr != nil {
-			return headerErr
+		// Assemble a ZIP header from the source metadata and use deflate compression.
+		responseHeaderValues, archiveHeaderError := zip.FileInfoHeader(currentFileDetails)
+		if archiveHeaderError != nil {
+			return archiveHeaderError
 		}
-		header.Name = zipEntryName
-		header.Method = zip.Deflate
+		responseHeaderValues.Name = zipEntryName
+		responseHeaderValues.Method = zip.Deflate
 
-		entryWriter, createErr := zipWriter.CreateHeader(header)
-		if createErr != nil {
-			return createErr
+		zipEntryWriter, fileCreationError := archiveZIPWriter.CreateHeader(responseHeaderValues)
+		if fileCreationError != nil {
+			return fileCreationError
 		}
 
 		// Stream each regular file directly into its ZIP entry.
-		sourceFile, openErr := os.Open(walkPath)
-		if openErr != nil {
-			return openErr
+		sourceFileHandle, fileOpenError := os.Open(walkedFilePath)
+		if fileOpenError != nil {
+			return fileOpenError
 		}
 
 		// In strict mode (used for archival safety), verify the source remained
 		// unchanged in both size and modification time while it was being copied.
-		copiedBytes, copyErr := io.Copy(entryWriter, sourceFile)
-		if copyErr == nil && requireAllEntries {
+		totalCopiedBytes, fileCopyError := io.Copy(zipEntryWriter, sourceFileHandle)
+		if fileCopyError == nil && requireAllEntries {
 			// Keep the original folder if a file changed while the ZIP was being written.
-			latestInfo, statErr := sourceFile.Stat()
-			if statErr != nil {
-				copyErr = statErr
-			} else if copiedBytes != info.Size() || latestInfo.Size() != info.Size() || !latestInfo.ModTime().Equal(info.ModTime()) {
-				copyErr = fmt.Errorf("%s changed during archiving; try again", relPath)
+			latestFileInfo, fileStatusError := sourceFileHandle.Stat()
+			if fileStatusError != nil {
+				fileCopyError = fileStatusError
+			} else if totalCopiedBytes != currentFileDetails.Size() || latestFileInfo.Size() != currentFileDetails.Size() || !latestFileInfo.ModTime().Equal(currentFileDetails.ModTime()) {
+				fileCopyError = fmt.Errorf("%s changed during archiving; try again", workspaceRelativePath)
 			}
 		}
 
-		sourceFile.Close()
-		return copyErr
+		sourceFileHandle.Close()
+		return fileCopyError
 	})
 
 	// Close the ZIP writer first so central-directory metadata is finalized.
-	closeZipErr := zipWriter.Close()
+	closeZipErr := archiveZIPWriter.Close()
 
 	// Strict archive mode also syncs the temporary file to disk before publishing.
-	if walkErr == nil && closeZipErr == nil && requireAllEntries {
-		closeZipErr = temporaryFile.Sync()
+	if directoryWalkError == nil && closeZipErr == nil && requireAllEntries {
+		closeZipErr = temporaryOutputFile.Sync()
 	}
 
 	// Close the underlying file and report errors in walk -> ZIP -> file order.
-	closeFileErr := temporaryFile.Close()
-	if walkErr != nil {
-		return walkErr
+	closeFileErr := temporaryOutputFile.Close()
+	if directoryWalkError != nil {
+		return directoryWalkError
 	}
 	if closeZipErr != nil {
 		return closeZipErr
@@ -1198,82 +1197,87 @@ func writeFolderZipToComputer(sourceDir string, destinationZipPath string, requi
 	// Rename only after the archive is complete, preventing callers from seeing
 	// a partially written ZIP at the final destination.
 	// Publish the completed export after its contents have been written.
-	return os.Rename(temporaryPath, destinationZipPath)
+	return os.Rename(temporaryOutputPath, destinationZipPath)
 }
 
 // Rabindra Neupane
-// copyFileToComputer writes to a sibling temporary file before atomically swapping it into place.
-func copyFileToComputer(sourcePath string, destinationPath string, sourceMode os.FileMode) error {
+// copyFileToComputer saves to a sibling temporary file before atomically swapping it into place.
+func copyFileToComputer(sourceInputPath string, targetDestinationPath string, sourceFileMode os.FileMode) error {
 	// Open the source first; the destination is not touched if reading cannot begin.
-	src, err := os.Open(sourcePath)
-	if err != nil {
-		return err
+	sourceInputFile, inputOpenError := os.Open(sourceInputPath)
+	if inputOpenError != nil {
+		return inputOpenError
 	}
-	defer src.Close()
+	defer sourceInputFile.Close()
 
 	// Stage the new contents beside the destination so the final rename can be
 	// performed within the same filesystem.
-	dstDir := filepath.Dir(destinationPath)
-	tmpFile, err := os.CreateTemp(dstDir, ".filesync-download-*")
-	if err != nil {
-		return err
+	destinationParentFolder := filepath.Dir(targetDestinationPath)
+	temporaryStagingFile, inputOpenError := os.CreateTemp(destinationParentFolder, ".filesync-download-*")
+	if inputOpenError != nil {
+		return inputOpenError
 	}
 
-	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
+	temporaryStagingPath := temporaryStagingFile.Name()
+	// Register cleanup for the staging path so an early return discards the temporary output.
+	defer os.Remove(temporaryStagingPath)
 
 	// Stream the bytes, preserve permission bits, and fully close the temporary
 	// file before it is eligible to replace an existing destination.
-	if _, err := io.Copy(tmpFile, src); err != nil {
-		tmpFile.Close()
-		return err
+	if _, streamCopyError := io.Copy(temporaryStagingFile, sourceInputFile); streamCopyError != nil {
+		temporaryStagingFile.Close()
+		return streamCopyError
 	}
-	if err := tmpFile.Chmod(sourceMode.Perm()); err != nil {
-		tmpFile.Close()
-		return err
+	if filePermissionError := temporaryStagingFile.Chmod(sourceFileMode.Perm()); filePermissionError != nil {
+		temporaryStagingFile.Close()
+		return filePermissionError
 	}
-	if err := tmpFile.Close(); err != nil {
-		return err
+	// Check for a close error here because it can surface a failure completing the output.
+	if resourceCloseError := temporaryStagingFile.Close(); resourceCloseError != nil {
+		return resourceCloseError
 	}
 
-	// If the destination already exists, move it aside temporarily instead of
-	// deleting it. This provides a rollback copy if publishing the new file fails.
-	priorBackup := ""
-	if dstStat, statErr := os.Stat(destinationPath); statErr == nil {
-		if dstStat.IsDir() {
+	// If the destination is already present, move it aside temporarily instead of deleting it.
+	// This provides a rollback copy if publishing the new file fails.
+	previousFileBackup := ""
+	if destinationFileStatus, fileStatusError := os.Stat(targetDestinationPath); fileStatusError == nil {
+		if destinationFileStatus.IsDir() {
 			return fmt.Errorf("choose a file name, not a folder")
 		}
 
-		// Create a unique sibling name, remove the placeholder, then rename the
-		// existing destination into that backup path.
-		backupTmp, err := os.CreateTemp(dstDir, ".filesync-backup-*")
-		if err != nil {
-			return err
+		// Set up a unique sibling name, remove the placeholder, then rename the existing
+		// destination into that backup path.
+		temporaryBackupFile, stagingFileCreationError := os.CreateTemp(destinationParentFolder, ".filesync-backup-*")
+		if stagingFileCreationError != nil {
+			return stagingFileCreationError
 		}
-		priorBackup = backupTmp.Name()
-		if err := backupTmp.Close(); err != nil {
-			return err
+		previousFileBackup = temporaryBackupFile.Name()
+		// Check for a close error here because it can surface a failure completing the output.
+		if resourceCloseError := temporaryBackupFile.Close(); resourceCloseError != nil {
+			return resourceCloseError
 		}
-		if err := os.Remove(priorBackup); err != nil {
-			return err
+		if fileRemovalError := os.Remove(previousFileBackup); fileRemovalError != nil {
+			return fileRemovalError
 		}
-		if err := os.Rename(destinationPath, priorBackup); err != nil {
-			return err
+		// Check the rename before proceeding so the caller can react if the destination was never
+		// installed.
+		if fileRenameError := os.Rename(targetDestinationPath, previousFileBackup); fileRenameError != nil {
+			return fileRenameError
 		}
-		defer os.Remove(priorBackup)
+		defer os.Remove(previousFileBackup)
 
 		// Surface stat errors other than a normal missing destination.
-	} else if !os.IsNotExist(statErr) {
-		return statErr
+	} else if !os.IsNotExist(fileStatusError) {
+		return fileStatusError
 	}
 
-	// Publish the completed temporary file atomically. If the rename fails,
-	// restore the previous destination from its backup before returning.
-	if err := os.Rename(tmpPath, destinationPath); err != nil {
-		if priorBackup != "" {
-			_ = os.Rename(priorBackup, destinationPath)
+	// Publish the completed temporary file atomically. If the rename fails, restore the prior
+	// destination from its backup before returning.
+	if fileRenameError := os.Rename(temporaryStagingPath, targetDestinationPath); fileRenameError != nil {
+		if previousFileBackup != "" {
+			_ = os.Rename(previousFileBackup, targetDestinationPath)
 		}
-		return err
+		return fileRenameError
 	}
 
 	// Success leaves the new file at destinationPath; deferred cleanup removes

@@ -1,4 +1,8 @@
 // Author: Rabindra Neupane
+//
+// The coordinator maintains locations for reported chunk hashes. Authorized peers can use this
+// inventory to locate other devices that have bytes needed for reconstruction.
+
 package network
 
 import (
@@ -19,180 +23,182 @@ import (
 )
 
 // Rabindra Neupane
-// ChunkFileIndex keeps an in-memory map from SHA-256 hash to chunk file path so downloads skip disk scans.
+// ChunkFileIndex retains an in-memory map from SHA-256 hash to chunk file path so downloads skip
+// disk scans.
 type ChunkFileIndex struct {
-	indexMutex sync.RWMutex
-	root       string
-	paths      map[string]string
+	chunkPathIndexMutex sync.RWMutex
+	chunkCacheRoot      string
+	chunkPathsByDigest  map[string]string
 }
 
 // Rabindra Neupane
-// NewChunkFileIndex creates the chunk index and loads existing accepted chunks.
+// NewChunkFileIndex sets up the chunk index and loads existing accepted chunks.
 func NewChunkFileIndex(acceptedChunkRoot string) *ChunkFileIndex {
 	// Load existing paths for callers that need the cache immediately.
-	chunkIndex := NewEmptyChunkFileIndex(acceptedChunkRoot)
-	chunkIndex.Warm(context.Background())
-	return chunkIndex
+	requestedChunkIndex := NewEmptyChunkFileIndex(acceptedChunkRoot)
+	requestedChunkIndex.WarmChunkFileIndex(context.Background())
+	return requestedChunkIndex
 }
 
-// NewEmptyChunkFileIndex creates an index without reading the cache from disk.
+// NewEmptyChunkFileIndex sets up an index without reading the cache from disk.
 func NewEmptyChunkFileIndex(acceptedChunkRoot string) *ChunkFileIndex {
-	// Normalize the cache root so new chunks can be indexed immediately.
+	// Standardize the cache root so new chunks can be indexed immediately.
 	return &ChunkFileIndex{
-		root:  filepath.Clean(acceptedChunkRoot),
-		paths: make(map[string]string),
+		chunkCacheRoot:     filepath.Clean(acceptedChunkRoot),
+		chunkPathsByDigest: make(map[string]string),
 	}
 }
 
-// isSafeAcceptedPath verifies that a path stays inside the accepted File Chunks folder and outside .transfers.
-func (chunkIndex *ChunkFileIndex) isSafeAcceptedPath(candidatePath string) (string, bool) {
-	// Reject empty candidates and indexes without a configured cache root.
-	if chunkIndex == nil || chunkIndex.root == "" || candidatePath == "" {
+// isSafeAcceptedPath confirms that a path stays inside the accepted File Chunks folder and outside
+// .transfers.
+func (requestedChunkIndex *ChunkFileIndex) isSafeAcceptedPath(candidateEntryPath string) (string, bool) {
+	// Refuse empty candidates and indexes without a configured cache root.
+	if requestedChunkIndex == nil || requestedChunkIndex.chunkCacheRoot == "" || candidateEntryPath == "" {
 		return "", false
 	}
-	cleanPath := filepath.Clean(candidatePath)
-	relativePath, relativePathError := filepath.Rel(chunkIndex.root, cleanPath)
-	if relativePathError != nil || relativePath == "." || strings.HasPrefix(relativePath, "..") {
+	validatedRelativePath := filepath.Clean(candidateEntryPath)
+	relativeWorkspacePath, relativePathError := filepath.Rel(requestedChunkIndex.chunkCacheRoot, validatedRelativePath)
+	if relativePathError != nil || relativeWorkspacePath == "." || strings.HasPrefix(relativeWorkspacePath, "..") {
 		return "", false
 	}
-	pathParts := strings.Split(relativePath, string(filepath.Separator))
-	if len(pathParts) < 2 || pathParts[0] == ".transfers" {
+	relativePathParts := strings.Split(relativeWorkspacePath, string(filepath.Separator))
+	if len(relativePathParts) < 2 || relativePathParts[0] == ".transfers" {
 		return "", false
 	}
-	return cleanPath, true
+	return validatedRelativePath, true
 }
 
 // Rabindra Neupane
-// Warm scans existing accepted chunk folders once at startup to populate the index.
-func (chunkIndex *ChunkFileIndex) Warm(ctx context.Context) {
+// WarmChunkFileIndex searches existing accepted chunk folders once during startup to populate the index.
+func (requestedChunkIndex *ChunkFileIndex) WarmChunkFileIndex(operationRequestContext context.Context) {
 	// Avoid starting a scan after the application shuts down.
-	if chunkIndex == nil || chunkIndex.root == "" || ctx.Err() != nil {
+	if requestedChunkIndex == nil || requestedChunkIndex.chunkCacheRoot == "" || operationRequestContext.Err() != nil {
 		return
 	}
-	fileFolders, rootReadError := os.ReadDir(chunkIndex.root)
+	cachedFileFolders, rootReadError := os.ReadDir(requestedChunkIndex.chunkCacheRoot)
 	if rootReadError != nil {
 		return
 	}
-	discoveredPaths := make(map[string]string)
+	discoveredChunkPaths := make(map[string]string)
 	// Scan published cache folders and skip temporary transfers.
-	for _, folder := range fileFolders {
-		if !folder.IsDir() || folder.Name() == ".transfers" {
+	for _, currentWorkspaceFolder := range cachedFileFolders {
+		if !currentWorkspaceFolder.IsDir() || currentWorkspaceFolder.Name() == ".transfers" {
 			continue
 		}
-		folderPath := filepath.Join(chunkIndex.root, folder.Name())
-		chunkEntries, folderReadError := os.ReadDir(folderPath)
+		workspaceFolderPath := filepath.Join(requestedChunkIndex.chunkCacheRoot, currentWorkspaceFolder.Name())
+		cachedChunkEntries, folderReadError := os.ReadDir(workspaceFolderPath)
 		if folderReadError != nil {
 			continue
 		}
-		for _, entry := range chunkEntries {
+		for _, currentDirectoryEntry := range cachedChunkEntries {
 			// Stop between reads when FileSync shuts down.
-			if ctx.Err() != nil {
+			if operationRequestContext.Err() != nil {
 				return
 			}
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".chunk") {
+			if currentDirectoryEntry.IsDir() || !strings.HasSuffix(currentDirectoryEntry.Name(), ".chunk") {
 				continue
 			}
-			chunkPath := filepath.Join(folderPath, entry.Name())
-			chunkData, chunkReadError := readBoundedChunkFile(chunkPath)
+			cachedChunkPath := filepath.Join(workspaceFolderPath, currentDirectoryEntry.Name())
+			currentChunkBytes, chunkReadError := readBoundedChunkFile(cachedChunkPath)
 			if chunkReadError != nil {
 				continue
 			}
-			chunkHashBytes := sha256.Sum256(chunkData)
-			discoveredPaths[hex.EncodeToString(chunkHashBytes[:])] = chunkPath
+			chunkHashBytes := sha256.Sum256(currentChunkBytes)
+			discoveredChunkPaths[hex.EncodeToString(chunkHashBytes[:])] = cachedChunkPath
 		}
 	}
-	chunkIndex.indexMutex.Lock()
+	requestedChunkIndex.chunkPathIndexMutex.Lock()
 	// Keep paths recorded by a transfer while the old cache was being scanned.
-	for chunkHash, chunkPath := range discoveredPaths {
-		if _, exists := chunkIndex.paths[chunkHash]; !exists {
-			chunkIndex.paths[chunkHash] = chunkPath
+	for expectedChunkDigest, cachedChunkPath := range discoveredChunkPaths {
+		if _, doesRecordExist := requestedChunkIndex.chunkPathsByDigest[expectedChunkDigest]; !doesRecordExist {
+			requestedChunkIndex.chunkPathsByDigest[expectedChunkDigest] = cachedChunkPath
 		}
 	}
-	chunkIndex.indexMutex.Unlock()
+	requestedChunkIndex.chunkPathIndexMutex.Unlock()
 }
 
 // Rabindra Neupane
-// Add records the disk path for one verified chunk hash.
-func (chunkIndex *ChunkFileIndex) Add(chunkHash, filePath string) {
-	// Validate the hash before adding its path to the index.
-	if chunkIndex == nil || !validLocationHash(chunkHash) {
+// AddChunkFileLocation stores the disk path for one verified chunk hash.
+func (requestedChunkIndex *ChunkFileIndex) AddChunkFileLocation(expectedChunkDigest, targetFilePath string) {
+	// Check the hash before adding its path to the index.
+	if requestedChunkIndex == nil || !validLocationHash(expectedChunkDigest) {
 		return
 	}
-	safePath, pathAllowed := chunkIndex.isSafeAcceptedPath(filePath)
-	if !pathAllowed {
+	validatedOutputPath, isPathAllowed := requestedChunkIndex.isSafeAcceptedPath(targetFilePath)
+	if !isPathAllowed {
 		return
 	}
-	chunkIndex.indexMutex.Lock()
-	chunkIndex.paths[chunkHash] = safePath
-	chunkIndex.indexMutex.Unlock()
+	requestedChunkIndex.chunkPathIndexMutex.Lock()
+	requestedChunkIndex.chunkPathsByDigest[expectedChunkDigest] = validatedOutputPath
+	requestedChunkIndex.chunkPathIndexMutex.Unlock()
 }
 
 // Rabindra Neupane
-// RemovePath removes any index entry pointing to filePath.
-func (chunkIndex *ChunkFileIndex) RemovePath(filePath string) {
-	if chunkIndex == nil || filePath == "" {
+// RemoveIndexedChunkPath removes any index entry pointing to filePath.
+func (requestedChunkIndex *ChunkFileIndex) RemoveIndexedChunkPath(targetFilePath string) {
+	if requestedChunkIndex == nil || targetFilePath == "" {
 		return
 	}
-	cleanTarget := filepath.Clean(filePath)
-	chunkIndex.indexMutex.Lock()
+	validatedTargetPath := filepath.Clean(targetFilePath)
+	requestedChunkIndex.chunkPathIndexMutex.Lock()
 	// Remove every hash entry that points at the file being removed.
-	for chunkHash, storedPath := range chunkIndex.paths {
-		if storedPath == cleanTarget {
-			delete(chunkIndex.paths, chunkHash)
+	for expectedChunkDigest, storedChunkPath := range requestedChunkIndex.chunkPathsByDigest {
+		if storedChunkPath == validatedTargetPath {
+			delete(requestedChunkIndex.chunkPathsByDigest, expectedChunkDigest)
 		}
 	}
-	chunkIndex.indexMutex.Unlock()
+	requestedChunkIndex.chunkPathIndexMutex.Unlock()
 }
 
 // Rabindra Neupane
-// RemoveDir removes all indexed chunk paths stored inside directoryPath.
-func (chunkIndex *ChunkFileIndex) RemoveDir(directoryPath string) {
+// RemoveIndexedChunkDirectory removes all indexed chunk paths stored inside directoryPath.
+func (requestedChunkIndex *ChunkFileIndex) RemoveIndexedChunkDirectory(absoluteDirectoryPath string) {
 	// Skip directory removal when the index or target is unavailable.
-	if chunkIndex == nil || directoryPath == "" {
+	if requestedChunkIndex == nil || absoluteDirectoryPath == "" {
 		return
 	}
-	cleanDirectory := filepath.Clean(directoryPath)
-	directoryPrefix := cleanDirectory + string(filepath.Separator)
-	chunkIndex.indexMutex.Lock()
-	for chunkHash, storedPath := range chunkIndex.paths {
-		if storedPath == cleanDirectory || strings.HasPrefix(storedPath, directoryPrefix) {
-			delete(chunkIndex.paths, chunkHash)
+	validatedDirectoryPath := filepath.Clean(absoluteDirectoryPath)
+	managedDirectoryPrefix := validatedDirectoryPath + string(filepath.Separator)
+	requestedChunkIndex.chunkPathIndexMutex.Lock()
+	for expectedChunkDigest, storedChunkPath := range requestedChunkIndex.chunkPathsByDigest {
+		if storedChunkPath == validatedDirectoryPath || strings.HasPrefix(storedChunkPath, managedDirectoryPrefix) {
+			delete(requestedChunkIndex.chunkPathsByDigest, expectedChunkDigest)
 		}
 	}
-	chunkIndex.indexMutex.Unlock()
+	requestedChunkIndex.chunkPathIndexMutex.Unlock()
 }
 
 // Rabindra Neupane
-// Lookup returns the saved file path for a chunk hash if it is indexed.
-func (chunkIndex *ChunkFileIndex) Lookup(chunkHash string) (string, bool) {
-	// Check the supplied hash before looking up its cached path.
-	if chunkIndex == nil || !validLocationHash(chunkHash) {
+// LookupCachedChunkFile reports the saved file path for a chunk hash if it is indexed.
+func (requestedChunkIndex *ChunkFileIndex) LookupCachedChunkFile(expectedChunkDigest string) (string, bool) {
+	// Inspect the supplied hash before looking up its cached path.
+	if requestedChunkIndex == nil || !validLocationHash(expectedChunkDigest) {
 		return "", false
 	}
-	chunkIndex.indexMutex.RLock()
-	storedPath, found := chunkIndex.paths[chunkHash]
-	chunkIndex.indexMutex.RUnlock()
-	return storedPath, found
+	requestedChunkIndex.chunkPathIndexMutex.RLock()
+	storedChunkPath, wasMatchingEntryFound := requestedChunkIndex.chunkPathsByDigest[expectedChunkDigest]
+	requestedChunkIndex.chunkPathIndexMutex.RUnlock()
+	return storedChunkPath, wasMatchingEntryFound
 }
 
 // Rabindra Neupane
-// sqliteChunkLocationStore keeps the coordinator's device-to-chunk inventory
-// in the same persistent database as device registration.
+// sqliteChunkLocationStore retains the coordinator's device-to-chunk inventory in the same
+// persistent database as device registration.
 type sqliteChunkLocationStore struct {
-	database *sql.DB
+	chunkLocationDatabase *sql.DB
 }
 
 // Rabindra Neupane
-// newSQLiteChunkLocationStore creates the persistent inventory table and its
-// hash index before chunk-location requests are accepted.
-func newSQLiteChunkLocationStore(database *sql.DB) (*sqliteChunkLocationStore, error) {
-	// Reject startup without the shared FileSync database.
-	if database == nil {
+// newSQLiteChunkLocationStore sets up the persistent inventory table and its hash index before
+// chunk-location requests are accepted.
+func newSQLiteChunkLocationStore(syncMetadataDatabase *sql.DB) (*sqliteChunkLocationStore, error) {
+	// Refuse startup without the shared FileSync database.
+	if syncMetadataDatabase == nil {
 		return nil, fmt.Errorf("chunk-location database is unavailable")
 	}
 
-	// Create one unique device-and-hash row for every reported chunk location.
-	if _, tableCreationError := database.Exec(`CREATE TABLE IF NOT EXISTS chunk_locations (
+	// Set up one unique device-and-hash row for every reported chunk location.
+	if _, tableCreationError := syncMetadataDatabase.Exec(`CREATE TABLE IF NOT EXISTS chunk_locations (
 		device_id TEXT NOT NULL,
 		chunk_hash TEXT NOT NULL,
 		PRIMARY KEY (device_id, chunk_hash)
@@ -201,63 +207,67 @@ func newSQLiteChunkLocationStore(database *sql.DB) (*sqliteChunkLocationStore, e
 	}
 
 	// Index hash lookups because reconstruction searches by chunk hash.
-	if _, indexCreationError := database.Exec(`CREATE INDEX IF NOT EXISTS idx_chunk_locations_hash
+	if _, indexCreationError := syncMetadataDatabase.Exec(`CREATE INDEX IF NOT EXISTS idx_chunk_locations_hash
 		ON chunk_locations(chunk_hash)`); indexCreationError != nil {
 		return nil, fmt.Errorf("create chunk-location index: %w", indexCreationError)
 	}
 
 	// Return the ready persistent store.
-	return &sqliteChunkLocationStore{database: database}, nil
+	return &sqliteChunkLocationStore{chunkLocationDatabase: syncMetadataDatabase}, nil
 }
 
 // Rabindra Neupane
 // ReplaceDeviceChunks atomically replaces one device's complete inventory.
-func (store *sqliteChunkLocationStore) ReplaceDeviceChunks(requestContext context.Context, deviceID string, chunkHashes []string) error {
-	// Start one transaction so readers never observe a partially replaced list.
-	databaseTransaction, transactionStartError := store.database.BeginTx(requestContext, nil)
+func (chunkInventoryStore *sqliteChunkLocationStore) ReplaceDeviceChunks(peerRequestContext context.Context, registeredDeviceID string, orderedChunkDigests []string) error {
+	// Begin one transaction so readers never observe a partially replaced list.
+	chunkInventoryTransaction, transactionStartError := chunkInventoryStore.chunkLocationDatabase.BeginTx(peerRequestContext, nil)
 	if transactionStartError != nil {
 		return transactionStartError
 	}
-	defer databaseTransaction.Rollback()
+	// An early return leaves this transaction uncommitted, so release it and discard any pending
+	// changes.
+	defer chunkInventoryTransaction.Rollback()
 
 	// Remove locations the device no longer reports.
-	if _, inventoryDeletionError := databaseTransaction.ExecContext(requestContext, "DELETE FROM chunk_locations WHERE device_id=?", deviceID); inventoryDeletionError != nil {
+	if _, inventoryDeletionError := chunkInventoryTransaction.ExecContext(peerRequestContext, "DELETE FROM chunk_locations WHERE device_id=?", registeredDeviceID); inventoryDeletionError != nil {
 		return inventoryDeletionError
 	}
 
 	// Insert every verified unique hash from the replacement inventory.
-	for _, chunkHash := range chunkHashes {
-		if _, inventoryInsertError := databaseTransaction.ExecContext(requestContext,
-			"INSERT INTO chunk_locations(device_id,chunk_hash) VALUES(?,?)", deviceID, chunkHash); inventoryInsertError != nil {
+	for _, expectedChunkDigest := range orderedChunkDigests {
+		if _, inventoryInsertError := chunkInventoryTransaction.ExecContext(peerRequestContext,
+			"INSERT INTO chunk_locations(device_id,chunk_hash) VALUES(?,?)", registeredDeviceID, expectedChunkDigest); inventoryInsertError != nil {
 			return inventoryInsertError
 		}
 	}
 
 	// Publish the replacement only after every row is stored.
-	return databaseTransaction.Commit()
+	return chunkInventoryTransaction.Commit()
 }
 
 // Rabindra Neupane
-// DeviceIDsForChunk returns each device that most recently reported the hash.
-func (store *sqliteChunkLocationStore) DeviceIDsForChunk(requestContext context.Context, chunkHash string) ([]string, error) {
+// DeviceIDsForChunk reports each device that most recently reported the hash.
+func (chunkInventoryStore *sqliteChunkLocationStore) DeviceIDsForChunk(peerRequestContext context.Context, expectedChunkDigest string) ([]string, error) {
 	// Read matching device IDs in stable order for predictable peer selection.
-	locationRows, locationQueryError := store.database.QueryContext(requestContext,
-		"SELECT device_id FROM chunk_locations WHERE chunk_hash=? ORDER BY device_id", chunkHash)
+	chunkLocationRows, locationQueryError := chunkInventoryStore.chunkLocationDatabase.QueryContext(peerRequestContext,
+		"SELECT device_id FROM chunk_locations WHERE chunk_hash=? ORDER BY device_id", expectedChunkDigest)
 	if locationQueryError != nil {
 		return nil, locationQueryError
 	}
-	defer locationRows.Close()
+	defer chunkLocationRows.Close()
 
-	// Collect every matching registered-device identity.
+	// Gather every matching registered-device identity.
 	deviceIDs := make([]string, 0)
-	for locationRows.Next() {
-		var deviceID string
-		if deviceIDReadingError := locationRows.Scan(&deviceID); deviceIDReadingError != nil {
+	for chunkLocationRows.Next() {
+		var registeredDeviceID string
+		if deviceIDReadingError := chunkLocationRows.Scan(&registeredDeviceID); deviceIDReadingError != nil {
 			return nil, deviceIDReadingError
 		}
-		deviceIDs = append(deviceIDs, deviceID)
+		deviceIDs = append(deviceIDs, registeredDeviceID)
 	}
-	if locationRowsError := locationRows.Err(); locationRowsError != nil {
+	// Check the context before starting the next unit of work so cancellation can end the
+	// operation.
+	if locationRowsError := chunkLocationRows.Err(); locationRowsError != nil {
 		return nil, locationRowsError
 	}
 	return deviceIDs, nil
@@ -277,410 +287,410 @@ var chunkRetrievalHTTPClient = &http.Client{
 }
 
 // Rabindra Neupane
-// validLocationHash checks that a chunk hash is a lowercase SHA-256 value.
-func validLocationHash(hash string) bool {
+// validLocationHash examines that a chunk hash is a lowercase SHA-256 value.
+func validLocationHash(currentContentDigest string) bool {
 	// Decode the value and require exactly 32 lowercase SHA-256 bytes.
-	decodedHash, chunkHashDecodingError := hex.DecodeString(hash)
-	return chunkHashDecodingError == nil && len(decodedHash) == 32 && hash == strings.ToLower(hash)
+	decodedChunkDigest, chunkHashDecodingError := hex.DecodeString(currentContentDigest)
+	return chunkHashDecodingError == nil && len(decodedChunkDigest) == 32 && currentContentDigest == strings.ToLower(currentContentDigest)
 }
 
 // Rabindra Neupane
-// ReportChunks replaces this device's chunk inventory on the coordinator.
+// ReportCachedChunkInventory replaces this device's chunk inventory on the coordinator.
 // An empty slice clears locations that the device no longer stores.
-func (registry *DeviceRegistry) ReportChunks(requestContext context.Context, chunkHashes []string) error {
+func (localDeviceRegistry *DeviceRegistry) ReportCachedChunkInventory(peerRequestContext context.Context, orderedChunkDigests []string) error {
 	// Read the current identity and coordinator selection.
-	registrationStatus := registry.Status()
-	if !registrationStatus.Registered || registrationStatus.DeviceID == "" {
+	currentRegistrationStatus := localDeviceRegistry.GetDeviceRegistrationState()
+	if !currentRegistrationStatus.IsDeviceRegistered || currentRegistrationStatus.LocalDeviceID == "" {
 		return fmt.Errorf("register this device before reporting chunks")
 	}
 
-	// Validate and deduplicate hashes before sending or saving the inventory.
-	uniqueChunkHashes := make([]string, 0, len(chunkHashes))
-	seenChunkHashes := make(map[string]bool, len(chunkHashes))
-	for _, chunkHash := range chunkHashes {
-		if !validLocationHash(chunkHash) {
+	// Check and deduplicate hashes before sending or saving the inventory.
+	uniqueChunkHashes := make([]string, 0, len(orderedChunkDigests))
+	seenChunkHashes := make(map[string]bool, len(orderedChunkDigests))
+	for _, expectedChunkDigest := range orderedChunkDigests {
+		if !validLocationHash(expectedChunkDigest) {
 			return fmt.Errorf("chunk hashes must be lowercase SHA-256 hexadecimal strings")
 		}
-		if !seenChunkHashes[chunkHash] {
-			uniqueChunkHashes = append(uniqueChunkHashes, chunkHash)
-			seenChunkHashes[chunkHash] = true
+		if !seenChunkHashes[expectedChunkDigest] {
+			uniqueChunkHashes = append(uniqueChunkHashes, expectedChunkDigest)
+			seenChunkHashes[expectedChunkDigest] = true
 		}
 	}
 
-	// Update coordinator storage directly when this device owns the registry.
-	if registrationStatus.Coordinator {
-		registry.mutex.Lock()
-		chunkStore := registry.chunkLocations
-		registry.mutex.Unlock()
-		if chunkStore == nil {
+	// Refresh coordinator storage directly when this device owns the registry.
+	if currentRegistrationStatus.IsCoordinatorDevice {
+		localDeviceRegistry.registryStateMutex.Lock()
+		chunkLocationStore := localDeviceRegistry.chunkLocationStore
+		localDeviceRegistry.registryStateMutex.Unlock()
+		if chunkLocationStore == nil {
 			return fmt.Errorf("coordinator chunk-location storage is not connected")
 		}
-		return chunkStore.ReplaceDeviceChunks(requestContext, registrationStatus.DeviceID, uniqueChunkHashes)
+		return chunkLocationStore.ReplaceDeviceChunks(peerRequestContext, currentRegistrationStatus.LocalDeviceID, uniqueChunkHashes)
 	}
 
-	// Send the complete inventory to the selected coordinator.
-	report := ChunkReport{DeviceID: registrationStatus.DeviceID, ChunkHashes: uniqueChunkHashes}
-	var result struct {
-		Accepted   bool `json:"accepted"`
-		ChunkCount int  `json:"chunkCount"`
+	// Transmit the complete inventory to the selected coordinator.
+	chunkInventoryReport := ChunkReport{ReportingDeviceID: currentRegistrationStatus.LocalDeviceID, ReportedChunkDigests: uniqueChunkHashes}
+	var inventoryReportResult struct {
+		WasReportAccepted  bool `json:"accepted"`
+		ReportedChunkCount int  `json:"chunkCount"`
 	}
-	if chunkReportError := registry.registryRequest(requestContext, registrationStatus.CoordinatorAddress, "/chunks/report", report, &result); chunkReportError != nil {
+	if chunkReportError := localDeviceRegistry.sendDeviceRegistryRequest(peerRequestContext, currentRegistrationStatus.ConfiguredCoordinatorAddress, "/chunks/report", chunkInventoryReport, &inventoryReportResult); chunkReportError != nil {
 		return chunkReportError
 	}
-	if !result.Accepted || result.ChunkCount != len(uniqueChunkHashes) {
+	if !inventoryReportResult.WasReportAccepted || inventoryReportResult.ReportedChunkCount != len(uniqueChunkHashes) {
 		return fmt.Errorf("coordinator did not accept the complete chunk inventory")
 	}
 	return nil
 }
 
 // Rabindra Neupane
-// LocateChunk returns online registered devices that report a verified chunk.
-func (registry *DeviceRegistry) LocateChunk(requestContext context.Context, chunkHash string) ([]Device, error) {
-	// Validate the requested hash before querying local or remote storage.
-	if !validLocationHash(chunkHash) {
+// LocatePeerChunkSources reports online registered devices that report a verified chunk.
+func (localDeviceRegistry *DeviceRegistry) LocatePeerChunkSources(peerRequestContext context.Context, expectedChunkDigest string) ([]Device, error) {
+	// Check the requested hash before querying local or remote storage.
+	if !validLocationHash(expectedChunkDigest) {
 		return nil, fmt.Errorf("provide a lowercase SHA-256 hash")
 	}
-	registrationStatus := registry.Status()
-	if !registrationStatus.Registered || registrationStatus.DeviceID == "" {
+	currentRegistrationStatus := localDeviceRegistry.GetDeviceRegistrationState()
+	if !currentRegistrationStatus.IsDeviceRegistered || currentRegistrationStatus.LocalDeviceID == "" {
 		return nil, fmt.Errorf("register this device before locating chunks")
 	}
 
 	// Query coordinator storage directly when this device owns the registry.
-	if registrationStatus.Coordinator {
-		registry.mutex.Lock()
-		chunkStore := registry.chunkLocations
-		registry.mutex.Unlock()
-		if chunkStore == nil {
+	if currentRegistrationStatus.IsCoordinatorDevice {
+		localDeviceRegistry.registryStateMutex.Lock()
+		chunkLocationStore := localDeviceRegistry.chunkLocationStore
+		localDeviceRegistry.registryStateMutex.Unlock()
+		if chunkLocationStore == nil {
 			return nil, fmt.Errorf("coordinator chunk-location storage is not connected")
 		}
-		deviceIDs, chunkLocationQueryError := chunkStore.DeviceIDsForChunk(requestContext, chunkHash)
+		deviceIDs, chunkLocationQueryError := chunkLocationStore.DeviceIDsForChunk(peerRequestContext, expectedChunkDigest)
 		if chunkLocationQueryError != nil {
 			return nil, chunkLocationQueryError
 		}
-		registeredDevices, deviceRegistryReadingError := registry.readRegistry(requestContext)
+		coordinatorRegisteredDevices, deviceRegistryReadingError := localDeviceRegistry.readDeviceRegistryRows(peerRequestContext)
 		if deviceRegistryReadingError != nil {
 			return nil, deviceRegistryReadingError
 		}
 		devicesHoldingChunk := make(map[string]bool, len(deviceIDs))
-		for _, deviceID := range deviceIDs {
-			devicesHoldingChunk[deviceID] = true
+		for _, registeredDeviceID := range deviceIDs {
+			devicesHoldingChunk[registeredDeviceID] = true
 		}
-		locations := make([]Device, 0)
-		for _, registeredDevice := range registeredDevices {
-			if registeredDevice.DeviceOnline && devicesHoldingChunk[registeredDevice.DeviceID] {
-				locations = append(locations, registeredDevice)
+		peerChunkLocations := make([]Device, 0)
+		for _, currentRegisteredDevice := range coordinatorRegisteredDevices {
+			if currentRegisteredDevice.IsPeerOnline && devicesHoldingChunk[currentRegisteredDevice.PeerDeviceID] {
+				peerChunkLocations = append(peerChunkLocations, currentRegisteredDevice)
 			}
 		}
-		return locations, nil
+		return peerChunkLocations, nil
 	}
 
 	// Ask the selected coordinator for currently available chunk sources.
-	var locations ChunkLocations
-	requestPath := "/chunks/locations?hash=" + chunkHash
-	if chunkLocationRequestError := registry.registryRequest(requestContext, registrationStatus.CoordinatorAddress, requestPath, nil, &locations); chunkLocationRequestError != nil {
+	var peerChunkLocations ChunkLocations
+	requestEndpointPath := "/chunks/locations?hash=" + expectedChunkDigest
+	if chunkLocationRequestError := localDeviceRegistry.sendDeviceRegistryRequest(peerRequestContext, currentRegistrationStatus.ConfiguredCoordinatorAddress, requestEndpointPath, nil, &peerChunkLocations); chunkLocationRequestError != nil {
 		return nil, chunkLocationRequestError
 	}
-	if locations.ChunkHash != chunkHash {
+	if peerChunkLocations.RequestedChunkDigest != expectedChunkDigest {
 		return nil, fmt.Errorf("coordinator returned locations for a different chunk")
 	}
-	if locations.Devices == nil {
-		locations.Devices = make([]Device, 0)
+	if peerChunkLocations.AvailableChunkPeers == nil {
+		peerChunkLocations.AvailableChunkPeers = make([]Device, 0)
 	}
-	return locations.Devices, nil
+	return peerChunkLocations.AvailableChunkPeers, nil
 }
 
 // Rabindra Neupane
-// RetrieveChunk locates online peers and returns the first valid chunk copy.
+// RetrieveCachedPeerChunk locates online peers and returns the first valid chunk copy.
 // Each downloaded result is hashed again before FileSync accepts its bytes.
-func (registry *DeviceRegistry) RetrieveChunk(requestContext context.Context, chunkHash string) ([]byte, Device, error) {
+func (localDeviceRegistry *DeviceRegistry) RetrieveCachedPeerChunk(peerRequestContext context.Context, expectedChunkDigest string) ([]byte, Device, error) {
 	// Ask the coordinator for currently available sources.
-	availableDevices, chunkLocationError := registry.LocateChunk(requestContext, chunkHash)
+	availableSourceDevices, chunkLocationError := localDeviceRegistry.LocatePeerChunkSources(peerRequestContext, expectedChunkDigest)
 	if chunkLocationError != nil {
 		return nil, Device{}, chunkLocationError
 	}
-	if len(availableDevices) == 0 {
-		return nil, Device{}, fmt.Errorf("no online device contains chunk %s", chunkHash)
+	if len(availableSourceDevices) == 0 {
+		return nil, Device{}, fmt.Errorf("no online device contains chunk %s", expectedChunkDigest)
 	}
 
 	// Try each source until one returns the exact requested chunk over mTLS.
-	retrievalClient := registry.ChunkRetrievalHTTPClient()
+	peerRetrievalClient := localDeviceRegistry.ChunkRetrievalHTTPClient()
 	var lastRetrievalError error
-	for _, availableDevice := range availableDevices {
-		chunkData, chunkRetrievalError := retrieveChunkFromDevice(requestContext, retrievalClient, availableDevice, chunkHash)
+	for _, availableSourceDevice := range availableSourceDevices {
+		currentChunkBytes, chunkRetrievalError := retrieveChunkFromDevice(peerRequestContext, peerRetrievalClient, availableSourceDevice, expectedChunkDigest)
 		if chunkRetrievalError == nil {
-			return chunkData, availableDevice, nil
+			return currentChunkBytes, availableSourceDevice, nil
 		}
 		lastRetrievalError = chunkRetrievalError
 	}
 
 	// Return the last peer failure after every available source was attempted.
-	return nil, Device{}, fmt.Errorf("cannot retrieve chunk %s from any online device: %w", chunkHash, lastRetrievalError)
+	return nil, Device{}, fmt.Errorf("cannot retrieve chunk %s from any online device: %w", expectedChunkDigest, lastRetrievalError)
 }
 
 // Rabindra Neupane
 // retrieveChunkFromDevice downloads one bounded chunk over HTTPS/mTLS and verifies its hash.
-func retrieveChunkFromDevice(requestContext context.Context, httpClient *http.Client, device Device, chunkHash string) ([]byte, error) {
-	// Reject incomplete or offline coordinator records before making a request.
-	if !device.DeviceOnline || device.DeviceIP == "" || device.DevicePort < 1 || device.DevicePort > 65535 {
-		return nil, fmt.Errorf("device %q is not an available chunk source", device.DeviceName)
+func retrieveChunkFromDevice(peerRequestContext context.Context, requestHTTPClient *http.Client, currentPeerDevice Device, expectedChunkDigest string) ([]byte, error) {
+	// Refuse incomplete or offline coordinator records before making a request.
+	if !currentPeerDevice.IsPeerOnline || currentPeerDevice.PeerDeviceIP == "" || currentPeerDevice.PeerDevicePort < 1 || currentPeerDevice.PeerDevicePort > 65535 {
+		return nil, fmt.Errorf("device %q is not an available chunk source", currentPeerDevice.PeerDeviceName)
 	}
-	if httpClient == nil {
-		httpClient = chunkRetrievalHTTPClient
+	if requestHTTPClient == nil {
+		requestHTTPClient = chunkRetrievalHTTPClient
 	}
 
-	// Create a bounded HTTPS request to the selected peer's chunk endpoint.
-	requestAddress := "https://" + net.JoinHostPort(device.DeviceIP, fmt.Sprintf("%d", device.DevicePort)) + "/chunks/data?hash=" + chunkHash
-	httpRequest, chunkRequestCreationError := http.NewRequestWithContext(requestContext, http.MethodGet, requestAddress, nil)
+	// Set up a bounded HTTPS request to the selected peer's chunk endpoint.
+	coordinatorRequestAddress := "https://" + net.JoinHostPort(currentPeerDevice.PeerDeviceIP, fmt.Sprintf("%d", currentPeerDevice.PeerDevicePort)) + "/chunks/data?hash=" + expectedChunkDigest
+	outboundHTTPRequest, chunkRequestCreationError := http.NewRequestWithContext(peerRequestContext, http.MethodGet, coordinatorRequestAddress, nil)
 	if chunkRequestCreationError != nil {
 		return nil, chunkRequestCreationError
 	}
 	// Download the candidate chunk from this peer.
-	httpResponse, chunkRequestError := httpClient.Do(httpRequest)
+	receivedHTTPResponse, chunkRequestError := requestHTTPClient.Do(outboundHTTPRequest)
 	if chunkRequestError != nil {
-		return nil, fmt.Errorf("request chunk from %s: %w", device.DeviceName, chunkRequestError)
+		return nil, fmt.Errorf("request chunk from %s: %w", currentPeerDevice.PeerDeviceName, chunkRequestError)
 	}
-	defer httpResponse.Body.Close()
-	if httpResponse.StatusCode != http.StatusOK {
-		responseDetails, _ := io.ReadAll(io.LimitReader(httpResponse.Body, 4096))
-		return nil, fmt.Errorf("device %s returned %s: %s", device.DeviceName, httpResponse.Status, strings.TrimSpace(string(responseDetails)))
+	defer receivedHTTPResponse.Body.Close()
+	if receivedHTTPResponse.StatusCode != http.StatusOK {
+		coordinatorResponseDetails, _ := io.ReadAll(io.LimitReader(receivedHTTPResponse.Body, 4096))
+		return nil, fmt.Errorf("device %s returned %s: %s", currentPeerDevice.PeerDeviceName, receivedHTTPResponse.Status, strings.TrimSpace(string(coordinatorResponseDetails)))
 	}
 
 	// Read one byte beyond the chunk limit so oversized responses are rejected.
-	chunkData, chunkReadingError := io.ReadAll(io.LimitReader(httpResponse.Body, maxTransferChunkSize+1))
+	currentChunkBytes, chunkReadingError := io.ReadAll(io.LimitReader(receivedHTTPResponse.Body, maxTransferChunkSize+1))
 	if chunkReadingError != nil {
 		return nil, chunkReadingError
 	}
-	if len(chunkData) > maxTransferChunkSize {
-		return nil, fmt.Errorf("device %s returned a chunk larger than the transfer limit", device.DeviceName)
+	if len(currentChunkBytes) > maxTransferChunkSize {
+		return nil, fmt.Errorf("device %s returned a chunk larger than the transfer limit", currentPeerDevice.PeerDeviceName)
 	}
 
 	// Verify the peer returned the exact content requested by hash.
-	downloadedHash := sha256.Sum256(chunkData)
-	if hex.EncodeToString(downloadedHash[:]) != chunkHash {
-		return nil, fmt.Errorf("device %s returned a chunk with the wrong SHA-256 hash", device.DeviceName)
+	downloadedFileDigest := sha256.Sum256(currentChunkBytes)
+	if hex.EncodeToString(downloadedFileDigest[:]) != expectedChunkDigest {
+		return nil, fmt.Errorf("device %s returned a chunk with the wrong SHA-256 hash", currentPeerDevice.PeerDeviceName)
 	}
-	return chunkData, nil
+	return currentChunkBytes, nil
 }
 
 // Rabindra Neupane
 // chunkDataHandler serves verified accepted chunks by content hash over mTLS using
 // an indexed path lookup rather than walking and hashing all chunks per request.
-func chunkDataHandler(projectRoot string, registry *DeviceRegistry, chunkIndex *ChunkFileIndex) http.HandlerFunc {
+func chunkDataHandler(applicationProjectRoot string, localDeviceRegistry *DeviceRegistry, requestedChunkIndex *ChunkFileIndex) http.HandlerFunc {
 	// Keep the accepted chunk root fixed when the server route is created.
-	acceptedChunkRoot := filepath.Join(projectRoot, "File Chunks")
-	if chunkIndex == nil {
-		chunkIndex = NewChunkFileIndex(acceptedChunkRoot)
+	acceptedChunkRoot := filepath.Join(applicationProjectRoot, "File Chunks")
+	if requestedChunkIndex == nil {
+		requestedChunkIndex = NewChunkFileIndex(acceptedChunkRoot)
 	}
-	return func(responseWriter http.ResponseWriter, request *http.Request) {
+	return func(httpResponseWriter http.ResponseWriter, incomingHTTPRequest *http.Request) {
 		// Allow only read requests for peer chunk retrieval.
-		if request.Method != http.MethodGet {
-			responseWriter.Header().Set("Allow", http.MethodGet)
-			http.Error(responseWriter, "Only GET requests are allowed", http.StatusMethodNotAllowed)
+		if incomingHTTPRequest.Method != http.MethodGet {
+			httpResponseWriter.Header().Set("Allow", http.MethodGet)
+			http.Error(httpResponseWriter, "Only GET requests are allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if _, authenticationError := authenticatePeerMTLS(registry, request, ""); authenticationError != nil {
-			http.Error(responseWriter, authenticationError.Error(), http.StatusUnauthorized)
+		if _, requestAuthenticationError := authenticatePeerMTLS(localDeviceRegistry, incomingHTTPRequest, ""); requestAuthenticationError != nil {
+			http.Error(httpResponseWriter, requestAuthenticationError.Error(), http.StatusUnauthorized)
 			return
 		}
 
-		// Validate the requested SHA-256 value before checking the index.
-		requestedHash := request.URL.Query().Get("hash")
-		if !validLocationHash(requestedHash) {
-			http.Error(responseWriter, "Provide a lowercase SHA-256 hash", http.StatusBadRequest)
+		// Check the requested SHA-256 value before checking the index.
+		requestedChunkDigest := incomingHTTPRequest.URL.Query().Get("hash")
+		if !validLocationHash(requestedChunkDigest) {
+			http.Error(httpResponseWriter, "Provide a lowercase SHA-256 hash", http.StatusBadRequest)
 			return
 		}
 
 		// Read the chunk path straight from memory without scanning the folder.
-		chunkPath, found := chunkIndex.Lookup(requestedHash)
-		if !found {
-			http.Error(responseWriter, "Chunk not found", http.StatusNotFound)
+		cachedChunkPath, wasMatchingEntryFound := requestedChunkIndex.LookupCachedChunkFile(requestedChunkDigest)
+		if !wasMatchingEntryFound {
+			http.Error(httpResponseWriter, "Chunk not found", http.StatusNotFound)
 			return
 		}
-		if _, pathAllowed := chunkIndex.isSafeAcceptedPath(chunkPath); !pathAllowed {
-			chunkIndex.RemovePath(chunkPath)
-			http.Error(responseWriter, "Chunk not found", http.StatusNotFound)
+		if _, isPathAllowed := requestedChunkIndex.isSafeAcceptedPath(cachedChunkPath); !isPathAllowed {
+			requestedChunkIndex.RemoveIndexedChunkPath(cachedChunkPath)
+			http.Error(httpResponseWriter, "Chunk not found", http.StatusNotFound)
 			return
 		}
-		chunkData, chunkReadingError := readBoundedChunkFile(chunkPath)
+		currentChunkBytes, chunkReadingError := readBoundedChunkFile(cachedChunkPath)
 		if chunkReadingError != nil {
-			chunkIndex.RemovePath(chunkPath)
-			http.Error(responseWriter, "Chunk not found", http.StatusNotFound)
+			requestedChunkIndex.RemoveIndexedChunkPath(cachedChunkPath)
+			http.Error(httpResponseWriter, "Chunk not found", http.StatusNotFound)
 			return
 		}
-		storedHash := sha256.Sum256(chunkData)
-		if hex.EncodeToString(storedHash[:]) != requestedHash {
-			chunkIndex.RemovePath(chunkPath)
-			http.Error(responseWriter, "Chunk not found", http.StatusNotFound)
+		storedContentDigest := sha256.Sum256(currentChunkBytes)
+		if hex.EncodeToString(storedContentDigest[:]) != requestedChunkDigest {
+			requestedChunkIndex.RemoveIndexedChunkPath(cachedChunkPath)
+			http.Error(httpResponseWriter, "Chunk not found", http.StatusNotFound)
 			return
 		}
-		responseWriter.Header().Set("Content-Type", "application/octet-stream")
-		responseWriter.Header().Set("X-Chunk-SHA256", requestedHash)
-		responseWriter.WriteHeader(http.StatusOK)
-		_, _ = responseWriter.Write(chunkData)
+		httpResponseWriter.Header().Set("Content-Type", "application/octet-stream")
+		httpResponseWriter.Header().Set("X-Chunk-SHA256", requestedChunkDigest)
+		httpResponseWriter.WriteHeader(http.StatusOK)
+		_, _ = httpResponseWriter.Write(currentChunkBytes)
 	}
 }
 
 // Rabindra Neupane
-// readBoundedChunkFile reads one local chunk without exceeding the transfer limit.
-func readBoundedChunkFile(chunkPath string) ([]byte, error) {
+// readBoundedChunkFile loads one local chunk without exceeding the transfer limit.
+func readBoundedChunkFile(cachedChunkPath string) ([]byte, error) {
 	// Open the candidate chunk and close it after the bounded read.
-	chunkFile, chunkOpeningError := os.Open(chunkPath)
+	cachedChunkFile, chunkOpeningError := os.Open(cachedChunkPath)
 	if chunkOpeningError != nil {
 		return nil, chunkOpeningError
 	}
-	defer chunkFile.Close()
+	defer cachedChunkFile.Close()
 
 	// Read one extra byte so an oversized local file cannot be served.
-	chunkData, chunkReadingError := io.ReadAll(io.LimitReader(chunkFile, maxTransferChunkSize+1))
+	currentChunkBytes, chunkReadingError := io.ReadAll(io.LimitReader(cachedChunkFile, maxTransferChunkSize+1))
 	if chunkReadingError != nil {
 		return nil, chunkReadingError
 	}
-	if len(chunkData) > maxTransferChunkSize {
+	if len(currentChunkBytes) > maxTransferChunkSize {
 		return nil, fmt.Errorf("chunk exceeds transfer limit")
 	}
-	return chunkData, nil
+	return currentChunkBytes, nil
 }
 
 // Rabindra Neupane
-// reportChunks records the chunks stored by a registered device.
-func (registry *DeviceRegistry) reportChunks(responseWriter http.ResponseWriter, request *http.Request) {
+// handleCachedChunkReport stores the chunks stored by a registered device.
+func (localDeviceRegistry *DeviceRegistry) handleCachedChunkReport(httpResponseWriter http.ResponseWriter, incomingHTTPRequest *http.Request) {
 	// Allow only POST requests when reporting chunks.
-	if request.Method != http.MethodPost {
-		responseWriter.Header().Set("Allow", http.MethodPost)
-		http.Error(responseWriter, "Only POST requests are allowed", http.StatusMethodNotAllowed)
+	if incomingHTTPRequest.Method != http.MethodPost {
+		httpResponseWriter.Header().Set("Allow", http.MethodPost)
+		http.Error(httpResponseWriter, "Only POST requests are allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if _, authenticationError := authenticatePeerMTLS(registry, request, ""); authenticationError != nil {
-		http.Error(responseWriter, authenticationError.Error(), http.StatusUnauthorized)
+	if _, requestAuthenticationError := authenticatePeerMTLS(localDeviceRegistry, incomingHTTPRequest, ""); requestAuthenticationError != nil {
+		http.Error(httpResponseWriter, requestAuthenticationError.Error(), http.StatusUnauthorized)
 		return
 	}
 	// Preserve the exact body before decoding and authenticating it.
-	requestBody, requestBodyReadingError := readAuthenticationBody(responseWriter, request)
+	encodedRequestBody, requestBodyReadingError := readAuthenticationBody(httpResponseWriter, incomingHTTPRequest)
 	if requestBodyReadingError != nil {
-		http.Error(responseWriter, "Cannot read chunk report", http.StatusBadRequest)
+		http.Error(httpResponseWriter, "Cannot read chunk report", http.StatusBadRequest)
 		return
 	}
 	// Read the device identity and complete chunk inventory.
-	var report ChunkReport
-	chunkReportReadingError := readTransferJSON(responseWriter, request, &report)
+	var chunkInventoryReport ChunkReport
+	chunkReportReadingError := readTransferJSON(httpResponseWriter, incomingHTTPRequest, &chunkInventoryReport)
 	// Require a complete registered identity and a non-nil inventory list.
-	if chunkReportReadingError != nil || report.DeviceID == "" || report.ChunkHashes == nil {
-		http.Error(responseWriter, "Provide deviceId and chunkHashes (use [] to clear inventory)", http.StatusBadRequest)
+	if chunkReportReadingError != nil || chunkInventoryReport.ReportingDeviceID == "" || chunkInventoryReport.ReportedChunkDigests == nil {
+		http.Error(httpResponseWriter, "Provide deviceId and chunkHashes (use [] to clear inventory)", http.StatusBadRequest)
 		return
 	}
 	// Verify the signed device identity before accepting its inventory.
-	registeredDeviceID, chunkReportAuthenticationError := registry.authenticateRegisteredRequest(request, requestBody, report.DeviceID)
+	registeredDeviceID, chunkReportAuthenticationError := localDeviceRegistry.authenticateRegisteredRequest(incomingHTTPRequest, encodedRequestBody, chunkInventoryReport.ReportingDeviceID)
 	if chunkReportAuthenticationError != nil {
-		http.Error(responseWriter, chunkReportAuthenticationError.Error(), http.StatusUnauthorized)
+		http.Error(httpResponseWriter, chunkReportAuthenticationError.Error(), http.StatusUnauthorized)
 		return
 	}
 
-	// Validate and deduplicate the reported chunk hashes.
-	chunkHashes := make([]string, 0, len(report.ChunkHashes))
-	seenHashes := make(map[string]bool)
-	// Check every reported hash before saving the complete inventory.
-	for _, chunkHash := range report.ChunkHashes {
-		// Reject any value that is not a lowercase SHA-256 hash.
-		if !validLocationHash(chunkHash) {
-			http.Error(responseWriter, "Chunk hashes must be lowercase SHA-256 hexadecimal strings", http.StatusBadRequest)
+	// Check and deduplicate the reported chunk hashes.
+	orderedChunkDigests := make([]string, 0, len(chunkInventoryReport.ReportedChunkDigests))
+	seenChunkDigests := make(map[string]bool)
+	// Inspect every reported hash before saving the complete inventory.
+	for _, expectedChunkDigest := range chunkInventoryReport.ReportedChunkDigests {
+		// Refuse any value that is not a lowercase SHA-256 hash.
+		if !validLocationHash(expectedChunkDigest) {
+			http.Error(httpResponseWriter, "Chunk hashes must be lowercase SHA-256 hexadecimal strings", http.StatusBadRequest)
 			return
 		}
-		// Add each valid hash only once.
-		if !seenHashes[chunkHash] {
-			chunkHashes = append(chunkHashes, chunkHash)
-			seenHashes[chunkHash] = true
+		// Include each valid hash only once.
+		if !seenChunkDigests[expectedChunkDigest] {
+			orderedChunkDigests = append(orderedChunkDigests, expectedChunkDigest)
+			seenChunkDigests[expectedChunkDigest] = true
 		}
 	}
 	// Lock the registry while checking storage and coordinator state.
-	registry.mutex.Lock()
-	chunkStore := registry.chunkLocations
-	isCoordinator := registry.settings.Coordinator
-	registry.mutex.Unlock()
+	localDeviceRegistry.registryStateMutex.Lock()
+	chunkLocationStore := localDeviceRegistry.chunkLocationStore
+	isCoordinatorRole := localDeviceRegistry.currentDeviceSettings.IsCoordinatorDevice
+	localDeviceRegistry.registryStateMutex.Unlock()
 	// Confirm the coordinator and chunk-location storage are available.
-	if !isCoordinator || chunkStore == nil {
-		http.Error(responseWriter, "Coordinator chunk-location storage is not connected", http.StatusServiceUnavailable)
+	if !isCoordinatorRole || chunkLocationStore == nil {
+		http.Error(httpResponseWriter, "Coordinator chunk-location storage is not connected", http.StatusServiceUnavailable)
 		return
 	}
 
 	// Replace the device's complete chunk inventory in one operation.
-	chunkInventorySavingError := chunkStore.ReplaceDeviceChunks(request.Context(), registeredDeviceID, chunkHashes)
+	chunkInventorySavingError := chunkLocationStore.ReplaceDeviceChunks(incomingHTTPRequest.Context(), registeredDeviceID, orderedChunkDigests)
 	if chunkInventorySavingError != nil {
-		http.Error(responseWriter, "Cannot save chunk inventory", http.StatusInternalServerError)
+		http.Error(httpResponseWriter, "Cannot save chunk inventory", http.StatusInternalServerError)
 		return
 	}
 
 	// Respond with the number of unique chunks that were accepted.
-	writeTransferJSON(responseWriter, struct {
-		Accepted   bool `json:"accepted"`
-		ChunkCount int  `json:"chunkCount"`
-	}{true, len(chunkHashes)})
+	writeTransferJSON(httpResponseWriter, struct {
+		WasReportAccepted  bool `json:"accepted"`
+		ReportedChunkCount int  `json:"chunkCount"`
+	}{true, len(orderedChunkDigests)})
 }
 
 // Rabindra Neupane
-// locateChunk returns the online registered devices that hold a chunk.
-func (registry *DeviceRegistry) locateChunk(responseWriter http.ResponseWriter, request *http.Request) {
+// handlePeerChunkLookup reports the online registered devices that hold a chunk.
+func (localDeviceRegistry *DeviceRegistry) handlePeerChunkLookup(httpResponseWriter http.ResponseWriter, incomingHTTPRequest *http.Request) {
 	// Allow only GET requests for locating chunks.
-	if request.Method != http.MethodGet {
-		responseWriter.Header().Set("Allow", http.MethodGet)
-		http.Error(responseWriter, "Only GET requests are allowed", http.StatusMethodNotAllowed)
+	if incomingHTTPRequest.Method != http.MethodGet {
+		httpResponseWriter.Header().Set("Allow", http.MethodGet)
+		http.Error(httpResponseWriter, "Only GET requests are allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	// Require a registered signed request before exposing chunk locations.
-	if _, chunkLookupAuthenticationError := registry.authenticateRegisteredRequest(request, nil, ""); chunkLookupAuthenticationError != nil {
-		http.Error(responseWriter, chunkLookupAuthenticationError.Error(), http.StatusUnauthorized)
+	if _, chunkLookupAuthenticationError := localDeviceRegistry.authenticateRegisteredRequest(incomingHTTPRequest, nil, ""); chunkLookupAuthenticationError != nil {
+		http.Error(httpResponseWriter, chunkLookupAuthenticationError.Error(), http.StatusUnauthorized)
 		return
 	}
 
 	// Read and validate the requested chunk hash from the query.
-	chunkHash := request.URL.Query().Get("hash")
-	// Reject an invalid or missing SHA-256 value.
-	if !validLocationHash(chunkHash) {
-		http.Error(responseWriter, "Provide a lowercase SHA-256 hash", http.StatusBadRequest)
+	expectedChunkDigest := incomingHTTPRequest.URL.Query().Get("hash")
+	// Refuse an invalid or missing SHA-256 value.
+	if !validLocationHash(expectedChunkDigest) {
+		http.Error(httpResponseWriter, "Provide a lowercase SHA-256 hash", http.StatusBadRequest)
 		return
 	}
 
 	// Lock briefly while copying the coordinator and storage state.
-	registry.mutex.Lock()
-	chunkStore := registry.chunkLocations
-	isCoordinator := registry.settings.Coordinator
-	registry.mutex.Unlock()
+	localDeviceRegistry.registryStateMutex.Lock()
+	chunkLocationStore := localDeviceRegistry.chunkLocationStore
+	isCoordinatorRole := localDeviceRegistry.currentDeviceSettings.IsCoordinatorDevice
+	localDeviceRegistry.registryStateMutex.Unlock()
 	// Require this device to be the connected chunk-location coordinator.
-	if !isCoordinator || chunkStore == nil {
-		http.Error(responseWriter, "Coordinator chunk-location storage is not connected", http.StatusServiceUnavailable)
+	if !isCoordinatorRole || chunkLocationStore == nil {
+		http.Error(httpResponseWriter, "Coordinator chunk-location storage is not connected", http.StatusServiceUnavailable)
 		return
 	}
 
 	// Search persistent storage for device IDs that report this chunk.
-	deviceIDs, chunkLocationQueryError := chunkStore.DeviceIDsForChunk(request.Context(), chunkHash)
+	deviceIDs, chunkLocationQueryError := chunkLocationStore.DeviceIDsForChunk(incomingHTTPRequest.Context(), expectedChunkDigest)
 	if chunkLocationQueryError != nil {
-		http.Error(responseWriter, "Cannot look up chunk locations", http.StatusInternalServerError)
+		http.Error(httpResponseWriter, "Cannot look up chunk locations", http.StatusInternalServerError)
 		return
 	}
 
 	// Read registered devices so offline locations can be filtered out.
-	registeredDevices, deviceRegistryReadingError := registry.readRegistry(request.Context())
+	coordinatorRegisteredDevices, deviceRegistryReadingError := localDeviceRegistry.readDeviceRegistryRows(incomingHTTPRequest.Context())
 	if deviceRegistryReadingError != nil {
-		http.Error(responseWriter, "Cannot read registered devices", http.StatusServiceUnavailable)
+		http.Error(httpResponseWriter, "Cannot read registered devices", http.StatusServiceUnavailable)
 		return
 	}
 
-	// Create a lookup map for the device IDs returned by storage.
+	// Set up a lookup map for the device IDs returned by storage.
 	devicesHoldingChunk := make(map[string]bool, len(deviceIDs))
-	for _, deviceID := range deviceIDs {
-		// Mark this device as a reported location for the requested chunk.
-		devicesHoldingChunk[deviceID] = true
+	for _, registeredDeviceID := range deviceIDs {
+		// Flag this device as a reported location for the requested chunk.
+		devicesHoldingChunk[registeredDeviceID] = true
 	}
 
-	// Build the response from online devices that hold the chunk.
-	locations := ChunkLocations{ChunkHash: chunkHash, Devices: make([]Device, 0)}
+	// Assemble the response from online devices that hold the chunk.
+	peerChunkLocations := ChunkLocations{RequestedChunkDigest: expectedChunkDigest, AvailableChunkPeers: make([]Device, 0)}
 	// Keep only online registered devices found in the location map.
-	for _, registeredDevice := range registeredDevices {
-		// Add an available source when both checks pass.
-		if registeredDevice.DeviceOnline && devicesHoldingChunk[registeredDevice.DeviceID] {
-			locations.Devices = append(locations.Devices, registeredDevice)
+	for _, currentRegisteredDevice := range coordinatorRegisteredDevices {
+		// Include an available source when both checks pass.
+		if currentRegisteredDevice.IsPeerOnline && devicesHoldingChunk[currentRegisteredDevice.PeerDeviceID] {
+			peerChunkLocations.AvailableChunkPeers = append(peerChunkLocations.AvailableChunkPeers, currentRegisteredDevice)
 		}
 	}
 
 	// Respond with the available devices for this chunk.
-	writeTransferJSON(responseWriter, locations)
+	writeTransferJSON(httpResponseWriter, peerChunkLocations)
 }

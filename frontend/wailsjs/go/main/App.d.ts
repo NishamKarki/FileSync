@@ -7,19 +7,15 @@ import {fsnotify} from '../models';
 
 export function AddDroppedFilesToFolder(arg1:Array<string>,arg2:string):Promise<main.FileImportResult>;
 
-export function AddFiles():Promise<main.FileImportResult>;
-
-export function AddFolder():Promise<main.FileImportResult>;
-
 export function ArchiveSyncedFile(arg1:string):Promise<void>;
 
 export function CancelActiveTransfer():Promise<boolean>;
 
-export function CheckArchive():Promise<main.ArchiveCheckSummary>;
+export function CheckArchiveCopyIntegrity():Promise<main.ArchiveCheckSummary>;
 
-export function ChunkFile(arg1:string):Promise<Array<main.Chunk>>;
+export function ChunkWorkspaceFileContents(arg1:string):Promise<Array<main.Chunk>>;
 
-export function ConfigureCoordinator(arg1:boolean,arg2:string,arg3:string):Promise<void>;
+export function ConfigureCoordinatorConnection(arg1:boolean,arg2:string,arg3:string):Promise<void>;
 
 export function CreateSyncFolder(arg1:string):Promise<void>;
 
@@ -27,13 +23,11 @@ export function DeleteArchivedFilePermanently(arg1:number):Promise<void>;
 
 export function DeleteSyncedFolder(arg1:string):Promise<void>;
 
-export function DisconnectCoordinator():Promise<void>;
+export function DisconnectFromCoordinator():Promise<void>;
 
-export function DiscoverDevices():Promise<Array<network.Device>>;
+export function DiscoverSyncPeerDevices():Promise<Array<network.Device>>;
 
 export function FetchMissingChunkFromPeers(arg1:context.Context,arg2:string,arg3:number,arg4:string):Promise<void>;
-
-export function FileWatcher(arg1:string):Promise<void>;
 
 export function ForgetCoordinatorRegistration():Promise<void>;
 
@@ -49,11 +43,11 @@ export function GetConflictDetails(arg1:number):Promise<main.ConflictDetails>;
 
 export function GetConflictMetrics():Promise<Array<main.ConflictMetricRecord>>;
 
-export function GetConflicts():Promise<Array<main.ConflictRecord>>;
-
 export function GetCoordinatorPairingStatus():Promise<network.PairingStatus>;
 
 export function GetFileSyncStatuses():Promise<Record<string, string>>;
+
+export function GetOpenFileConflicts():Promise<Array<main.ConflictRecord>>;
 
 export function GetReceiveMetrics():Promise<Array<main.ReceiveMetricRecord>>;
 
@@ -67,6 +61,10 @@ export function GetWorkspaceFolders():Promise<Array<main.WorkspaceFolderInfo>>;
 
 export function HandleFileEvent(arg1:fsnotify.Event):Promise<void>;
 
+export function ImportSelectedWorkspaceFiles():Promise<main.FileImportResult>;
+
+export function ImportSelectedWorkspaceFolder():Promise<main.FileImportResult>;
+
 export function ListSyncedFiles():Promise<Array<main.SyncedFile>>;
 
 export function MoveSyncedEntry(arg1:string,arg2:string):Promise<string>;
@@ -77,17 +75,17 @@ export function OpenSyncedFilesFolder():Promise<void>;
 
 export function OpenWorkspaceFolder(arg1:string):Promise<void>;
 
-export function PullFile(arg1:string,arg2:string):Promise<main.SyncResult>;
+export function PullFileFromPeer(arg1:string,arg2:string):Promise<main.SyncResult>;
 
-export function ReconnectCoordinator():Promise<void>;
+export function ReconnectToCoordinator():Promise<void>;
 
-export function ReconstructFile(arg1:string):Promise<void>;
+export function ReconstructStoredFileContents(arg1:string):Promise<void>;
 
 export function RemoveRegisteredDevice(arg1:string):Promise<void>;
 
 export function RenameSyncedEntry(arg1:string,arg2:string):Promise<string>;
 
-export function ResolveConflict(arg1:number,arg2:string):Promise<main.ConflictResolution>;
+export function ResolveFileVersionConflict(arg1:number,arg2:string):Promise<main.ConflictResolution>;
 
 export function RestoreArchivedFile(arg1:number):Promise<string>;
 
@@ -97,7 +95,7 @@ export function SaveSyncedFileToComputer(arg1:string):Promise<string>;
 
 export function ScheduleFileProcessing(arg1:string):Promise<void>;
 
-export function SendFile(arg1:string,arg2:string):Promise<main.SyncResult>;
+export function SendWholeFileToPeer(arg1:string,arg2:string):Promise<main.SyncResult>;
 
 export function SetAutoSync(arg1:boolean,arg2:string):Promise<void>;
 
@@ -109,10 +107,12 @@ export function SetTransferPaused(arg1:boolean):Promise<void>;
 
 export function StartCoordinatorPairing():Promise<network.PairingStatus>;
 
-export function StopCoordinator():Promise<void>;
+export function StartWorkspaceFileWatcher(arg1:string):Promise<void>;
 
 export function StopCoordinatorPairing():Promise<network.PairingStatus>;
 
+export function StopCoordinatorRegistry():Promise<void>;
+
 export function SwitchToClientMode():Promise<void>;
 
-export function SyncFile(arg1:string,arg2:string):Promise<main.SyncResult>;
+export function SyncFileWithPeer(arg1:string,arg2:string):Promise<main.SyncResult>;

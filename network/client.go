@@ -1,9 +1,9 @@
 // Author: Rabindra Neupane
 //
-// Client-side networking helpers for FileSync.
-// This file starts incremental chunk transfers, uploads individual chunks,
-// completes staged transfers, performs whole-file sends, queries peers, and
-// verifies downloaded chunk data before returning it to the application.
+// The peer client sends metadata and file data through the supported transfer endpoints. It
+// converts receiver outcomes into transfer results and handles the requests used to fetch peer
+// data.
+
 package network
 
 import (
@@ -44,11 +44,11 @@ var transferHTTPClient = &http.Client{
 	},
 }
 
-// selectTransferClient returns an optional caller-provided HTTP client when
-// available, otherwise it falls back to FileSync's shared transfer client.
-func selectTransferClient(clients []*http.Client) *http.Client {
-	if len(clients) > 0 && clients[0] != nil {
-		return clients[0]
+// selectTransferClient reports an optional caller-provided HTTP client when available, otherwise
+// it falls back to FileSync's shared transfer client.
+func selectTransferClient(optionalHTTPClients []*http.Client) *http.Client {
+	if len(optionalHTTPClients) > 0 && optionalHTTPClients[0] != nil {
+		return optionalHTTPClients[0]
 	}
 
 	return transferHTTPClient
@@ -60,80 +60,81 @@ func selectTransferClient(clients []*http.Client) *http.Client {
 // The receiver responds with a TransferPlan containing a transfer ID and the
 // exact chunk indexes that still need to be uploaded.
 func StartChunkTransfer(
-	ctx context.Context,
-	addr string,
-	meta FileMetadata,
-	clients ...*http.Client,
+	operationRequestContext context.Context,
+	requestedNetworkAddress string,
+	proposedFileMetadata FileMetadata,
+	optionalHTTPClients ...*http.Client,
 ) (*TransferPlan, error) {
-	if err := validateFileMetadata(meta); err != nil {
-		return nil, err
+	if currentOperationError := validateFileMetadata(proposedFileMetadata); currentOperationError != nil {
+		return nil, currentOperationError
 	}
 
-	if meta.ChunkSize > maxTransferChunkSize {
+	// Check the advertised chunk size against the transfer protocol's upper bound before
+	// proceeding.
+	if proposedFileMetadata.FixedChunkSize > maxTransferChunkSize {
 		return nil, fmt.Errorf("chunk size exceeds 16 MiB transfer limit")
 	}
 
 	// Serialize the file metadata used by the receiver to compare chunk hashes.
-	payload, err := json.Marshal(meta)
-	if err != nil {
-		return nil, err
+	requestPayloadBytes, jsonEncodingError := json.Marshal(proposedFileMetadata)
+	if jsonEncodingError != nil {
+		return nil, jsonEncodingError
 	}
 
-	// Bound transfer negotiation separately from the caller's larger operation.
-	startCtx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
+	// Restrict transfer negotiation separately from the caller's larger operation.
+	startupRuntimeContext, cancelOperationContext := context.WithTimeout(operationRequestContext, time.Minute)
+	defer cancelOperationContext()
 
-	var plan TransferPlan
+	var chunkTransferPlan TransferPlan
 
-	httpClient := selectTransferClient(clients)
+	requestHTTPClient := selectTransferClient(optionalHTTPClients)
 
-	if err := transferRequestWithClient(
-		startCtx,
-		httpClient,
-		addr,
+	if currentOperationError := transferRequestWithClient(
+		startupRuntimeContext,
+		requestHTTPClient,
+		requestedNetworkAddress,
 		"/transfer/start",
 		"application/json",
-		payload,
-		&plan,
-	); err != nil {
-		return nil, err
+		requestPayloadBytes,
+		&chunkTransferPlan,
+	); currentOperationError != nil {
+		return nil, currentOperationError
 	}
 
 	// A usable transfer plan must contain both an ID and a chunk-index list.
-	if plan.TransferID == "" || plan.NeededChunks == nil {
+	if chunkTransferPlan.StagedTransferID == "" || chunkTransferPlan.MissingChunkIndexes == nil {
 		return nil, fmt.Errorf("invalid transfer plan")
 	}
 
 	/*
-		Validate every chunk index returned by the receiver before using it.
-		This rejects out-of-range indexes as well as duplicate requests for the
-		same chunk.
+		Check each chunk index returned by the receiver before using it. This rejects
+		out-of-range indexes as well as duplicate requests for the same chunk.
 	*/
-	seen := make(map[int]bool, len(plan.NeededChunks))
+	seenEntryKeys := make(map[int]bool, len(chunkTransferPlan.MissingChunkIndexes))
 
-	for _, idx := range plan.NeededChunks {
-		if idx < 0 ||
-			idx >= len(meta.ChunkHashes) ||
-			seen[idx] {
+	for _, currentChunkIndex := range chunkTransferPlan.MissingChunkIndexes {
+		if currentChunkIndex < 0 ||
+			currentChunkIndex >= len(proposedFileMetadata.OrderedChunkDigests) ||
+			seenEntryKeys[currentChunkIndex] {
 			return nil, fmt.Errorf("invalid needed chunk index")
 		}
 
-		seen[idx] = true
+		seenEntryKeys[currentChunkIndex] = true
 	}
 
-	return &plan, nil
+	return &chunkTransferPlan, nil
 }
 
 // httpStatusError preserves an HTTP response status code together with the
 // receiver's bounded error message so retry logic can inspect the failure.
 type httpStatusError struct {
-	StatusCode int
-	Message    string
+	ResponseStatusCode   int    `json:"StatusCode"`
+	ResponseErrorMessage string `json:"Message"`
 }
 
-// Error implements Go's error interface for HTTP transfer failures.
-func (e *httpStatusError) Error() string {
-	return e.Message
+// Error provides Go's error interface for HTTP transfer failures.
+func (reportedErrorDetails *httpStatusError) Error() string {
+	return reportedErrorDetails.ResponseErrorMessage
 }
 
 // SendTransferChunk uploads one chunk to an existing staged transfer.
@@ -141,43 +142,43 @@ func (e *httpStatusError) Error() string {
 // Failed requests are retried up to three times when the error appears
 // temporary or the receiver returns one of the retryable HTTP status codes.
 func SendTransferChunk(
-	ctx context.Context,
-	addr string,
-	transferID string,
-	chunkIndex int,
-	chunkData []byte,
-	clients ...*http.Client,
+	operationRequestContext context.Context,
+	requestedNetworkAddress string,
+	activeTransferID string,
+	requestedChunkIndex int,
+	currentChunkBytes []byte,
+	optionalHTTPClients ...*http.Client,
 ) error {
-	params := url.Values{
-		"transferId": {transferID},
-		"chunkIndex": {fmt.Sprint(chunkIndex)},
+	queryParametersMap := url.Values{
+		"transferId": {activeTransferID},
+		"chunkIndex": {fmt.Sprint(requestedChunkIndex)},
 	}
 
-	endpoint := "/transfer/chunk?" + params.Encode()
-	httpClient := selectTransferClient(clients)
+	targetEndpointURL := "/transfer/chunk?" + queryParametersMap.Encode()
+	requestHTTPClient := selectTransferClient(optionalHTTPClients)
 
-	var lastErr error
+	var lastOperationError error
 
-	for try := 0; try < 3; try++ {
+	for currentRetryAttempt := 0; currentRetryAttempt < 3; currentRetryAttempt++ {
 		// Give each individual upload attempt a short timeout.
-		reqCtx, cancel := context.WithTimeout(
-			ctx,
+		outgoingRequestContext, cancelOperationContext := context.WithTimeout(
+			operationRequestContext,
 			15*time.Second,
 		)
 
-		lastErr = transferRequestWithClient(
-			reqCtx,
-			httpClient,
-			addr,
-			endpoint,
+		lastOperationError = transferRequestWithClient(
+			outgoingRequestContext,
+			requestHTTPClient,
+			requestedNetworkAddress,
+			targetEndpointURL,
 			"application/octet-stream",
-			chunkData,
+			currentChunkBytes,
 			nil,
 		)
 
-		cancel()
+		cancelOperationContext()
 
-		if lastErr == nil {
+		if lastOperationError == nil {
 			return nil
 		}
 
@@ -186,88 +187,89 @@ func SendTransferChunk(
 			and Bad Request is included because the receiver may reject a chunk
 			during a transient staged-transfer condition.
 		*/
-		var netErr net.Error
-		var statusErr *httpStatusError
+		var networkRequestError net.Error
+		var httpStatusFailure *httpStatusError
 
-		canRetry :=
-			errors.As(lastErr, &netErr) ||
-				(errors.As(lastErr, &statusErr) &&
-					(statusErr.StatusCode == http.StatusBadRequest ||
-						statusErr.StatusCode >= http.StatusInternalServerError))
+		canRetryRegistration :=
+			errors.As(lastOperationError, &networkRequestError) ||
+				(errors.As(lastOperationError, &httpStatusFailure) &&
+					(httpStatusFailure.ResponseStatusCode == http.StatusBadRequest ||
+						httpStatusFailure.ResponseStatusCode >= http.StatusInternalServerError))
 
-		if !canRetry || try == 2 {
-			if !canRetry {
-				return lastErr
+		if !canRetryRegistration || currentRetryAttempt == 2 {
+			if !canRetryRegistration {
+				return lastOperationError
 			}
 
 			break
 		}
 
 		// Increase the delay slightly before each retry.
-		backoff := time.NewTimer(
-			time.Duration(try+1) *
+		registrationRetryBackoff := time.NewTimer(
+			time.Duration(currentRetryAttempt+1) *
 				250 *
 				time.Millisecond,
 		)
 
 		select {
-		case <-ctx.Done():
-			backoff.Stop()
-			return ctx.Err()
+		// Exit this wait when the context is canceled or reaches its deadline.
+		case <-operationRequestContext.Done():
+			registrationRetryBackoff.Stop()
+			return operationRequestContext.Err()
 
-		case <-backoff.C:
+		case <-registrationRetryBackoff.C:
 		}
 	}
 
 	return fmt.Errorf(
 		"chunk request failed after 3 attempts: %w",
-		lastErr,
+		lastOperationError,
 	)
 }
 
 // CompleteChunkTransfer tells the receiver that all requested chunks have
 // been uploaded and validates its final transfer result.
 //
-// Conflict and keep-local responses are translated into FileSync's dedicated
+// PreserveConflictingRevisions and keep-local responses are translated into FileSync's dedicated
 // error types so higher-level synchronization logic can handle them normally.
 func CompleteChunkTransfer(
-	ctx context.Context,
-	addr string,
-	transferID string,
-	expectedHash string,
-	clients ...*http.Client,
+	operationRequestContext context.Context,
+	requestedNetworkAddress string,
+	activeTransferID string,
+	expectedSHA256Digest string,
+	optionalHTTPClients ...*http.Client,
 ) error {
-	body, err := json.Marshal(struct {
-		TransferID string `json:"transferId"`
+	requestBodyBytes, jsonEncodingError := json.Marshal(struct {
+		CompletedTransferID string `json:"transferId"`
 	}{
-		transferID,
+		activeTransferID,
 	})
 
-	if err != nil {
-		return err
+	if jsonEncodingError != nil {
+		return jsonEncodingError
 	}
 
 	// Reconstruction and final verification may take longer than chunk upload.
-	doneCtx, cancel := context.WithTimeout(
-		ctx,
+	serverShutdownContext, cancelOperationContext := context.WithTimeout(
+		operationRequestContext,
 		2*time.Minute,
 	)
-	defer cancel()
+	defer cancelOperationContext()
 
-	var outcome TransferCompletion
+	var currentSyncOutcome TransferCompletion
 
-	httpClient := selectTransferClient(clients)
+	requestHTTPClient := selectTransferClient(optionalHTTPClients)
 
-	if err := transferRequestWithClient(
-		doneCtx,
-		httpClient,
-		addr,
+	if currentOperationError := transferRequestWithClient(
+		serverShutdownContext,
+		requestHTTPClient,
+		requestedNetworkAddress,
 		"/transfer/complete",
 		"application/json",
-		body,
-		&outcome,
-	); err != nil {
-		return err
+		requestBodyBytes,
+		&currentSyncOutcome,
+	); currentOperationError != nil {
+		return currentOperationError
 	}
 
 	/*
@@ -276,23 +278,23 @@ func CompleteChunkTransfer(
 		keep-local or conflict are returned as their specialized error types.
 	*/
 	switch {
-	case outcome.TransferID == transferID &&
-		!outcome.Completed &&
-		outcome.KeepLocal:
+	case currentSyncOutcome.CompletedTransferID == activeTransferID &&
+		!currentSyncOutcome.IsTransferComplete &&
+		currentSyncOutcome.KeptLocalRevision:
 
 		return &KeepLocalError{}
 
-	case outcome.TransferID == transferID &&
-		!outcome.Completed &&
-		outcome.ConflictFile != "":
+	case currentSyncOutcome.CompletedTransferID == activeTransferID &&
+		!currentSyncOutcome.IsTransferComplete &&
+		currentSyncOutcome.SavedConflictFile != "":
 
 		return &SyncConflictError{
-			ConflictFile: outcome.ConflictFile,
+			SavedConflictFile: currentSyncOutcome.SavedConflictFile,
 		}
 
-	case outcome.TransferID != transferID ||
-		!outcome.Completed ||
-		outcome.FileHash != expectedHash:
+	case currentSyncOutcome.CompletedTransferID != activeTransferID ||
+		!currentSyncOutcome.IsTransferComplete ||
+		currentSyncOutcome.VerifiedFileDigest != expectedSHA256Digest:
 
 		return fmt.Errorf(
 			"receiver did not confirm completion",
@@ -306,97 +308,98 @@ func CompleteChunkTransfer(
 // transferRequestWithClient performs a bounded HTTPS POST request to one of
 // FileSync's transfer endpoints and optionally decodes a JSON response.
 func transferRequestWithClient(
-	ctx context.Context,
-	client *http.Client,
-	addr string,
-	path string,
-	contentType string,
-	body []byte,
-	out interface{},
+	operationRequestContext context.Context,
+	activeHTTPClient *http.Client,
+	requestedNetworkAddress string,
+	currentFilePath string,
+	requestContentType string,
+	requestBodyBytes []byte,
+	decodedResponseTarget interface{},
 ) error {
 	// Metadata/control requests have a smaller limit than raw chunk uploads.
 	maxReqBytes := 8 << 20
 
-	if contentType == "application/octet-stream" {
+	if requestContentType == "application/octet-stream" {
 		maxReqBytes = maxTransferChunkSize
 	}
 
-	if len(body) > maxReqBytes {
+	// Check the serialized length so the request stays within the receiver's metadata limit.
+	if len(requestBodyBytes) > maxReqBytes {
 		return fmt.Errorf(
 			"transfer request exceeds size limit",
 		)
 	}
 
-	req, err := http.NewRequestWithContext(
-		ctx,
+	outboundHTTPRequest, httpRequestCreationError := http.NewRequestWithContext(
+		operationRequestContext,
 		http.MethodPost,
-		"https://"+addr+path,
-		bytes.NewReader(body),
+		"https://"+requestedNetworkAddress+currentFilePath,
+		bytes.NewReader(requestBodyBytes),
 	)
 
-	if err != nil {
-		return err
+	if httpRequestCreationError != nil {
+		return httpRequestCreationError
 	}
 
-	req.Header.Set(
+	outboundHTTPRequest.Header.Set(
 		"Content-Type",
-		contentType,
+		requestContentType,
 	)
 
-	resp, err := client.Do(req)
-	if err != nil {
+	receivedHTTPResponse, httpRequestCreationError := activeHTTPClient.Do(outboundHTTPRequest)
+	if httpRequestCreationError != nil {
 		return fmt.Errorf(
 			"transfer request: %w",
-			err,
+			httpRequestCreationError,
 		)
 	}
 
-	defer resp.Body.Close()
+	defer receivedHTTPResponse.Body.Close()
 
 	// Preserve receiver error details instead of treating every failure equally.
-	if resp.StatusCode != http.StatusOK {
-		return parseBoundedHTTPError(resp)
+	if receivedHTTPResponse.StatusCode != http.StatusOK {
+		return parseBoundedHTTPError(receivedHTTPResponse)
 	}
 
 	// Chunk-upload requests do not require a response body.
-	if out == nil {
+	if decodedResponseTarget == nil {
 		return nil
 	}
 
 	/*
-		Bound JSON responses before decoding them so an unexpected peer cannot
-		cause the sender to allocate an unlimited amount of response data.
+		Restrict JSON responses before decoding them so an unexpected peer cannot cause the
+		sender to allocate an unlimited amount of response data.
 	*/
-	raw, err := io.ReadAll(
+	rawInputBytes, httpRequestCreationError := io.ReadAll(
 		io.LimitReader(
-			resp.Body,
+			receivedHTTPResponse.Body,
 			(8<<20)+1,
 		),
 	)
 
-	if err != nil {
-		return err
+	if httpRequestCreationError != nil {
+		return httpRequestCreationError
 	}
 
-	if len(raw) > 8<<20 {
+	if len(rawInputBytes) > 8<<20 {
 		return fmt.Errorf(
 			"transfer response exceeds size limit",
 		)
 	}
 
-	// Reject unknown JSON fields rather than silently accepting malformed data.
-	dec := json.NewDecoder(
-		bytes.NewReader(raw),
+	// Refuse unknown JSON fields rather than silently accepting malformed data.
+	responseJSONDecoder := json.NewDecoder(
+		bytes.NewReader(rawInputBytes),
 	)
 
-	dec.DisallowUnknownFields()
+	responseJSONDecoder.DisallowUnknownFields()
 
-	if err := dec.Decode(out); err != nil {
-		return err
+	if jsonDecodingError := responseJSONDecoder.Decode(decodedResponseTarget); jsonDecodingError != nil {
+		return jsonDecodingError
 	}
 
 	// Transfer responses must contain exactly one JSON value.
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
+	if jsonDecodingError := responseJSONDecoder.Decode(&struct{}{}); jsonDecodingError != io.EOF {
 		return fmt.Errorf(
 			"expected one transfer response",
 		)
@@ -405,208 +408,209 @@ func transferRequestWithClient(
 	return nil
 }
 
-// parseBoundedHTTPError reads a limited amount of error text from a failed
-// receiver response and wraps it together with the HTTP status code.
+// parseBoundedHTTPError loads a limited amount of error text from a failed receiver response and
+// wraps it together with the HTTP status code.
 func parseBoundedHTTPError(
-	resp *http.Response,
+	receivedHTTPResponse *http.Response,
 ) error {
 	const maxErrBytes = 4096
 
-	raw, err := io.ReadAll(
+	rawInputBytes, bodyReadError := io.ReadAll(
 		io.LimitReader(
-			resp.Body,
+			receivedHTTPResponse.Body,
 			maxErrBytes+1,
 		),
 	)
 
-	if err != nil {
+	if bodyReadError != nil {
 		return fmt.Errorf(
 			"transfer request failed: %s (cannot read receiver error: %v)",
-			resp.Status,
-			err,
+			receivedHTTPResponse.Status,
+			bodyReadError,
 		)
 	}
 
-	// Mark receiver messages that exceeded the local error-text limit.
-	truncated := len(raw) > maxErrBytes
+	// Flag receiver messages that exceeded the local error-text limit.
+	wasPreviewTruncated := len(rawInputBytes) > maxErrBytes
 
-	if truncated {
-		raw = raw[:maxErrBytes]
+	if wasPreviewTruncated {
+		rawInputBytes = rawInputBytes[:maxErrBytes]
 	}
 
-	msg := strings.TrimSpace(
-		string(raw),
+	statusMessageText := strings.TrimSpace(
+		string(rawInputBytes),
 	)
 
-	if truncated {
-		msg += " [truncated]"
+	if wasPreviewTruncated {
+		statusMessageText += " [truncated]"
 	}
 
-	if msg == "" {
+	if statusMessageText == "" {
 		return &httpStatusError{
-			StatusCode: resp.StatusCode,
-			Message: fmt.Sprintf(
+			ResponseStatusCode: receivedHTTPResponse.StatusCode,
+			ResponseErrorMessage: fmt.Sprintf(
 				"transfer request failed: %s",
-				resp.Status,
+				receivedHTTPResponse.Status,
 			),
 		}
 	}
 
 	return &httpStatusError{
-		StatusCode: resp.StatusCode,
-		Message: fmt.Sprintf(
+		ResponseStatusCode: receivedHTTPResponse.StatusCode,
+		ResponseErrorMessage: fmt.Sprintf(
 			"transfer request failed: %s: %s",
-			resp.Status,
-			msg,
+			receivedHTTPResponse.Status,
+			statusMessageText,
 		),
 	}
 }
 
-// PingDevice queries a peer's /ping endpoint over HTTPS and returns its public
+// PingSyncPeerDevice queries a peer's /ping endpoint over HTTPS and returns its public
 // FileSync identity information and CA fingerprint.
-func PingDevice(
-	addr string,
-	clients ...*http.Client,
+func PingSyncPeerDevice(
+	requestedNetworkAddress string,
+	optionalHTTPClients ...*http.Client,
 ) (*PingResponse, error) {
-	var httpClient *http.Client
+	var requestHTTPClient *http.Client
 
 	/*
 		Use a supplied authenticated client when available. Otherwise create a
 		short-lived bootstrap TLS client suitable for the initial peer query.
 	*/
-	if len(clients) > 0 && clients[0] != nil {
-		httpClient = clients[0]
+	if len(optionalHTTPClients) > 0 && optionalHTTPClients[0] != nil {
+		requestHTTPClient = optionalHTTPClients[0]
 	} else {
-		httpClient = bootstrapTLSHTTPClient(
+		requestHTTPClient = bootstrapTLSHTTPClient(
 			"",
 			5*time.Second,
 			nil,
 		)
 
-		defer httpClient.CloseIdleConnections()
+		defer requestHTTPClient.CloseIdleConnections()
 	}
 
-	resp, err := httpClient.Get(
-		"https://" + addr + "/ping",
+	receivedHTTPResponse, currentOperationError := requestHTTPClient.Get(
+		"https://" + requestedNetworkAddress + "/ping",
 	)
 
-	if err != nil {
-		return nil, err
+	if currentOperationError != nil {
+		return nil, currentOperationError
 	}
 
-	defer resp.Body.Close()
+	defer receivedHTTPResponse.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
+	if receivedHTTPResponse.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf(
 			"device returned status: %s",
-			resp.Status,
+			receivedHTTPResponse.Status,
 		)
 	}
 
-	var ping PingResponse
+	var peerPingResponse PingResponse
 
-	if err := json.NewDecoder(
-		resp.Body,
-	).Decode(&ping); err != nil {
-		return nil, err
+	if currentOperationError := json.NewDecoder(
+		receivedHTTPResponse.Body,
+	).Decode(&peerPingResponse); currentOperationError != nil {
+		return nil, currentOperationError
 	}
 
-	return &ping, nil
+	return &peerPingResponse, nil
 }
 
-// SendFile sends a complete file together with its metadata in a multipart
-// request over the selected TLS HTTP client.
+// SendWholeFileToPeer transmits a complete file together with its metadata in a multipart request over the
+// selected TLS HTTP client.
 //
 // This path is used for whole-file transfer/benchmark behavior rather than
 // the normal incremental chunk-transfer protocol.
-func SendFile(
-	ctx context.Context,
-	addr string,
-	meta FileMetadata,
-	fileData []byte,
-	clients ...*http.Client,
+func SendWholeFileToPeer(
+	operationRequestContext context.Context,
+	requestedNetworkAddress string,
+	proposedFileMetadata FileMetadata,
+	receivedFileBytes []byte,
+	optionalHTTPClients ...*http.Client,
 ) error {
-	if err := validateFileMetadata(meta); err != nil {
-		return err
+	if currentOperationError := validateFileMetadata(proposedFileMetadata); currentOperationError != nil {
+		return currentOperationError
 	}
 
 	/*
 		Construct one multipart payload containing both the serialized transfer
 		metadata and the complete file contents.
 	*/
-	var buf bytes.Buffer
+	var chunkReadBuffer bytes.Buffer
 
-	mw := multipart.NewWriter(&buf)
+	uploadMultipartWriter := multipart.NewWriter(&chunkReadBuffer)
 
-	metaJSON, err := json.Marshal(meta)
-	if err != nil {
-		return err
+	encodedMetadataJSON, jsonEncodingError := json.Marshal(proposedFileMetadata)
+	if jsonEncodingError != nil {
+		return jsonEncodingError
 	}
 
-	if err := mw.WriteField(
+	if currentOperationError := uploadMultipartWriter.WriteField(
 		"metadata",
-		string(metaJSON),
-	); err != nil {
-		return err
+		string(encodedMetadataJSON),
+	); currentOperationError != nil {
+		return currentOperationError
 	}
 
-	part, err := mw.CreateFormFile(
+	currentMultipartPart, jsonEncodingError := uploadMultipartWriter.CreateFormFile(
 		"file",
-		meta.FileName,
+		proposedFileMetadata.RelativeFileName,
 	)
 
-	if err != nil {
-		return err
+	if jsonEncodingError != nil {
+		return jsonEncodingError
 	}
 
-	if _, err := part.Write(fileData); err != nil {
-		return err
+	// Surface a write failure before the caller treats this output as complete.
+	if _, outputWriteError := currentMultipartPart.Write(receivedFileBytes); outputWriteError != nil {
+		return outputWriteError
 	}
 
 	// Closing the multipart writer adds the final MIME boundary.
-	if err := mw.Close(); err != nil {
-		return err
+	if resourceCloseError := uploadMultipartWriter.Close(); resourceCloseError != nil {
+		return resourceCloseError
 	}
 
-	req, err := http.NewRequestWithContext(
-		ctx,
+	outboundHTTPRequest, jsonEncodingError := http.NewRequestWithContext(
+		operationRequestContext,
 		http.MethodPost,
-		"https://"+addr+"/file",
-		&buf,
+		"https://"+requestedNetworkAddress+"/file",
+		&chunkReadBuffer,
 	)
 
-	if err != nil {
-		return err
+	if jsonEncodingError != nil {
+		return jsonEncodingError
 	}
 
-	req.Header.Set(
+	outboundHTTPRequest.Header.Set(
 		"Content-Type",
-		mw.FormDataContentType(),
+		uploadMultipartWriter.FormDataContentType(),
 	)
 
-	resp, err := selectTransferClient(
-		clients,
-	).Do(req)
+	receivedHTTPResponse, jsonEncodingError := selectTransferClient(
+		optionalHTTPClients,
+	).Do(outboundHTTPRequest)
 
-	if err != nil {
-		return err
+	if jsonEncodingError != nil {
+		return jsonEncodingError
 	}
 
-	defer resp.Body.Close()
+	defer receivedHTTPResponse.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		detail, _ := io.ReadAll(
+	if receivedHTTPResponse.StatusCode != http.StatusOK {
+		operationDetailText, _ := io.ReadAll(
 			io.LimitReader(
-				resp.Body,
+				receivedHTTPResponse.Body,
 				4096,
 			),
 		)
 
 		return fmt.Errorf(
 			"whole-file transfer: %s: %s",
-			resp.Status,
+			receivedHTTPResponse.Status,
 			strings.TrimSpace(
-				string(detail),
+				string(operationDetailText),
 			),
 		)
 	}
@@ -615,32 +619,32 @@ func SendFile(
 		The receiver still performs its normal verification/conflict processing
 		and reports the resulting state through TransferCompletion.
 	*/
-	var outcome TransferCompletion
+	var currentSyncOutcome TransferCompletion
 
-	if err := json.NewDecoder(
+	if currentOperationError := json.NewDecoder(
 		io.LimitReader(
-			resp.Body,
+			receivedHTTPResponse.Body,
 			1<<20,
 		),
-	).Decode(&outcome); err != nil {
-		return err
+	).Decode(&currentSyncOutcome); currentOperationError != nil {
+		return currentOperationError
 	}
 
 	switch {
-	case outcome.KeepLocal &&
-		!outcome.Completed:
+	case currentSyncOutcome.KeptLocalRevision &&
+		!currentSyncOutcome.IsTransferComplete:
 
 		return &KeepLocalError{}
 
-	case outcome.ConflictFile != "" &&
-		!outcome.Completed:
+	case currentSyncOutcome.SavedConflictFile != "" &&
+		!currentSyncOutcome.IsTransferComplete:
 
 		return &SyncConflictError{
-			ConflictFile: outcome.ConflictFile,
+			SavedConflictFile: currentSyncOutcome.SavedConflictFile,
 		}
 
-	case !outcome.Completed ||
-		outcome.FileHash != meta.FileHash:
+	case !currentSyncOutcome.IsTransferComplete ||
+		currentSyncOutcome.VerifiedFileDigest != proposedFileMetadata.WholeFileDigest:
 
 		return fmt.Errorf(
 			"receiver did not verify the whole file",
@@ -654,130 +658,130 @@ func SendFile(
 // FetchFileMetadata retrieves the current metadata for a named file from an
 // authorized peer and validates the returned metadata before using it.
 func FetchFileMetadata(
-	ctx context.Context,
-	addr string,
-	fileName string,
-	clients ...*http.Client,
+	operationRequestContext context.Context,
+	requestedNetworkAddress string,
+	targetFileName string,
+	optionalHTTPClients ...*http.Client,
 ) (FileMetadata, error) {
-	endpoint :=
+	targetEndpointURL :=
 		"https://" +
-			addr +
+			requestedNetworkAddress +
 			"/files/metadata?name=" +
-			url.QueryEscape(fileName)
+			url.QueryEscape(targetFileName)
 
-	req, err := http.NewRequestWithContext(
-		ctx,
+	outboundHTTPRequest, httpRequestCreationError := http.NewRequestWithContext(
+		operationRequestContext,
 		http.MethodGet,
-		endpoint,
+		targetEndpointURL,
 		nil,
 	)
 
-	if err != nil {
-		return FileMetadata{}, err
+	if httpRequestCreationError != nil {
+		return FileMetadata{}, httpRequestCreationError
 	}
 
-	resp, err := selectTransferClient(
-		clients,
-	).Do(req)
+	receivedHTTPResponse, httpRequestCreationError := selectTransferClient(
+		optionalHTTPClients,
+	).Do(outboundHTTPRequest)
 
-	if err != nil {
-		return FileMetadata{}, err
+	if httpRequestCreationError != nil {
+		return FileMetadata{}, httpRequestCreationError
 	}
 
-	defer resp.Body.Close()
+	defer receivedHTTPResponse.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		detail, _ := io.ReadAll(
+	if receivedHTTPResponse.StatusCode != http.StatusOK {
+		operationDetailText, _ := io.ReadAll(
 			io.LimitReader(
-				resp.Body,
+				receivedHTTPResponse.Body,
 				4096,
 			),
 		)
 
 		return FileMetadata{}, fmt.Errorf(
 			"metadata request failed: %s: %s",
-			resp.Status,
+			receivedHTTPResponse.Status,
 			strings.TrimSpace(
-				string(detail),
+				string(operationDetailText),
 			),
 		)
 	}
 
-	// Bound the metadata response before decoding it.
-	var meta FileMetadata
+	// Restrict the metadata response before decoding it.
+	var proposedFileMetadata FileMetadata
 
-	if err := json.NewDecoder(
+	if currentOperationError := json.NewDecoder(
 		io.LimitReader(
-			resp.Body,
+			receivedHTTPResponse.Body,
 			8<<20,
 		),
-	).Decode(&meta); err != nil {
-		return FileMetadata{}, err
+	).Decode(&proposedFileMetadata); currentOperationError != nil {
+		return FileMetadata{}, currentOperationError
 	}
 
 	// Do not trust peer metadata until it passes the normal validation rules.
-	if err := validateFileMetadata(meta); err != nil {
-		return FileMetadata{}, err
+	if currentOperationError := validateFileMetadata(proposedFileMetadata); currentOperationError != nil {
+		return FileMetadata{}, currentOperationError
 	}
 
-	return meta, nil
+	return proposedFileMetadata, nil
 }
 
 // FetchChunkFromAddress downloads one chunk identified by its SHA-256 digest
 // and independently verifies that the received bytes produce that same hash.
 func FetchChunkFromAddress(
-	ctx context.Context,
-	addr string,
-	chunkHash string,
-	clients ...*http.Client,
+	operationRequestContext context.Context,
+	requestedNetworkAddress string,
+	expectedChunkDigest string,
+	optionalHTTPClients ...*http.Client,
 ) ([]byte, error) {
-	// Reject malformed hashes before placing them into the request URL.
-	if !validLocationHash(chunkHash) {
+	// Refuse malformed hashes before placing them into the request URL.
+	if !validLocationHash(expectedChunkDigest) {
 		return nil, fmt.Errorf(
 			"invalid chunk hash",
 		)
 	}
 
-	endpoint :=
+	targetEndpointURL :=
 		"https://" +
-			addr +
+			requestedNetworkAddress +
 			"/chunks/data?hash=" +
-			url.QueryEscape(chunkHash)
+			url.QueryEscape(expectedChunkDigest)
 
-	req, err := http.NewRequestWithContext(
-		ctx,
+	outboundHTTPRequest, httpRequestCreationError := http.NewRequestWithContext(
+		operationRequestContext,
 		http.MethodGet,
-		endpoint,
+		targetEndpointURL,
 		nil,
 	)
 
-	if err != nil {
-		return nil, err
+	if httpRequestCreationError != nil {
+		return nil, httpRequestCreationError
 	}
 
-	resp, err := selectTransferClient(
-		clients,
-	).Do(req)
+	receivedHTTPResponse, httpRequestCreationError := selectTransferClient(
+		optionalHTTPClients,
+	).Do(outboundHTTPRequest)
 
-	if err != nil {
-		return nil, err
+	if httpRequestCreationError != nil {
+		return nil, httpRequestCreationError
 	}
 
-	defer resp.Body.Close()
+	defer receivedHTTPResponse.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		detail, _ := io.ReadAll(
+	if receivedHTTPResponse.StatusCode != http.StatusOK {
+		operationDetailText, _ := io.ReadAll(
 			io.LimitReader(
-				resp.Body,
+				receivedHTTPResponse.Body,
 				4096,
 			),
 		)
 
 		return nil, fmt.Errorf(
 			"chunk fetch failed: %s: %s",
-			resp.Status,
+			receivedHTTPResponse.Status,
 			strings.TrimSpace(
-				string(detail),
+				string(operationDetailText),
 			),
 		)
 	}
@@ -786,18 +790,18 @@ func FetchChunkFromAddress(
 		Read no more than one byte beyond the maximum legal chunk size so an
 		oversized peer response can be detected without unbounded allocation.
 	*/
-	payload, err := io.ReadAll(
+	requestPayloadBytes, httpRequestCreationError := io.ReadAll(
 		io.LimitReader(
-			resp.Body,
+			receivedHTTPResponse.Body,
 			maxTransferChunkSize+1,
 		),
 	)
 
-	if err != nil {
-		return nil, err
+	if httpRequestCreationError != nil {
+		return nil, httpRequestCreationError
 	}
 
-	if len(payload) > maxTransferChunkSize {
+	if len(requestPayloadBytes) > maxTransferChunkSize {
 		return nil, fmt.Errorf(
 			"chunk exceeds transfer limit",
 		)
@@ -808,13 +812,13 @@ func FetchChunkFromAddress(
 		succeeded. Recompute SHA-256 locally and require it to match the digest
 		that was requested.
 	*/
-	sum := sha256.Sum256(payload)
+	computedDigestBytes := sha256.Sum256(requestPayloadBytes)
 
-	if hex.EncodeToString(sum[:]) != chunkHash {
+	if hex.EncodeToString(computedDigestBytes[:]) != expectedChunkDigest {
 		return nil, fmt.Errorf(
 			"downloaded chunk SHA-256 mismatch",
 		)
 	}
 
-	return payload, nil
+	return requestPayloadBytes, nil
 }
