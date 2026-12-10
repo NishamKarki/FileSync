@@ -1,4 +1,8 @@
 // Author: Rabindra Neupane
+
+// Transfer handlers share request decoding, chunk validation, and cache staging.
+// Length and SHA-256 checks prevent invalid chunk data from becoming reusable.
+
 package network
 
 import (
@@ -13,13 +17,17 @@ import (
 	"path/filepath"
 )
 
-const maxTransferChunkSize = 16 << 20
+// Limit a single transferred chunk to 16 MiB.
+const maxChunkSize = 16 << 20
 
-// Nisham Karki
-// ErrReceivedChunkIntegrity is the sentinel error wrapped by all received-chunk integrity failures.
+// This received-chunk integrity validation was implemented by Nisham Karki.
+//
+// ErrReceivedChunkIntegrity is the sentinel error wrapped by all received-chunk
+// integrity failures so callers can recognize integrity problems with errors.Is.
 var ErrReceivedChunkIntegrity = errors.New("received chunk integrity verification failed")
 
-// ReceivedChunkIntegrityCode classifies why an incoming or staged chunk failed validation.
+// ReceivedChunkIntegrityCode classifies the specific reason an incoming or
+// staged chunk failed validation.
 type ReceivedChunkIntegrityCode string
 
 const (
@@ -29,7 +37,8 @@ const (
 	IntegrityHashMismatch    ReceivedChunkIntegrityCode = "HASH_MISMATCH"
 )
 
-// ReceivedChunkIntegrityError carries structured diagnostics for a rejected chunk.
+// ReceivedChunkIntegrityError carries structured diagnostics for a rejected
+// chunk, including expected and actual size/hash values where available.
 type ReceivedChunkIntegrityError struct {
 	Code         ReceivedChunkIntegrityCode
 	ChunkIndex   int
@@ -40,136 +49,182 @@ type ReceivedChunkIntegrityError struct {
 	Cause        error
 }
 
-func (e *ReceivedChunkIntegrityError) Error() string {
-	switch e.Code {
+// Error returns a detailed explanation for the specific integrity check that failed.
+func (caughtOperationError *ReceivedChunkIntegrityError) Error() string {
+	switch caughtOperationError.Code {
 	case IntegrityInvalidMetadata:
-		return fmt.Sprintf("chunk %d rejected because transfer metadata is invalid: %v", e.ChunkIndex, e.Cause)
+		return fmt.Sprintf("chunk %d rejected because transfer metadata is invalid: %v", caughtOperationError.ChunkIndex, caughtOperationError.Cause)
 	case IntegrityInvalidIndex:
-		return fmt.Sprintf("chunk %d rejected because the chunk index is outside the expected range", e.ChunkIndex)
+		return fmt.Sprintf("chunk %d rejected because the chunk index is outside the expected range", caughtOperationError.ChunkIndex)
 	case IntegritySizeMismatch:
-		return fmt.Sprintf("chunk %d rejected because its size does not match: expected %d bytes, received %d bytes", e.ChunkIndex, e.ExpectedSize, e.ActualSize)
+		return fmt.Sprintf("chunk %d rejected because its size does not match: expected %d bytes, received %d bytes", caughtOperationError.ChunkIndex, caughtOperationError.ExpectedSize, caughtOperationError.ActualSize)
 	case IntegrityHashMismatch:
-		return fmt.Sprintf("chunk %d rejected because its SHA-256 hash does not match: expected %s, received %s", e.ChunkIndex, e.ExpectedHash, e.ActualHash)
+		return fmt.Sprintf("chunk %d rejected because its SHA-256 hash does not match: expected %s, received %s", caughtOperationError.ChunkIndex, caughtOperationError.ExpectedHash, caughtOperationError.ActualHash)
 	default:
-		return fmt.Sprintf("chunk %d failed integrity verification", e.ChunkIndex)
+		return fmt.Sprintf("chunk %d failed integrity verification", caughtOperationError.ChunkIndex)
 	}
 }
 
-func (e *ReceivedChunkIntegrityError) Unwrap() error {
+// Unwrap allows errors.Is to match every structured integrity failure against
+// the shared ErrReceivedChunkIntegrity sentinel.
+func (caughtOperationError *ReceivedChunkIntegrityError) Unwrap() error {
 	return ErrReceivedChunkIntegrity
 }
 
-func expectedReceivedChunkSize(meta FileMetadata, idx int) (int64, error) {
-	if err := validateFileMetadata(meta); err != nil {
-		return 0, &ReceivedChunkIntegrityError{Code: IntegrityInvalidMetadata, ChunkIndex: idx, Cause: err}
+// expectedChunkBytes validates the transfer metadata and calculates the
+// exact expected byte length for one chunk.
+//
+// Normal chunks use meta.ChunkSize while the final chunk may contain fewer
+// bytes depending on the total file size.
+func expectedChunkBytes(chunkBytesMeta FileMetadata, currentChunkIndex int) (int64, error) {
+	if validateFileError := validateFileMetadata(chunkBytesMeta); validateFileError != nil {
+		return 0, &ReceivedChunkIntegrityError{Code: IntegrityInvalidMetadata, ChunkIndex: currentChunkIndex, Cause: validateFileError}
 	}
-	if idx < 0 || idx >= len(meta.ChunkHashes) {
-		return 0, &ReceivedChunkIntegrityError{Code: IntegrityInvalidIndex, ChunkIndex: idx}
+	if currentChunkIndex < 0 || currentChunkIndex >= len(chunkBytesMeta.ChunkHashes) {
+		return 0, &ReceivedChunkIntegrityError{Code: IntegrityInvalidIndex, ChunkIndex: currentChunkIndex}
 	}
-	wantSize := meta.ChunkSize
-	if idx == len(meta.ChunkHashes)-1 {
-		wantSize = meta.FileSize - int64(idx)*meta.ChunkSize
+
+	transferWantSize := chunkBytesMeta.ChunkSize
+	if currentChunkIndex == len(chunkBytesMeta.ChunkHashes)-1 {
+		transferWantSize = chunkBytesMeta.FileSize - int64(currentChunkIndex)*chunkBytesMeta.ChunkSize
 	}
-	if wantSize < 0 || wantSize > maxTransferChunkSize {
-		return 0, &ReceivedChunkIntegrityError{Code: IntegritySizeMismatch, ChunkIndex: idx, ExpectedSize: wantSize, ActualSize: -1}
+
+	// Reject impossible or oversized expected chunk lengths before reading data.
+	if transferWantSize < 0 || transferWantSize > maxChunkSize {
+		return 0, &ReceivedChunkIntegrityError{Code: IntegritySizeMismatch, ChunkIndex: currentChunkIndex, ExpectedSize: transferWantSize, ActualSize: -1}
 	}
-	return wantSize, nil
+
+	return transferWantSize, nil
 }
 
-// ValidateReceivedChunkIntegrity verifies metadata, chunk index, byte length, and SHA-256 digest
-// before a received chunk is written to staging or used for reconstruction.
-func ValidateReceivedChunkIntegrity(meta FileMetadata, idx int, chunkData []byte) error {
-	wantSize, err := expectedReceivedChunkSize(meta, idx)
-	if err != nil {
-		return err
+// This received-chunk validation logic was implemented by Nisham Karki.
+//
+// ValidateReceivedChunkIntegrity verifies metadata, chunk index, byte length,
+// and SHA-256 digest before a received chunk is written to staging or used for
+// reconstruction.
+func ValidateReceivedChunkIntegrity(chunkIntegrityMeta FileMetadata, currentChunkIndex int, transferChunkData []byte) error {
+	// Determine the exact number of bytes this chunk should contain.
+	transferWantSize, expectedChunkError := expectedChunkBytes(chunkIntegrityMeta, currentChunkIndex)
+	if expectedChunkError != nil {
+		return expectedChunkError
 	}
-	gotSize := int64(len(chunkData))
-	if gotSize != wantSize {
+
+	// Size validation catches truncated or oversized chunks before hashing them.
+	transferGotSize := int64(len(transferChunkData))
+	if transferGotSize != transferWantSize {
 		return &ReceivedChunkIntegrityError{
 			Code:         IntegritySizeMismatch,
-			ChunkIndex:   idx,
-			ExpectedSize: wantSize,
-			ActualSize:   gotSize,
+			ChunkIndex:   currentChunkIndex,
+			ExpectedSize: transferWantSize,
+			ActualSize:   transferGotSize,
 		}
 	}
-	sum := sha256.Sum256(chunkData)
-	gotHash := hex.EncodeToString(sum[:])
-	wantHash := meta.ChunkHashes[idx]
-	if gotHash != wantHash {
+
+	/*
+		Recompute SHA-256 from the received bytes and compare it with the
+		expected digest from the ordered file metadata.
+	*/
+	computedChunkDigest := sha256.Sum256(transferChunkData)
+	transferGotHash := hex.EncodeToString(computedChunkDigest[:])
+	transferWantHash := chunkIntegrityMeta.ChunkHashes[currentChunkIndex]
+	if transferGotHash != transferWantHash {
 		return &ReceivedChunkIntegrityError{
 			Code:         IntegrityHashMismatch,
-			ChunkIndex:   idx,
-			ExpectedSize: wantSize,
-			ActualSize:   gotSize,
-			ExpectedHash: wantHash,
-			ActualHash:   gotHash,
+			ChunkIndex:   currentChunkIndex,
+			ExpectedSize: transferWantSize,
+			ActualSize:   transferGotSize,
+			ExpectedHash: transferWantHash,
+			ActualHash:   transferGotHash,
 		}
 	}
+
 	return nil
 }
 
-// readTransferJSON validates a POST request and decodes a single strict JSON payload.
-func readTransferJSON(w http.ResponseWriter, r *http.Request, target interface{}) error {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
+// readTransferJSON validates a POST request and decodes exactly one strict JSON payload.
+//
+// Unknown fields and additional JSON values are rejected so transfer endpoints
+// do not silently accept malformed or ambiguous requests.
+func readTransferJSON(httpResponseWriter http.ResponseWriter, incomingHTTPRequest *http.Request, selectedTransferTarget interface{}) error {
+	if incomingHTTPRequest.Method != http.MethodPost {
+		httpResponseWriter.Header().Set("Allow", http.MethodPost)
 		return fmt.Errorf("only POST requests are allowed")
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
+	// Bound request bodies to prevent unexpectedly large JSON payloads.
+	incomingHTTPRequest.Body = http.MaxBytesReader(httpResponseWriter, incomingHTTPRequest.Body, 8<<20)
+	newDecoderDec := json.NewDecoder(incomingHTTPRequest.Body)
+	newDecoderDec.DisallowUnknownFields()
 
-	if err := dec.Decode(target); err != nil {
-		return err
+	if payloadDecodingError := newDecoderDec.Decode(selectedTransferTarget); payloadDecodingError != nil {
+		return payloadDecodingError
 	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
+
+	// Require the body to contain exactly one JSON object/value.
+	if operationDecodeError := newDecoderDec.Decode(&struct{}{}); operationDecodeError != io.EOF {
 		return fmt.Errorf("expected one JSON object")
 	}
+
 	return nil
 }
 
-// writeTransferJSON serializes payload as application/json to the response writer.
-func writeTransferJSON(w http.ResponseWriter, payload interface{}) {
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(payload)
+// writeTransferJSON serializes a transfer response as application/json.
+// The handler sends the protocol response with its JSON content type.
+func writeTransferJSON(httpResponseWriter http.ResponseWriter, currentRequestPayload interface{}) {
+	httpResponseWriter.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(httpResponseWriter).Encode(currentRequestPayload)
 }
 
-// reportTransferFailure logs stage diagnostics and writes an HTTP error response.
-func reportTransferFailure(w http.ResponseWriter, transferID, fileName, stage string, err error, code int) {
+// reportTransferFailure logs transfer-stage diagnostics and returns the same
+// failure to the remote peer as an HTTP error response.
+func reportTransferFailure(httpResponseWriter http.ResponseWriter, activeTransferID, workspaceFileName, transferFailureStage string, currentOperationError error, transferFailureCode int) {
 	fmt.Printf(
 		"Transfer completion failed: id=%q file=%q stage=%q error=%q\n",
-		transferID, fileName, stage, err.Error(),
+		activeTransferID, workspaceFileName, transferFailureStage, currentOperationError.Error(),
 	)
-	http.Error(w, fmt.Sprintf("%s: %v", stage, err), code)
+	http.Error(httpResponseWriter, fmt.Sprintf("%s: %v", transferFailureStage, currentOperationError), transferFailureCode)
 }
 
-// cacheVerifiedTransfer persists verified staged chunks into File Chunks and updates any provided index.
-func cacheVerifiedTransfer(root, staging string, meta FileMetadata, indexes ...*ChunkFileIndex) error {
-	var idxStore *ChunkFileIndex
-	if len(indexes) > 0 {
-		idxStore = indexes[0]
+// cacheVerifiedTransfer copies a completed transfer's verified staged chunks
+// into FileSync's persistent File Chunks directory and updates the optional
+// chunk index.
+//
+// Every staged chunk is verified again before it becomes reusable cached data.
+func cacheVerifiedTransfer(verifiedTransferRoot, verifiedTransferStaging string, verifiedTransferMeta FileMetadata, verifiedTransferIndexes ...*ChunkFileIndex) error {
+	var transferIdxStore *ChunkFileIndex
+	if len(verifiedTransferIndexes) > 0 {
+		transferIdxStore = verifiedTransferIndexes[0]
 	}
 
-	chunkDir := filepath.Join(root, "File Chunks", meta.FileName)
-	if err := os.MkdirAll(chunkDir, 0755); err != nil {
-		return err
+	// Create the persistent chunk directory for this synchronized file.
+	transferChunkDir := filepath.Join(verifiedTransferRoot, "File Chunks", verifiedTransferMeta.FileName)
+	if mkdirAllError := os.MkdirAll(transferChunkDir, 0755); mkdirAllError != nil {
+		return mkdirAllError
 	}
 
-	for seq := range meta.ChunkHashes {
-		blkName := fmt.Sprintf("chunk_%d.chunk", seq)
-		stagedPath := filepath.Join(staging, meta.FileName, blkName)
-		payload, err := readVerifiedChunk(stagedPath, meta, seq)
-		if err != nil {
-			return err
+	/*
+		Process chunks in metadata order, verifying each staged copy before
+		writing it into the normal chunk cache.
+	*/
+	for chunkSequenceNumber := range verifiedTransferMeta.ChunkHashes {
+		transferBlkName := fmt.Sprintf("chunk_%d.chunk", chunkSequenceNumber)
+		transferStagedPath := filepath.Join(verifiedTransferStaging, verifiedTransferMeta.FileName, transferBlkName)
+
+		currentRequestPayload, readVerifiedError := readVerifiedChunk(transferStagedPath, verifiedTransferMeta, chunkSequenceNumber)
+		if readVerifiedError != nil {
+			return readVerifiedError
 		}
 
-		storedPath := filepath.Join(chunkDir, blkName)
-		if err := os.WriteFile(storedPath, payload, 0644); err != nil {
-			return err
+		transferStoredPath := filepath.Join(transferChunkDir, transferBlkName)
+		if writeFileError := os.WriteFile(transferStoredPath, currentRequestPayload, 0644); writeFileError != nil {
+			return writeFileError
 		}
-		if idxStore != nil {
-			idxStore.Add(meta.ChunkHashes[seq], storedPath)
+
+		// Register the verified cached path for later chunk lookup when an index is available.
+		if transferIdxStore != nil {
+			transferIdxStore.Add(verifiedTransferMeta.ChunkHashes[chunkSequenceNumber], transferStoredPath)
 		}
 	}
+
 	return nil
 }

@@ -1,20 +1,34 @@
-/* Author: Santosh Tripathee
-   Sync Insights page. Deep indigo background, bright blue / red / purple gradients,
-   and everything animates in when the page opens or Replay is pressed. */
+/*
+ * Author: Santosh Tripathee
+ *
+ * Transfer charts and conflict figures use the same grid and chart tokens.
+ * The section styles handle dashboard resizing and replayed transitions.
+ */
 
-/* the page sits over the workspace, right of the sidebar, so the sidebar stays usable */
+
+/* ==========================================================================
+   INSIGHTS PAGE LAYOUT
+   ========================================================================== */
+
+/*
+   Insights sits over the normal workspace while leaving the desktop sidebar
+   visible so the user can still move between FileSync sections.
+*/
 .insights-page {
     position: fixed;
     top: 0;
     right: 0;
     bottom: 0;
     left: calc(var(--sidebar-width, 220px) + 6px);
+    /* Order this surface relative to the surrounding layers. */
     z-index: 30;
     box-sizing: border-box;
     padding: 18px 22px 22px;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     gap: 16px;
+    /* Let this section scroll when its contents exceed the available space. */
     overflow: auto;
     color: #eef0ff;
     font-family: Inter, "Segoe UI", system-ui, sans-serif;
@@ -23,80 +37,134 @@
         radial-gradient(800px 480px at 30% 110%, rgba(37, 99, 235, 0.22), transparent 60%),
         linear-gradient(150deg, #0a0b22 0%, #11123a 50%, #08091c 100%);
 }
+
+
+/* Completely remove Insights when another FileSync view is active. */
 .insights-page[hidden] {
     display: none;
 }
-/* on small windows the sidebar becomes a top bar, so cover the whole window */
+
+
+/*
+   On smaller windows the normal sidebar becomes a top navigation area,
+   allowing Insights to use the entire screen width.
+*/
 @media (max-width: 720px) {
-    .insights-page { left: 0; }
+    .insights-page {
+        left: 0;
+    }
 }
 
-/* while Insights is open, Sync Workspace should not look selected (only styled here) */
+
+/* ==========================================================================
+   SIDEBAR STATE
+   ========================================================================== */
+
+/*
+   While Insights is active, remove the selected appearance from the normal
+   Sync Workspace navigation item.
+*/
 body.insights-open .dashboard-tab.active-tab {
     color: var(--text-muted);
     font-weight: 500;
     border-color: transparent;
     background: transparent;
 }
-/* sidebar button: looks the same as the other selected tabs while the page is open */
+
+
+/* Give the Insights navigation entry the same selected style as other pages. */
 #insights-button.insights-nav-open {
     color: var(--text-primary);
     font-weight: 600;
+    /* Use the shared divider color to separate this surface. */
     border-color: var(--border-hairline);
     background: var(--bg-surface);
 }
+
+
 #insights-button.insights-nav-open .nav-icon-slot {
     color: var(--accent-blue);
 }
 
-/* top row: title on the left, view toggle and file picker on the right */
+
+/* ==========================================================================
+   PAGE HEADER AND CONTROLS
+   ========================================================================== */
+
+/*
+   Main Insights header: page identity on the left and interactive controls
+   such as Sent/Received, file selection, and Replay on the right.
+*/
 .ins-header {
     display: flex;
     flex-wrap: wrap;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     justify-content: space-between;
     gap: 14px;
 }
+
+
 .ins-title {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     gap: 12px;
+    /* Let this item shrink below its intrinsic text width. */
     min-width: 0;
 }
+
+
 .ins-title h1 {
     margin: 0;
     font-size: 24px;
     font-weight: 700;
     letter-spacing: -0.4px;
 }
+
+
+/* Supporting line below the title, including the live-status indicator. */
 .ins-title p {
     margin: 3px 0 0;
     display: flex;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     gap: 8px;
     font-size: 12px;
     color: #9aa0c8;
+    /* Keep this label on one line. */
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
+
+
+/* Green glowing dot indicates that Insights is showing live application data. */
 .ins-live-dot {
     width: 8px;
     height: 8px;
     border-radius: 50%;
     background: #10b981;
     box-shadow: 0 0 10px #10b981;
+    /* Keep this item at its own size when neighboring content needs room. */
     flex-shrink: 0;
 }
+
+
 .ins-controls {
     display: flex;
+    /* Allow content to move onto another line when space runs out. */
     flex-wrap: wrap;
     align-items: center;
     gap: 10px;
 }
+
+
+/* Compact utility button used by header controls. */
 .ins-icon-button {
     width: 36px;
     height: 36px;
+    /* Lay out rows or columns without depending on child margins. */
     display: grid;
     place-items: center;
     border-radius: 10px;
@@ -105,10 +173,15 @@ body.insights-open .dashboard-tab.active-tab {
     color: #e2e8ff;
     cursor: pointer;
 }
+
+
+/* Highlight the control while it is under the pointer. */
 .ins-icon-button:hover {
     background: rgba(255, 255, 255, 0.1);
 }
-/* Sent / Received switch */
+
+
+/* Sent / Received view selector. */
 .ins-toggle {
     display: flex;
     gap: 4px;
@@ -117,6 +190,8 @@ body.insights-open .dashboard-tab.active-tab {
     background: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(148, 163, 255, 0.16);
 }
+
+
 .ins-toggle button {
     height: 30px;
     padding: 0 14px;
@@ -128,16 +203,24 @@ body.insights-open .dashboard-tab.active-tab {
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
+    /* Animate the appearance change when the control enters its next state. */
     transition: background 0.25s, color 0.25s;
 }
+
+
+/* Highlight whichever transfer direction is currently selected. */
 .ins-toggle button.ins-on {
     color: #fff;
     background: linear-gradient(135deg, #2563eb, #4f46e5);
     box-shadow: 0 4px 14px rgba(37, 99, 235, 0.45);
 }
+
+
+/* File selector used to inspect metrics for a particular synchronized file. */
 .ins-file-pick {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     height: 38px;
     padding: 0 4px 0 12px;
@@ -147,6 +230,8 @@ body.insights-open .dashboard-tab.active-tab {
     font-size: 12px;
     color: #9aa0c8;
 }
+
+
 .ins-file-pick select {
     height: 30px;
     width: 220px;
@@ -160,6 +245,9 @@ body.insights-open .dashboard-tab.active-tab {
     font-weight: 600;
     cursor: pointer;
 }
+
+
+/* Replay restarts the dashboard animations so the transfer can be reviewed. */
 .ins-replay {
     height: 36px;
     padding: 0 16px;
@@ -174,33 +262,79 @@ body.insights-open .dashboard-tab.active-tab {
     box-shadow: 0 8px 20px rgba(225, 29, 72, 0.35);
 }
 
-/* the dashboard: 12 columns, three rows that share the screen height */
+
+/* ==========================================================================
+   DASHBOARD GRID
+   ========================================================================== */
+
+/*
+   Main dashboard uses twelve grid columns so metric cards can occupy several
+   different widths while still aligning consistently.
+*/
 .ins-grid {
     flex: 1;
     display: grid;
+    /* Allow grid tracks to shrink when text or numbers are wide. */
     grid-template-columns: repeat(12, minmax(0, 1fr));
     grid-auto-rows: minmax(200px, 1fr);
     gap: 14px;
 }
-.ins-span-3 { grid-column: span 3; }
-.ins-span-4 { grid-column: span 4; }
-.ins-span-5 { grid-column: span 5; }
-.ins-span-12 { grid-column: span 12; }
-/* narrower windows: two columns of cards, then one */
-@media (max-width: 1180px) {
-    .ins-span-3, .ins-span-4, .ins-span-5 { grid-column: span 6; }
-}
-@media (max-width: 760px) {
-    .ins-span-3, .ins-span-4, .ins-span-5 { grid-column: span 12; }
+
+
+.ins-span-3 {
+    grid-column: span 3;
 }
 
-/* every card: tinted glass with a hover lift, and it slides in one after another */
+.ins-span-4 {
+    grid-column: span 4;
+}
+
+.ins-span-5 {
+    grid-column: span 5;
+}
+
+.ins-span-12 {
+    grid-column: span 12;
+}
+
+
+/* Medium windows reduce the dashboard to roughly two cards per row. */
+@media (max-width: 1180px) {
+
+    .ins-span-3,
+    .ins-span-4,
+    .ins-span-5 {
+        grid-column: span 6;
+    }
+}
+
+
+/* Small windows stack all metric cards vertically. */
+@media (max-width: 760px) {
+
+    .ins-span-3,
+    .ins-span-4,
+    .ins-span-5 {
+        grid-column: span 12;
+    }
+}
+
+
+/* ==========================================================================
+   DASHBOARD CARDS AND ENTRANCE ANIMATION
+   ========================================================================== */
+
+/*
+   Each metric card starts slightly below its final position and transparent.
+   Adding .ins-play to the page reveals the cards using staggered delays.
+*/
 .ins-card {
     min-width: 0;
     min-height: 0;
     box-sizing: border-box;
     padding: 14px 16px;
     border-radius: 18px;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -209,176 +343,307 @@ body.insights-open .dashboard-tab.active-tab {
     background: linear-gradient(160deg, var(--tint), rgba(20, 22, 56, 0.94) 60%);
     opacity: 0;
     transform: translateY(16px);
+    /* Animate the appearance change when the control enters its next state. */
     transition: opacity 0.5s ease, transform 0.5s ease, box-shadow 0.25s, border-color 0.25s;
     transition-delay: calc(var(--i, 0) * 70ms);
 }
+
+
 .ins-play .ins-card {
     opacity: 1;
     transform: none;
 }
+
+
+/* Lift a card slightly while it is being inspected. */
 .ins-play .ins-card:hover {
     transform: translateY(-3px);
     border-color: rgba(165, 180, 252, 0.38);
     box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
     transition-delay: 0s;
 }
-/* Received view: the sender cards fade back, the receiver cards stay bright */
+
+
+/*
+   In Received view, sender-side cards remain visible for context but are
+   intentionally faded so receiver information becomes dominant.
+*/
 .ins-play .ins-view-received .ins-card:not(.ins-receiver) {
     opacity: 0.28;
 }
-.ins-tint-blue { --tint: rgba(37, 99, 235, 0.30); }
-.ins-tint-indigo { --tint: rgba(79, 70, 229, 0.30); }
-.ins-tint-red { --tint: rgba(225, 29, 72, 0.30); }
-.ins-tint-purple { --tint: rgba(147, 51, 234, 0.30); }
-.ins-tint-teal { --tint: rgba(13, 148, 136, 0.30); }
-.ins-tint-green { --tint: rgba(16, 185, 129, 0.26); }
 
+
+/* Card tint variables used to visually separate metric categories. */
+.ins-tint-blue {
+    --tint: rgba(37, 99, 235, 0.30);
+}
+
+.ins-tint-indigo {
+    --tint: rgba(79, 70, 229, 0.30);
+}
+
+.ins-tint-red {
+    --tint: rgba(225, 29, 72, 0.30);
+}
+
+.ins-tint-purple {
+    --tint: rgba(147, 51, 234, 0.30);
+}
+
+.ins-tint-teal {
+    --tint: rgba(13, 148, 136, 0.30);
+}
+
+.ins-tint-green {
+    --tint: rgba(16, 185, 129, 0.26);
+}
+
+
+/* Common card heading layout. */
 .ins-card-head {
     display: flex;
     align-items: center;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     gap: 10px;
     font-size: 14px;
     font-weight: 600;
 }
+
+
 .ins-card-head small,
 .ins-card-head span small {
     font-size: 11px;
     font-weight: 500;
     color: #9aa0c8;
+    /* Keep this label on one line. */
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
+
+
+/* Placeholder text used when a metric has no recorded data yet. */
 .ins-empty {
     margin: auto 0;
     font-size: 13px;
     color: #9aa0c8;
     line-height: 1.5;
 }
+
+
+/* Shared pill and accent-text helpers used throughout the dashboard. */
 .ins-pill {
     font-size: 11px;
     font-weight: 700;
     padding: 3px 8px;
     border-radius: 999px;
 }
-.ins-pill-blue { background: rgba(37, 99, 235, 0.22); color: #93c5fd; }
-.ins-blue { color: #60a5fa; }
-.ins-red { color: #fb7185; }
-.ins-muted { color: #7b80ad; font-weight: 500; }
 
-/* rings: they grow from empty to their value */
+
+.ins-pill-blue {
+    background: rgba(37, 99, 235, 0.22);
+    color: #93c5fd;
+}
+
+.ins-blue {
+    color: #60a5fa;
+}
+
+.ins-red {
+    color: #fb7185;
+}
+
+.ins-muted {
+    color: #7b80ad;
+    font-weight: 500;
+}
+
+
+/* ==========================================================================
+   CIRCULAR PROGRESS RINGS
+   ========================================================================== */
+
+/*
+   Circular SVG metrics animate their visible stroke from an empty ring to the
+   calculated value when the Insights replay state becomes active.
+*/
 .ins-ring-box {
     flex: 1;
     position: relative;
+    /* Lay out rows or columns without depending on child margins. */
     display: grid;
     place-items: center;
 }
+
+
 .ins-ring-track {
     stroke: rgba(255, 255, 255, 0.07);
 }
+
+
 .ins-ring-arc {
     stroke-dasharray: var(--empty);
+    /* Animate the appearance change when the control enters its next state. */
     transition: stroke-dasharray 1.5s cubic-bezier(0.22, 1, 0.36, 1) 0.3s;
     filter: drop-shadow(0 0 8px rgba(79, 70, 229, 0.9));
 }
+
+
 .ins-play .ins-ring-arc {
     stroke-dasharray: var(--dash);
 }
+
+
 .ins-ring-label {
     position: absolute;
     inset: 0;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
 }
+
+
 .ins-ring-label strong {
     font-size: 26px;
     font-weight: 800;
     letter-spacing: -1px;
 }
+
+
 .ins-ring-label small {
     font-size: 11px;
     color: #9aa0c8;
 }
 
-/* horizontal bars that grow from the left */
+
+/* ==========================================================================
+   HORIZONTAL METRIC BARS
+   ========================================================================== */
+
+/*
+   Horizontal comparison bars begin at zero width and expand to their
+   calculated CSS --w value during playback.
+*/
 .ins-bars {
     display: flex;
     flex-direction: column;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 6px;
 }
+
+
 .ins-bar-row {
     display: flex;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     font-size: 12px;
 }
+
+
 .ins-bar-track,
 .ins-size-track {
     height: 8px;
     border-radius: 4px;
     background: rgba(255, 255, 255, 0.07);
+    /* Clip content at the bounds of its container. */
     overflow: hidden;
 }
+
+
 .ins-bar-fill,
 .ins-size-fill {
     height: 100%;
     width: 0;
     border-radius: 4px;
+    /* Animate the appearance change when the control enters its next state. */
     transition: width 1.4s cubic-bezier(0.22, 1, 0.36, 1);
     transition-delay: calc(400ms + var(--d, 0ms));
 }
+
+
 .ins-play .ins-bar-fill,
 .ins-play .ins-size-fill {
     width: var(--w);
 }
+
+
 .ins-fill-blue {
     background: linear-gradient(90deg, #2563eb, #4f46e5);
     box-shadow: 0 0 10px rgba(59, 130, 246, 0.9);
 }
+
+
 .ins-fill-red {
     background: linear-gradient(90deg, #9333ea, #e11d48);
     box-shadow: 0 0 10px rgba(225, 29, 72, 0.7);
 }
 
-/* chunk tiles: they scan to grey, then the sent ones light up blue */
+
+/* ==========================================================================
+   CHUNK ACTIVITY TILES
+   ========================================================================== */
+
+/*
+   Chunk tiles first appear in a neutral scanned state. Chunks that were
+   actually transmitted then receive the brighter blue/indigo treatment.
+*/
 .ins-tiles-box {
     flex: 1;
     min-height: 0;
+    /* Lay out rows or columns without depending on child margins. */
     display: grid;
     place-items: center;
     overflow: hidden;
 }
+
+
 .ins-tiles {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-wrap: wrap;
     gap: 3px;
+    /* Limit horizontal growth as the window gets wider. */
     max-width: 100%;
 }
+
+
 .ins-tile {
     width: 11px;
     height: 11px;
     border-radius: 3px;
     background: rgba(255, 255, 255, 0.05);
+    /* Animate the appearance change when the control enters its next state. */
     transition: background 0.3s ease, box-shadow 0.3s ease;
     transition-delay: var(--d, 0ms);
 }
+
+
 .ins-play .ins-tile {
     background: rgba(148, 163, 255, 0.25);
 }
+
+
 .ins-play .ins-tile-sent {
     background: linear-gradient(135deg, #3b82f6, #4f46e5);
     box-shadow: 0 0 10px rgba(59, 130, 246, 1);
 }
+
+
+/* Legend identifies scanned chunks and chunks that were transferred. */
 .ins-legend {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 6px;
     font-size: 11px;
     font-weight: 500;
     color: #c7cbea;
 }
+
+
 .ins-key {
     width: 10px;
     height: 10px;
@@ -386,59 +651,104 @@ body.insights-open .dashboard-tab.active-tab {
     background: rgba(148, 163, 255, 0.25);
     margin-left: 6px;
 }
+
+
 .ins-key-sent {
     background: linear-gradient(135deg, #3b82f6, #4f46e5);
     box-shadow: 0 0 6px #3b82f6;
 }
+
+
+/* Summary statistics displayed beneath the chunk visualization. */
 .ins-stat-row {
     display: flex;
     gap: 10px;
 }
+
+
 .ins-stat {
     flex: 1;
     padding: 6px 12px;
     border-radius: 10px;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: baseline;
     gap: 6px;
     font-size: 12px;
     color: #9aa0c8;
 }
+
+
 .ins-stat strong {
     font-size: 19px;
     font-weight: 700;
 }
-.ins-stat-blue { background: rgba(37, 99, 235, 0.16); }
-.ins-stat-blue strong { color: #60a5fa; }
-.ins-stat-indigo { background: rgba(148, 163, 255, 0.12); }
-.ins-stat-indigo strong { color: #c7d2fe; }
-.ins-stat-red { background: rgba(225, 29, 72, 0.16); }
-.ins-stat-red strong { color: #fb7185; }
 
-/* three donuts in a row */
+
+.ins-stat-blue {
+    background: rgba(37, 99, 235, 0.16);
+}
+
+.ins-stat-blue strong {
+    color: #60a5fa;
+}
+
+.ins-stat-indigo {
+    background: rgba(148, 163, 255, 0.12);
+}
+
+.ins-stat-indigo strong {
+    color: #c7d2fe;
+}
+
+.ins-stat-red {
+    background: rgba(225, 29, 72, 0.16);
+}
+
+.ins-stat-red strong {
+    color: #fb7185;
+}
+
+
+/* ==========================================================================
+   DONUT METRICS
+   ========================================================================== */
+
+/* Arrange three compact circular statistics in a single row. */
 .ins-donuts {
     flex: 1;
     display: flex;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     justify-content: space-around;
     gap: 8px;
 }
+
+
 .ins-donut {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     font-size: 12px;
     color: #c7cbea;
 }
+
+
 .ins-donut-ring {
+    /* Provide a positioning reference for absolutely positioned children. */
     position: relative;
     width: 92px;
     height: 92px;
 }
+
+
 .ins-donut-ring strong {
     position: absolute;
     inset: 0;
+    /* Lay out rows or columns without depending on child margins. */
     display: grid;
     place-items: center;
     font-size: 15px;
@@ -446,37 +756,58 @@ body.insights-open .dashboard-tab.active-tab {
     color: #fff;
 }
 
-/* line chart: the line draws itself, then the dots pop in */
+
+/* ==========================================================================
+   TRANSFER LINE CHART
+   ========================================================================== */
+
+/*
+   The chart line reveals itself from left to right, followed by the area fill
+   and animated data points.
+*/
 .ins-chart {
     flex: 1;
     min-height: 0;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     gap: 8px;
 }
+
+
 .ins-axis {
     width: 30px;
     padding-bottom: 20px;
     display: flex;
     flex-direction: column;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     font-size: 10px;
     color: #9aa0c8;
     text-align: right;
 }
+
+
 .ins-plot-col {
     flex: 1;
+    /* Let this item shrink below its intrinsic text width. */
     min-width: 0;
     display: flex;
     flex-direction: column;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 6px;
 }
+
+
 .ins-plot {
     flex: 1;
+    /* Let nested content shrink within the available height. */
     min-height: 0;
     position: relative;
     border-bottom: 1px solid rgba(148, 163, 255, 0.16);
     background: linear-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px) 0 0 / 100% 50%;
 }
+
+
 .ins-plot svg {
     position: absolute;
     inset: 0;
@@ -484,24 +815,38 @@ body.insights-open .dashboard-tab.active-tab {
     height: 100%;
     overflow: visible;
 }
-/* the line is revealed from left to right */
+
+
+/* Hide the SVG from the right initially so the line appears to draw itself. */
 .ins-plot svg {
     clip-path: inset(-10px 100% -10px -10px);
     transition: clip-path 1.6s ease 0.3s;
 }
+
+
 .ins-play .ins-plot svg {
     clip-path: inset(-10px -10px -10px -10px);
 }
+
+
 .ins-line {
     filter: drop-shadow(0 0 6px rgba(147, 51, 234, 0.8));
 }
+
+
+/* Area shading appears slightly after the main chart line. */
 .ins-area {
     opacity: 0;
     transition: opacity 1s ease 0.9s;
 }
+
+
 .ins-play .ins-area {
     opacity: 1;
 }
+
+
+/* Individual data points scale into view after the chart begins drawing. */
 .ins-dot {
     position: absolute;
     width: 10px;
@@ -512,9 +857,12 @@ body.insights-open .dashboard-tab.active-tab {
     background: #14163a;
     border: 3px solid #9333ea;
     transform: scale(0);
+    /* Animate the appearance change when the control enters its next state. */
     transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
     transition-delay: var(--d, 0ms);
 }
+
+
 .ins-dot-on {
     width: 14px;
     height: 14px;
@@ -522,74 +870,130 @@ body.insights-open .dashboard-tab.active-tab {
     border-color: #f43f5e;
     box-shadow: 0 0 12px #f43f5e;
 }
+
+
 .ins-play .ins-dot {
     transform: scale(1);
 }
+
+
 .ins-ticks {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     justify-content: space-between;
     font-size: 10px;
     color: #9aa0c8;
 }
+
+
 .ins-ticks span {
+    /* Limit horizontal growth as the window gets wider. */
     max-width: 70px;
     overflow: hidden;
     text-overflow: ellipsis;
+    /* Keep this label on one line. */
     white-space: nowrap;
 }
 
-/* capsule bars that rise from the bottom */
+
+/* ==========================================================================
+   CAPSULE BAR CHART
+   ========================================================================== */
+
+/*
+   Vertical capsule bars begin at zero height and rise to the calculated
+   --h value during the replay animation.
+*/
 .ins-capsules {
     flex: 1;
     min-height: 0;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: stretch;
     justify-content: space-around;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 10px;
     border-bottom: 1px solid rgba(148, 163, 255, 0.14);
 }
+
+
 .ins-capsule {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: flex-end;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 5px;
     min-width: 0;
 }
+
+
 .ins-capsule-value {
     font-size: 11px;
     font-weight: 600;
     color: #dbe2ff;
 }
+
+
 .ins-capsule-bar {
     width: 22px;
     height: 0;
+    /* Cap the height so this section stays within the surrounding layout. */
     max-height: calc(100% - 44px);
     border-radius: 11px;
     transition: height 1.3s cubic-bezier(0.22, 1, 0.36, 1);
     transition-delay: calc(400ms + var(--d, 0ms));
 }
+
+
 .ins-play .ins-capsule-bar {
     height: var(--h);
 }
-.ins-cap-blue { background: linear-gradient(180deg, #3b82f6, #1d4ed8); box-shadow: 0 0 12px rgba(59, 130, 246, 0.7); }
-.ins-cap-indigo { background: linear-gradient(180deg, #818cf8, #4f46e5); box-shadow: 0 0 12px rgba(99, 102, 241, 0.7); }
-.ins-cap-red { background: linear-gradient(180deg, #f43f5e, #be123c); box-shadow: 0 0 12px rgba(225, 29, 72, 0.7); }
+
+
+.ins-cap-blue {
+    background: linear-gradient(180deg, #3b82f6, #1d4ed8);
+    box-shadow: 0 0 12px rgba(59, 130, 246, 0.7);
+}
+
+
+.ins-cap-indigo {
+    background: linear-gradient(180deg, #818cf8, #4f46e5);
+    box-shadow: 0 0 12px rgba(99, 102, 241, 0.7);
+}
+
+
+.ins-cap-red {
+    background: linear-gradient(180deg, #f43f5e, #be123c);
+    box-shadow: 0 0 12px rgba(225, 29, 72, 0.7);
+}
+
+
 .ins-capsule-label {
     font-size: 11px;
     color: #9aa0c8;
+    /* Keep this label on one line. */
     white-space: nowrap;
     margin-bottom: 4px;
 }
 
-/* four detail rows */
+
+/* ==========================================================================
+   DETAIL METRICS
+   ========================================================================== */
+
+/* Vertical list of four detailed synchronization statistics. */
 .ins-details {
     flex: 1;
     display: flex;
     flex-direction: column;
     justify-content: space-around;
 }
+
+
 .ins-detail {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     gap: 10px;
@@ -599,68 +1003,128 @@ body.insights-open .dashboard-tab.active-tab {
     font-size: 12px;
     color: #b8bde6;
 }
+
+
 .ins-detail strong {
     margin-left: auto;
     font-size: 15px;
     font-weight: 700;
     color: #fff;
+    /* Keep this label on one line. */
     white-space: nowrap;
 }
+
+
 .ins-detail-dot {
     width: 10px;
     height: 10px;
     border-radius: 50%;
 }
-.ins-dot-purple { background: #9333ea; box-shadow: 0 0 8px #9333ea; }
-.ins-dot-blue { background: #2563eb; box-shadow: 0 0 8px #2563eb; }
-.ins-dot-red { background: #e11d48; box-shadow: 0 0 8px #e11d48; }
-.ins-dot-green { background: #10b981; box-shadow: 0 0 8px #10b981; }
 
-/* conflict check: fingerprint bars that draw in, a stopwatch and the verdict */
+
+.ins-dot-purple {
+    background: #9333ea;
+    box-shadow: 0 0 8px #9333ea;
+}
+
+.ins-dot-blue {
+    background: #2563eb;
+    box-shadow: 0 0 8px #2563eb;
+}
+
+.ins-dot-red {
+    background: #e11d48;
+    box-shadow: 0 0 8px #e11d48;
+}
+
+.ins-dot-green {
+    background: #10b981;
+    box-shadow: 0 0 8px #10b981;
+}
+
+
+/* ==========================================================================
+   CONFLICT CHECK VISUALIZATION
+   ========================================================================== */
+
+/*
+   Conflict-check card compares two fingerprint-style hash visualizations,
+   reports comparison time, and shows the resulting verdict.
+*/
 .ins-check {
     flex: 1;
     min-height: 0;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     gap: 14px;
 }
+
+
 .ins-fingerprints {
     flex: 1.5;
+    /* Let this item shrink below its intrinsic text width. */
     min-width: 0;
     display: flex;
     flex-direction: column;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
 }
+
+
 .ins-fp-head {
     display: flex;
     justify-content: space-between;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     margin-bottom: 4px;
     font-size: 11px;
     font-weight: 600;
     color: #c7cbea;
 }
+
+
+/* Fingerprint bars fade in individually using per-bar animation delays. */
 .ins-fp-bars {
     height: 22px;
     padding: 4px 6px;
     border-radius: 8px;
     background: rgba(0, 0, 0, 0.24);
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: flex-end;
     gap: 2px;
 }
+
+
 .ins-fp-bars i {
     flex: 1;
     border-radius: 1px;
     opacity: 0.1;
+    /* Animate the appearance change when the control enters its next state. */
     transition: opacity 0.2s;
     transition-delay: var(--d, 0ms);
 }
+
+
 .ins-play .ins-fp-bars i {
     opacity: 1;
 }
-.ins-fp-gray { background: #8188c4; }
-.ins-fp-blue { background: #3b82f6; }
-.ins-fp-red { background: #dc2626; }
+
+
+.ins-fp-gray {
+    background: #8188c4;
+}
+
+.ins-fp-blue {
+    background: #3b82f6;
+}
+
+.ins-fp-red {
+    background: #dc2626;
+}
+
+
+/* Small status labels used beside conflict-check data. */
 .ins-tag {
     font-size: 10px;
     font-weight: 700;
@@ -669,141 +1133,234 @@ body.insights-open .dashboard-tab.active-tab {
     background: rgba(148, 163, 255, 0.18);
     color: #c7cbea;
 }
-.ins-tag-green { background: rgba(16, 185, 129, 0.22); color: #34d399; }
-.ins-tag-red { background: rgba(220, 38, 38, 0.25); color: #fca5a5; }
-.ins-tag-blue { background: rgba(37, 99, 235, 0.25); color: #93c5fd; }
+
+
+.ins-tag-green {
+    background: rgba(16, 185, 129, 0.22);
+    color: #34d399;
+}
+
+.ins-tag-red {
+    background: rgba(220, 38, 38, 0.25);
+    color: #fca5a5;
+}
+
+.ins-tag-blue {
+    background: rgba(37, 99, 235, 0.25);
+    color: #93c5fd;
+}
+
+
 .ins-check-side {
     flex: 1;
+    /* Let this item shrink below its intrinsic text width. */
     min-width: 0;
     display: flex;
     flex-direction: column;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
 }
+
+
+/* Stopwatch displays how long the conflict comparison took. */
 .ins-stopwatch {
     padding: 8px 12px;
     border-radius: 12px;
     background: rgba(0, 0, 0, 0.22);
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     font-size: 11px;
     color: #9aa0c8;
 }
+
+
 .ins-stopwatch strong {
     font-size: 24px;
     font-weight: 700;
     color: #fff;
 }
+
+
 .ins-stopwatch small {
     font-size: 12px;
     color: #9aa0c8;
 }
+
+
+/*
+   Conflict verdict appears after the fingerprint animation completes,
+   making the comparison process easier to follow visually.
+*/
 .ins-verdict {
     flex: 1;
     padding: 10px 12px;
     border-radius: 12px;
     display: flex;
     flex-direction: column;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 4px;
     font-size: 12px;
     font-weight: 600;
     line-height: 1.35;
     opacity: 0;
     transform: scale(0.96);
+    /* Animate the appearance change when the control enters its next state. */
     transition: opacity 0.4s ease 1.1s, transform 0.4s ease 1.1s;
 }
+
+
 .ins-play .ins-verdict {
     opacity: 1;
     transform: none;
 }
+
+
 .ins-verdict b {
     font-size: 10px;
     font-weight: 800;
     letter-spacing: 0.1em;
 }
-.ins-verdict-green { background: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(13, 148, 136, 0.18)); }
-.ins-verdict-red { background: linear-gradient(135deg, rgba(220, 38, 38, 0.42), rgba(225, 29, 72, 0.2)); }
 
-/* chunk size rows */
+
+.ins-verdict-green {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(13, 148, 136, 0.18));
+}
+
+
+.ins-verdict-red {
+    background: linear-gradient(135deg, rgba(220, 38, 38, 0.42), rgba(225, 29, 72, 0.2));
+}
+
+
+/* ==========================================================================
+   CHUNK SIZE COMPARISON
+   ========================================================================== */
+
+/* Rows compare transfer results for different configured chunk sizes. */
 .ins-sizes {
     flex: 1;
     display: flex;
     flex-direction: column;
     justify-content: space-around;
 }
+
+
 .ins-size-row {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     gap: 10px;
     font-size: 12px;
     color: #c7cbea;
 }
-.ins-size-row > span {
+
+
+.ins-size-row>span {
     width: 54px;
 }
+
+
 .ins-size-row .ins-size-track {
     flex: 1;
     height: 11px;
     border-radius: 6px;
 }
-.ins-size-row > b {
+
+
+.ins-size-row>b {
     width: 86px;
     text-align: right;
     font-size: 11px;
     font-weight: 700;
 }
+
+
+/* Dashed bar indicates a chunk-size result that has not been recorded yet. */
 .ins-size-pending {
     background: transparent;
     border: 1px dashed rgba(148, 163, 255, 0.35);
     box-sizing: border-box;
 }
 
-/* received files summary */
+
+/* ==========================================================================
+   RECEIVED FILE SUMMARY
+   ========================================================================== */
+
+/* Summary card combines a compact ring with textual received-file metrics. */
 .ins-summary {
     flex: 1;
     display: flex;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     gap: 14px;
 }
+
+
 .ins-ring-small {
     flex: 0 0 100px;
 }
+
+
 .ins-ring-small .ins-ring-arc {
     filter: drop-shadow(0 0 8px rgba(225, 29, 72, 0.7));
 }
+
+
 .ins-ring-small strong {
     font-size: 22px;
 }
+
+
 .ins-summary-text {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     gap: 8px;
     font-size: 12px;
     color: #c7cbea;
 }
+
+
 .ins-summary-text div {
     display: flex;
     flex-direction: column;
 }
+
+
 .ins-summary-text small {
     font-size: 11px;
     color: #9aa0c8;
 }
+
+
 .ins-summary-text b {
     font-size: 15px;
     color: #fff;
 }
 
-/* message that slides up when every chunk of the file changed */
+
+/* ==========================================================================
+   FULL-FILE CHANGE NOTICE
+   ========================================================================== */
+
+/*
+   Toast shown when every chunk changed, explaining why incremental sync may
+   have transferred the complete file contents even though block sync was used.
+*/
 .ins-toast {
     position: fixed;
     right: 24px;
     bottom: 22px;
+    /* Order this surface relative to the surrounding layers. */
     z-index: 31;
     width: 380px;
     max-width: calc(100% - 48px);
     box-sizing: border-box;
     padding: 14px 16px;
     border-radius: 16px;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -815,9 +1372,13 @@ body.insights-open .dashboard-tab.active-tab {
     box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55), 0 0 24px rgba(225, 29, 72, 0.3);
     opacity: 0;
     transform: translateY(24px);
+    /* Allow pointer input to pass through this layer. */
     pointer-events: none;
     transition: opacity 0.4s ease, transform 0.4s ease;
 }
+
+
+/* Close control positioned inside the notification card. */
 .ins-toast-close {
     position: absolute;
     top: 8px;
@@ -832,10 +1393,18 @@ body.insights-open .dashboard-tab.active-tab {
     line-height: 1;
     cursor: pointer;
 }
+
+
 .ins-toast b {
     font-size: 13px;
     color: #fff;
 }
+
+
+/*
+   Delay the toast until the main dashboard animation has already started,
+   then slide it into its final position.
+*/
 .ins-play .ins-toast-show {
     opacity: 1;
     transform: none;

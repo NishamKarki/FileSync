@@ -1,301 +1,901 @@
-/* Author: Santosh Tripathee
-   Obsidian-slate native <dialog> styling for Archived files */
+/*
+ * Author: Santosh Tripathee
+ *
+ * Archived items, verification summaries, and restore actions share one modal layout.
+ * The native dialog supplies keyboard dismissal and the backdrop.
+ */
 
-/* Size the archive dialog within the viewport. */
-/* archive popup (native dialog so esc works) */
+
+/* ==========================================================================
+   ARCHIVE DIALOG CONTAINER
+   ========================================================================== */
+
+/*
+   Main archive popup.
+
+   The dialog is intentionally constrained relative to the browser viewport
+   instead of using a fixed width and height. This allows the archive window
+   to remain usable on both normal desktop screens and smaller Wails windows.
+*/
 .archive-dialog {
+    /* Use 780px when enough horizontal space exists, while retaining a
+       16px safety margin on each side of smaller windows. */
     width: min(780px, calc(100vw - 32px));
+
+    /* Prevent a long archive list from making the modal taller than the
+       available application window. */
     max-height: min(740px, calc(100vh - 48px));
+
+    /* Native dialogs can be positioned with automatic margins, which keeps
+       the archive window centered within the available viewport. */
     margin: auto;
+
+    /* Child sections provide their own internal spacing, so the dialog shell
+       itself does not require additional padding. */
     padding: 0;
+
+    /* Prevent content such as the scrolling archive list from extending
+       outside the rounded dialog boundary. */
     overflow: hidden;
+
+    /* A subtle light border separates the modal from the dimmed application
+       workspace without introducing a high-contrast outline. */
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 10px;
+
+    /* Match FileSync's obsidian-slate dark interface and use a bright text
+       color that maintains good contrast against the panel background. */
     background: #13161d;
     color: #f3f4f6;
+
+    /* The large soft shadow gives the archive modal visual depth over the
+       main FileSync workspace while it is active. */
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+
+    /*
+       These values represent the fully visible/open state of the dialog.
+       They are paired with @starting-style below to produce the opening
+       animation.
+    */
     opacity: 1;
     transform: translateY(0) scale(1);
+
+    /*
+       Animate opacity and position when the dialog opens or closes.
+       allow-discrete permits modern browsers to transition discrete dialog
+       properties such as display and overlay participation.
+    */
     transition: opacity 140ms ease, transform 140ms ease, display 140ms allow-discrete, overlay 140ms allow-discrete;
 }
-/* small fade in when it opens */
+
+
+/* ==========================================================================
+   ARCHIVE DIALOG OPENING ANIMATION
+   ========================================================================== */
+
+/*
+   Define the initial visual state used when the native dialog becomes open.
+
+   The dialog begins slightly lower, smaller, and transparent. It then moves
+   toward the normal .archive-dialog state to create a short entrance effect
+   rather than appearing instantly on screen.
+*/
 @starting-style {
     .archive-dialog[open] {
         opacity: 0;
         transform: translateY(6px) scale(0.985);
     }
 }
-/* hide it when closed */
+
+
+/*
+   Explicitly remove a closed archive dialog from the page layout.
+
+   Although the native <dialog> element already has its own open/closed
+   behavior, keeping this rule makes the intended hidden state unambiguous.
+*/
 .archive-dialog:not([open]) {
     display: none;
 }
-/* Dim the workspace while the archive is open. */
-/* blur the app behind it */
+
+
+/* ==========================================================================
+   MODAL BACKDROP
+   ========================================================================== */
+
+/*
+   Dim and blur the main FileSync workspace while the archive dialog is open.
+
+   The ::backdrop pseudo-element is provided by the browser for native modal
+   dialogs, so no separate overlay element is required in the HTML.
+*/
 .archive-dialog::backdrop {
+    /* Dark translucent layer reduces visual competition from the workspace. */
     background: rgba(8, 10, 14, 0.74);
+
+    /* Slight blur further separates the active archive task from the
+       application content behind the modal. */
     backdrop-filter: blur(5px);
 }
 
-/* title, tiles, then the list */
+
+/* ==========================================================================
+   ARCHIVE PANEL STRUCTURE
+   ========================================================================== */
+
+/*
+   Internal shell for the complete archive interface.
+
+   Sections are arranged vertically:
+   1. title bar
+   2. summary tiles
+   3. status feedback
+   4. scrollable archived-file list
+*/
 .archive-panel-shell {
     display: flex;
     flex-direction: column;
+
+    /* Match the maximum dialog height so the internal file list can become
+       scrollable without making the modal exceed the viewport. */
     max-height: min(740px, calc(100vh - 48px));
 }
-/* title bar */
+
+
+/* ==========================================================================
+   ARCHIVE TITLE BAR
+   ========================================================================== */
+
+/*
+   Header containing the archive icon/title/subtitle on the left and the
+   close control on the right.
+*/
 .archive-panel-title {
     display: flex;
+
+    /* Align text toward the top because the title area contains both a
+       heading and a smaller descriptive subtitle. */
     align-items: flex-start;
+
+    /* Push the close button to the far right of the title bar. */
     justify-content: space-between;
+
+    /* Maintain separation between title content and the close control. */
     gap: 16px;
+
+    /* Provide compact but readable spacing around the modal heading. */
     padding: 14px 18px;
+
+    /* Separate the title region from the summary information below it. */
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+
+    /* Use a slightly darker surface than the dialog body so the header is
+       visually identifiable as a separate region. */
     background: #101319;
 }
+
+
+/*
+   Groups the archive icon with the heading and subtitle content.
+*/
 .archive-title-left {
     display: flex;
     align-items: flex-start;
+
+    /* Keep a small consistent distance between the icon and text block. */
     gap: 10px;
 }
-/* blue icon, moved down 2px to line up */
+
+
+/*
+   Accent icon shown beside the Archive heading.
+
+   The icon is intentionally moved down two pixels so its visual center aligns
+   more naturally with the first text line.
+*/
 .archive-title-icon {
     margin-top: 2px;
     color: #3b82f6;
 }
+
+
+/*
+   Primary archive dialog heading.
+
+   Existing browser heading margins are removed so spacing is controlled
+   entirely by the surrounding title layout.
+*/
 .archive-panel-title h2 {
     margin: 0;
+
+    /* The archive window is secondary UI, so the heading remains compact
+       rather than using a large page-title size. */
     font-size: 15px;
     font-weight: 600;
+
+    /* Near-white text maintains strong contrast against the dark title bar. */
     color: #f3f4f6;
 }
-/* subtitle (how long files are kept) */
+
+
+/*
+   Subtitle below the main archive heading.
+
+   This text is used for supporting information such as the current archive
+   retention behavior rather than the primary title itself.
+*/
 #archive-panel-subtitle {
+    /* Small top offset separates the subtitle from the heading without
+       introducing unnecessary space around the entire title block. */
     margin: 3px 0 0;
+
+    /* Muted gray establishes clear visual hierarchy below the title. */
     color: #9ca3af;
     font-size: 12px;
 }
-/* close button (x) */
+
+
+/* ==========================================================================
+   ARCHIVE CLOSE BUTTON
+   ========================================================================== */
+
+/*
+   Compact X button used to close the native archive dialog.
+*/
 .archive-close {
+    /*
+       CSS Grid with place-items centers the icon along both axes without
+       requiring additional wrapper elements.
+    */
     display: grid;
     place-items: center;
+
+    /* Fixed square dimensions keep the control consistent with other compact
+       FileSync action buttons. */
     width: 28px;
     height: 28px;
+
+    /* Slightly raised dark surface distinguishes the button from the title
+       bar while retaining the overall dark application palette. */
     background: #181c25;
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 6px;
+
     color: #d1d5db;
 }
+
+
+/*
+   Increase contrast when the pointer is positioned over the close control.
+*/
 .archive-close:hover {
     color: #f3f4f6;
     background: rgba(255, 255, 255, 0.06);
 }
 
-/* Three summary tiles */
-/* Group the archive totals and integrity check in one row. */
+
+/* ==========================================================================
+   ARCHIVE SUMMARY AREA
+   ========================================================================== */
+
+/*
+   Three-column summary region near the top of the archive dialog.
+
+   The first two tiles show archive statistics while the wider final tile
+   contains the integrity-check information and action button.
+*/
 .archive-summary {
     display: grid;
+
+    /*
+       The first two statistics receive equal space while the integrity-check
+       tile receives additional width because it contains both text and a
+       button.
+    */
     grid-template-columns: 1fr 1fr 1.4fr;
+
+    /* Maintain equal spacing between all summary cards. */
     gap: 10px;
+
+    /* Keep the summary visually aligned with the title and archive rows. */
     padding: 14px 18px;
 }
-/* one tile: label on top, number below */
+
+
+/* ==========================================================================
+   INDIVIDUAL SUMMARY TILE
+   ========================================================================== */
+
+/*
+   Shared card styling for each archive summary statistic.
+*/
 .archive-tile {
+    /* Provide enough internal space for the label and value while preserving
+       the compact appearance of the modal. */
     padding: 10px 12px;
+
+    /* Dark inset surface visually separates statistics from the surrounding
+       dialog background. */
     background: #0c0e12;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 8px;
 }
-.archive-tile p { margin: 0; }
-.archive-tile p:first-child { color: #9ca3af; font-size: 11px; font-weight: 500; }
-/* keep numbers the same width so they don't jump */
+
+
+/*
+   Remove browser-default paragraph margins because spacing between the label
+   and value is controlled explicitly below.
+*/
+.archive-tile p {
+    margin: 0;
+}
+
+
+/*
+   First paragraph inside each summary tile acts as the descriptive label.
+*/
+.archive-tile p:first-child {
+    color: #9ca3af;
+    font-size: 11px;
+    font-weight: 500;
+}
+
+
+/*
+   Last paragraph displays the corresponding archive count or value.
+*/
 .archive-tile p:last-child {
+    /* Create a very small separation between the label and numeric value. */
     margin-top: 2px;
+
+    /* Values are intentionally more prominent than their labels. */
     font-size: 17px;
     font-weight: 600;
+
+    /*
+       Tabular numbers force every digit to use equal width. This prevents
+       counts from visually shifting as values such as 9, 10, or 100 update.
+    */
     font-variant-numeric: tabular-nums;
 }
 
-/* last check tile with the Check now button */
+
+/* ==========================================================================
+   ARCHIVE INTEGRITY CHECK TILE
+   ========================================================================== */
+
+/*
+   The final summary tile contains both integrity information and the
+   "Check now" action, so its contents are arranged horizontally.
+*/
 .archive-check-tile {
     display: flex;
     align-items: center;
+
+    /* Place descriptive information on one side and the action on the other. */
     justify-content: space-between;
+
+    /* Prevent the two areas from touching when available width decreases. */
     gap: 8px;
 }
-.archive-check-tile p:last-child { font-size: 13px; }
+
+
+/*
+   Integrity-check text uses a smaller size than the large numerical values
+   shown in the neighboring summary tiles.
+*/
+.archive-check-tile p:last-child {
+    font-size: 13px;
+}
+
+
+/*
+   Button used to manually verify archived copies.
+*/
 .archive-check-tile button {
+    /* Consistent compact control height keeps the button proportional to the
+       small summary tile. */
     height: 28px;
+
+    /* Horizontal padding allows the label to determine the final width. */
     padding: 0 11px;
+
     background: #181c25;
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 6px;
+
+    /* Bright text keeps the verification action readable against the dark
+       button surface. */
     color: #f3f4f6;
     font-size: 12px;
     font-weight: 500;
 }
+
+
+/*
+   Only apply hover feedback when the integrity-check control is enabled.
+   Disabled controls therefore do not visually suggest that they are usable.
+*/
 .archive-check-tile button:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.06);
 }
 
-/* green number for verified */
-.archive-good { color: #34d399; }
 
-/* message after restore/delete, green ok, red error */
+/* ==========================================================================
+   VERIFIED SUMMARY COLOR
+   ========================================================================== */
+
+/*
+   Green text communicates a healthy/verified archive state consistently with
+   the other positive status indicators used throughout FileSync.
+*/
+.archive-good {
+    color: #34d399;
+}
+
+
+/* ==========================================================================
+   ARCHIVE OPERATION STATUS MESSAGE
+   ========================================================================== */
+
+/*
+   Displays feedback after operations such as restore, delete, or integrity
+   checks. Successful operations use green by default.
+*/
 #archive-panel-status {
+    /* Match the horizontal edge used by summary tiles and archived rows. */
     margin: 0 18px;
+
     font-size: 12.5px;
     color: #34d399;
 }
-#archive-panel-status:not(:empty) { margin-bottom: 10px; }
-#archive-panel-status.archive-status-error { color: #fca5a5; }
 
-/* Let the archive rows scroll independently of the header. */
-/* only the list scrolls */
+
+/*
+   Add spacing below the status element only when it actually contains text.
+   This prevents an empty status area from creating unnecessary blank space.
+*/
+#archive-panel-status:not(:empty) {
+    margin-bottom: 10px;
+}
+
+
+/*
+   Error state overrides the default green status color with a softer red.
+*/
+#archive-panel-status.archive-status-error {
+    color: #fca5a5;
+}
+
+
+/* ==========================================================================
+   SCROLLABLE ARCHIVE LIST
+   ========================================================================== */
+
+/*
+   Only the archived-file list scrolls.
+
+   The title and summary sections remain visible while the user moves through
+   a long archive, making important status and controls continuously available.
+*/
 .archive-list {
     overflow-y: auto;
+
+    /* Thin separator visually marks where the repeating archive rows begin. */
     border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
-/* One archived file row */
+
+/* ==========================================================================
+   INDIVIDUAL ARCHIVED FILE ROW
+   ========================================================================== */
+
+/*
+   Each archived item is displayed as one horizontal row containing:
+   file-type indicator, file information/status, and action buttons.
+*/
 .archive-row {
     display: flex;
+
+    /* Vertically align the file badge, descriptive information, and controls. */
     align-items: center;
+
+    /* Consistent horizontal separation keeps the row readable without
+       requiring individual margins on every child element. */
     gap: 12px;
+
+    /* Match the archive dialog's common 18px horizontal alignment. */
     padding: 12px 18px;
+
+    /* Subtle separator helps users distinguish adjacent archived entries. */
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
-/* file type box on the left (DOCX, TXT...) */
+
+
+/* ==========================================================================
+   FILE TYPE INDICATOR
+   ========================================================================== */
+
+/*
+   Compact box at the beginning of each row showing the file extension or
+   type, such as DOCX or TXT.
+*/
 .archive-type {
+    /*
+       Prevent the type box from growing or shrinking with long filenames.
+       Its 40px width therefore remains consistent for every archive row.
+    */
     flex: 0 0 40px;
     height: 40px;
+
+    /* Center the extension label horizontally and vertically. */
     display: flex;
     align-items: center;
     justify-content: center;
+
+    /* Inset dark surface distinguishes the type marker from row content. */
     background: #0c0e12;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 7px;
+
+    /* Muted uppercase-style typography prevents the file type from competing
+       visually with the actual filename. */
     color: #9ca3af;
     font-size: 10.5px;
     font-weight: 700;
     letter-spacing: 0.04em;
 }
-/* red when the copy changed or is missing */
+
+
+/*
+   Problem state for an archived file whose stored copy has changed or can no
+   longer be found.
+
+   Red communicates that the archive entry may no longer be safe to restore.
+*/
 .archive-type-problem {
     border-color: color-mix(in srgb, #ef4444 45%, transparent);
     color: #fca5a5;
 }
 
-/* name, size, date. long names wrap here */
-.archive-details { flex: 1; min-width: 0; }
-/* Wrap the name and status badge together on narrow windows. */
+
+/* ==========================================================================
+   ARCHIVED FILE DETAILS
+   ========================================================================== */
+
+/*
+   Flexible center area containing filename, status badge, file size, date,
+   and archive-retention information.
+
+   min-width: 0 is important inside a flex row because it permits long
+   filenames to shrink/wrap rather than forcing the row beyond the dialog.
+*/
+.archive-details {
+    flex: 1;
+    min-width: 0;
+}
+
+
+/*
+   Place the filename and integrity-status badge on the same line when space
+   allows, while permitting them to wrap on narrower windows.
+*/
 .archive-name-line {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     flex-wrap: wrap;
 }
+
+
+/*
+   Primary archived filename.
+
+   overflow-wrap allows unusually long filenames without spaces to wrap rather
+   than expanding the archive dialog horizontally.
+*/
 .archive-name {
     font-size: 13.5px;
     font-weight: 600;
     color: #f3f4f6;
+    /* Allow long text to break instead of widening its container. */
     overflow-wrap: anywhere;
 }
+
+
+/*
+   Secondary metadata such as file size and archive date.
+*/
 .archive-meta {
+    /* Small top spacing separates metadata from the filename line. */
     margin: 3px 0 0;
+
     color: #9ca3af;
     font-size: 12px;
+
+    /* Dates and numeric sizes remain visually stable when values differ. */
     font-variant-numeric: tabular-nums;
 }
-/* locked until / deletes on line */
+
+
+/*
+   Retention/locking information shown below the normal file metadata.
+
+   This can communicate when permanent deletion becomes available or when an
+   archive is scheduled to expire.
+*/
 .archive-lock {
     margin: 3px 0 0;
+
+    /* Lower-contrast gray identifies this information as tertiary text. */
     color: #6b7280;
     font-size: 11.5px;
+
+    /* Keep changing date/countdown values aligned consistently. */
     font-variant-numeric: tabular-nums;
 }
-.archive-lock-problem { color: #fca5a5; }
 
-/* Status badges */
-/* Use a shared pill style for each integrity status. */
+
+/*
+   Highlight archive-lock information when the entry has a problem that needs
+   user attention.
+*/
+.archive-lock-problem {
+    color: #fca5a5;
+}
+
+
+/* ==========================================================================
+   ARCHIVE STATUS BADGES
+   ========================================================================== */
+
+/*
+   Shared pill shape used by all archive integrity/status labels.
+
+   Individual state classes below supply the appropriate background and text
+   colors while this base class controls size and typography.
+*/
 .archive-badge {
     padding: 1px 8px;
+
+    /* Very large radius creates a capsule/pill appearance regardless of the
+       text width. */
     border-radius: 9999px;
+
     font-size: 11px;
     font-weight: 600;
+
+    /* Status labels remain on one line so their pill shape stays intact. */
     white-space: nowrap;
 }
-/* green = verified */
+
+
+/*
+   Positive/verified archive status.
+
+   Green indicates that the archived file passed its integrity check.
+*/
 .archive-badge-good {
     background: color-mix(in srgb, #10b981 16%, transparent);
     color: #34d399;
 }
-/* blue = just info */
+
+
+/*
+   Informational archive state.
+
+   Blue is used when the status communicates information without warning the
+   user about an error or integrity concern.
+*/
 .archive-badge-info {
     background: color-mix(in srgb, #3b82f6 16%, transparent);
     color: #60a5fa;
 }
-/* amber = check this */
+
+
+/*
+   Warning archive state.
+
+   Amber draws attention without implying the stronger failure condition used
+   by the red error badge.
+*/
 .archive-badge-warn {
     background: color-mix(in srgb, #f59e0b 16%, transparent);
     color: #fbbf24;
 }
-/* red = problem */
+
+
+/*
+   Error/problem archive state.
+
+   Used when the archived copy is damaged, changed unexpectedly, missing, or
+   otherwise requires user attention.
+*/
 .archive-badge-bad {
     background: color-mix(in srgb, #ef4444 16%, transparent);
     color: #fca5a5;
 }
 
-/* Restore and Delete buttons */
-.archive-actions { display: flex; gap: 8px; }
-/* Restore, blue main button */
+
+/* ==========================================================================
+   ARCHIVE ROW ACTIONS
+   ========================================================================== */
+
+/*
+   Group the Restore and Delete controls at the end of each archived-file row.
+*/
+.archive-actions {
+    display: flex;
+    gap: 8px;
+}
+
+
+/* ==========================================================================
+   RESTORE BUTTON
+   ========================================================================== */
+
+/*
+   Primary action used to restore an archived file to the active workspace.
+
+   Blue identifies Restore as the preferred/main operation for an archived
+   item.
+*/
 .archive-primary {
     height: 30px;
+
+    /* Horizontal padding lets the text determine button width while preserving
+       a consistent vertical size across rows. */
     padding: 0 12px;
+
     background: #3b82f6;
+
+    /* Mix a small amount of white into the border to distinguish the button
+       edge from its blue fill. */
     border: 1px solid color-mix(in srgb, #ffffff 14%, #3b82f6);
+
     border-radius: 6px;
     color: #ffffff;
+
     font-size: 12px;
     font-weight: 600;
 }
-.archive-primary:hover:not(:disabled) { background: #2563eb; }
 
-/* Delete, plain on purpose */
+
+/*
+   Darken the primary blue slightly when the Restore button is interactive and
+   the user hovers over it.
+*/
+.archive-primary:hover:not(:disabled) {
+    background: #2563eb;
+}
+
+
+/* ==========================================================================
+   PERMANENT DELETE BUTTON
+   ========================================================================== */
+
+/*
+   Secondary archive action used for permanent deletion.
+
+   Unlike Restore, this button intentionally uses a neutral dark surface
+   instead of a strong filled danger color so the destructive operation does
+   not visually dominate every archive row.
+*/
 .archive-delete {
     height: 30px;
     padding: 0 11px;
+
     background: #181c25;
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 6px;
+
     color: #d1d5db;
     font-size: 12px;
     font-weight: 500;
 }
-.archive-delete:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
-/* locked/busy buttons look faded */
+
+
+/*
+   Provide subtle interaction feedback when deletion is currently allowed.
+*/
+.archive-delete:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.06);
+}
+
+
+/* ==========================================================================
+   DISABLED ARCHIVE ACTIONS
+   ========================================================================== */
+
+/*
+   Restore and Delete can become unavailable while an operation is running or
+   while retention rules prevent permanent deletion.
+
+   Both buttons share the same subdued disabled appearance so users can easily
+   identify controls that are temporarily unavailable.
+*/
 .archive-primary:disabled,
 .archive-delete:disabled {
+    /* Remove the normal filled appearance from disabled buttons. */
     background: transparent;
+
+    /* Reduce border and text contrast to communicate inactivity. */
     border-color: rgba(255, 255, 255, 0.08);
     color: #6b7280;
+
+    /* A normal/default cursor avoids suggesting that the disabled control can
+       currently be clicked. */
     cursor: default;
 }
 
-/* when the archive is empty */
+
+/* ==========================================================================
+   EMPTY ARCHIVE STATE
+   ========================================================================== */
+
+/*
+   Placeholder shown when FileSync currently has no archived files to display.
+
+   Extra vertical padding gives the message enough breathing room to replace
+   the visual weight normally provided by archive rows.
+*/
 .archive-empty {
     padding: 32px 18px;
     text-align: center;
     color: #9ca3af;
 }
-.archive-empty p { margin: 4px 0; font-size: 12.5px; }
+
+
+/*
+   Keep individual empty-state paragraphs compact and evenly spaced.
+*/
+.archive-empty p {
+    margin: 4px 0;
+    font-size: 12.5px;
+}
+
+
+/*
+   Main empty-state heading receives stronger contrast and weight than the
+   supporting explanatory text below it.
+*/
 .archive-empty-title {
     color: #f3f4f6;
+
+    /* !important ensures this heading size takes precedence over the general
+       .archive-empty paragraph rule when both styles apply. */
     font-size: 14px !important;
     font-weight: 600;
 }
 
-/* small window: tiles stack */
+
+/* ==========================================================================
+   RESPONSIVE ARCHIVE LAYOUT
+   ========================================================================== */
+
+/*
+   Adjust the archive interface when FileSync is displayed in a narrow window.
+
+   The desktop layout uses three summary columns and single-line archive rows.
+   Below 600px these areas are allowed to stack/wrap so controls and metadata
+   remain readable instead of being compressed horizontally.
+*/
 @media (max-width: 600px) {
-    .archive-summary { grid-template-columns: 1fr; }
-    .archive-row { flex-wrap: wrap; }
+
+    /*
+       Stack each summary tile into its own row when there is not enough space
+       for the normal three-column layout.
+    */
+    .archive-summary {
+        grid-template-columns: 1fr;
+    }
+
+    /*
+       Allow archive-row children to move onto additional lines rather than
+       overflowing the dialog on small screens.
+    */
+    .archive-row {
+        flex-wrap: wrap;
+    }
 }

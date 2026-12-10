@@ -1,43 +1,27 @@
 // Author: Nisham Karki
 
+// An import can reuse an existing workspace filename when the contents match.
+// The comparison streams SHA-256 from disk so it can handle large files.
+
 package main
 
-import (
-	"bytes"
-	"crypto/sha256"
-	"fmt"
-	"io"
-	"os"
-)
+import "fmt"
 
-// CompareFiles checks whether two local files produce identical SHA-256 digests
-// so FileSync imports can skip overwriting an already-synced copy.
-func CompareFiles(leftPath string, rightPath string) bool {
-	leftDigest, leftErr := streamSHA256(leftPath)
-	if leftErr != nil {
-		fmt.Println(leftErr)
+// CompareFiles compares a new import with a workspace copy using SHA-256.
+// If either file is unreadable, the import cannot treat the copies as equal.
+func CompareFiles(importFilePath string, existingFilePath string) bool {
+	importFileDigest, importHashError := CalculateFileChecksum(importFilePath)
+	if importHashError != nil {
+		fmt.Println(importHashError)
 		return false
 	}
 
-	rightDigest, rightErr := streamSHA256(rightPath)
-	if rightErr != nil {
-		fmt.Println(rightErr)
+	// Stream the workspace copy only after the input has been read successfully.
+	existingFileDigest, existingHashError := CalculateFileChecksum(existingFilePath)
+	if existingHashError != nil {
+		fmt.Println(existingHashError)
 		return false
 	}
 
-	return bytes.Equal(leftDigest, rightDigest)
-}
-
-func streamSHA256(path string) ([]byte, error) {
-	handle, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer handle.Close()
-
-	hasher := sha256.New()
-	if _, err := io.Copy(hasher, handle); err != nil {
-		return nil, err
-	}
-	return hasher.Sum(nil), nil
+	return importFileDigest == existingFileDigest
 }

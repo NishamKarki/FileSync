@@ -268,11 +268,11 @@ export namespace main {
 	    totalChunks: number;
 	    chunksReceived: number;
 	    bytesReceived: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ReceiveMetricRecord(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.time = source["time"];

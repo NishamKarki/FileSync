@@ -4,6 +4,7 @@
 /build/bin/
 /frontend/dist/
 /frontend/node_modules/
+/frontend/package.json.md5
 *.db
 *.db-shm
 *.db-wal

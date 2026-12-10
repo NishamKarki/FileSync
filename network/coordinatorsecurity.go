@@ -1,4 +1,8 @@
 // Author: Rabindra Neupane
+
+// The coordinator manages pairing windows, request authentication, and revocation.
+// Only current pairing state and registered credentials authorize the corresponding operations.
+
 package network
 
 import (
@@ -18,395 +22,899 @@ import (
 
 const (
 	// Identify the device claiming to have signed a request.
-	deviceIDHeader       = "X-FileSync-Device-ID"
+	deviceIDHeader = "X-FileSync-Device-ID"
+
 	// Carry the request time used to check freshness.
-	timestampHeader      = "X-FileSync-Timestamp"
+	pairingTimestampHeader = "X-FileSync-Timestamp"
+
 	// Carry the unique value used to reject repeated requests.
-	nonceHeader          = "X-FileSync-Nonce"
+	pairingNonceHeader = "X-FileSync-Nonce"
+
 	// Carry the proof that a device signed the request.
-	signatureHeader      = "X-FileSync-Signature"
+	pairingSignatureHeader = "X-FileSync-Signature"
+
 	// Allow a small difference between the devices' clocks.
-	requestTimeSkew      = 30 * time.Second
+	requestTimeSkew = 30 * time.Second
+
 	// Keep used nonce values until they can no longer be reused.
-	nonceLifetime        = 2 * time.Minute
+	pairingNonceLifetime = 2 * time.Minute
+
 	// Limit how long a coordinator pairing code stays active.
-	pairingLifetime      = 2 * time.Minute
+	pairingWindowDuration = 2 * time.Minute
+
 	// Count failures within five minutes of the first attempt.
 	pairingFailureWindow = 5 * time.Minute
+
 	// Block further pairing attempts for five minutes after too many failures.
 	pairingBlockDuration = 5 * time.Minute
 )
 
-// Rabindra Neupane
-// PairingStatus describes whether the coordinator is accepting one new device.
+// This pairing-status model was implemented by Rabindra Neupane.
+//
+// PairingStatus describes whether the coordinator currently has an active
+// temporary pairing window and, when active, when its code expires.
 type PairingStatus struct {
 	Active    bool   `json:"active"`
 	Code      string `json:"code,omitempty"`
 	ExpiresAt string `json:"expiresAt,omitempty"`
 }
 
-// Rabindra Neupane
-// pairingAttempt tracks failed codes from one network address.
-type pairingAttempt struct {
+// This failed-pairing tracker was implemented by Rabindra Neupane.
+//
+// pairingAttemptState records invalid pairing attempts made from one network
+// address and tracks any temporary block applied to that address.
+type pairingAttemptState struct {
 	Failures     int
 	WindowStart  time.Time
 	BlockedUntil time.Time
 }
 
-// Rabindra Neupane
-// readAuthenticationBody reads a bounded body and restores it for normal JSON decoding.
-func readAuthenticationBody(responseWriter http.ResponseWriter, request *http.Request) ([]byte, error) {
+// This authentication-body helper was implemented by Rabindra Neupane.
+//
+// readAuthenticationBody reads a bounded request body for signature
+// verification and restores the same bytes so the endpoint can decode them
+// normally afterward.
+func readAuthenticationBody(
+	pairingResponseWriter http.ResponseWriter,
+	authenticationBodyRequest *http.Request,
+) ([]byte, error) {
 	// Limit authentication requests before reading them into memory.
-	request.Body = http.MaxBytesReader(responseWriter, request.Body, 8<<20)
-	body, bodyReadingError := io.ReadAll(request.Body)
+	authenticationBodyRequest.Body = http.MaxBytesReader(
+		pairingResponseWriter,
+		authenticationBodyRequest.Body,
+		8<<20,
+	)
+
+	readAllBody, bodyReadingError := io.ReadAll(authenticationBodyRequest.Body)
 	if bodyReadingError != nil {
 		return nil, bodyReadingError
 	}
+
 	// Restore the same bytes so the endpoint can decode the request normally.
-	request.Body = io.NopCloser(bytes.NewReader(body))
-	return body, nil
+	authenticationBodyRequest.Body = io.NopCloser(
+		bytes.NewReader(readAllBody),
+	)
+
+	return readAllBody, nil
 }
 
-// Rabindra Neupane
-// newPairingCode creates a random six-digit code for a short pairing window.
+// This pairing-code generator was implemented by Rabindra Neupane.
+//
+// newPairingCode creates a cryptographically random six-digit code for a
+// short-lived coordinator pairing window.
 func newPairingCode() (string, error) {
-	// Read random bytes until a value can be converted without modulo bias.
-	var randomValue [4]byte
+	/*
+		Read random values until one falls inside the unbiased range.
+		This avoids modulo bias when reducing a 32-bit value to six digits.
+	*/
+	var pairingRandomValue [4]byte
+
 	for {
-		if _, randomReadingError := rand.Read(randomValue[:]); randomReadingError != nil {
+		if _, randomReadingError := rand.Read(pairingRandomValue[:]); randomReadingError != nil {
 			return "", randomReadingError
 		}
-		value := uint32(randomValue[0])<<24 | uint32(randomValue[1])<<16 | uint32(randomValue[2])<<8 | uint32(randomValue[3])
-		if value < 4294000000 {
-			return fmt.Sprintf("%06d", value%1000000), nil
+
+		currentFieldValue :=
+			uint32(pairingRandomValue[0])<<24 |
+				uint32(pairingRandomValue[1])<<16 |
+				uint32(pairingRandomValue[2])<<8 |
+				uint32(pairingRandomValue[3])
+
+		if currentFieldValue < 4294000000 {
+			return fmt.Sprintf(
+				"%06d",
+				currentFieldValue%1000000,
+			), nil
 		}
 	}
 }
 
-// Rabindra Neupane
-// requestSignaturePayload builds the exact data covered by an HMAC signature.
-func requestSignaturePayload(method string, requestURI string, timestamp string, nonce string, body []byte) []byte {
+// This request-signature payload builder was implemented by Rabindra Neupane.
+//
+// requestSignaturePayload constructs the exact byte sequence covered by a
+// coordinator HMAC signature.
+func requestSignaturePayload(
+	signaturePayloadMethod string,
+	pairingRequestURI string,
+	signaturePayloadTimestamp string,
+	signaturePayloadNonce string,
+	signaturePayloadBody []byte,
+) []byte {
 	// Hash the body so large JSON requests do not need to be copied into the signature text.
-	bodyHash := sha256.Sum256(body)
-	return []byte(method + "\n" + requestURI + "\n" + timestamp + "\n" + nonce + "\n" + hex.EncodeToString(bodyHash[:]))
+	pairingBodyHash := sha256.Sum256(signaturePayloadBody)
+
+	return []byte(
+		signaturePayloadMethod + "\n" +
+			pairingRequestURI + "\n" +
+			signaturePayloadTimestamp + "\n" +
+			signaturePayloadNonce + "\n" +
+			hex.EncodeToString(pairingBodyHash[:]),
+	)
 }
 
-// Rabindra Neupane
-// signCoordinatorRequest attaches HMAC-SHA256 authentication headers using the node's registration secret.
-func signCoordinatorRequest(req *http.Request, body []byte, deviceID string, regKey string) error {
-	secretBytes, err := hex.DecodeString(regKey)
-	if err != nil || len(secretBytes) != 16 {
-		return fmt.Errorf("invalid local registration secret")
+// This coordinator-request signing logic was implemented by Rabindra Neupane.
+//
+// signCoordinatorRequest authenticates a coordinator request by attaching the
+// device ID, timestamp, nonce, and HMAC-SHA256 signature headers.
+func signCoordinatorRequest(
+	outboundHTTPRequest *http.Request,
+	coordinatorRequestBody []byte,
+	pairingDeviceID string,
+	pairingRegKey string,
+) error {
+	// Registration secrets are stored as 16-byte values encoded in hexadecimal.
+	pairingSecretBytes, decodeStringError := hex.DecodeString(pairingRegKey)
+	if decodeStringError != nil || len(pairingSecretBytes) != 16 {
+		return fmt.Errorf(
+			"invalid local registration secret",
+		)
 	}
-	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	nonce, err := newDeviceToken()
-	if err != nil {
-		return err
+
+	formatIntTs := strconv.FormatInt(
+		time.Now().Unix(),
+		10,
+	)
+
+	// Generate a unique nonce so the signed request cannot be replayed later.
+	deviceTokenNonce, decodeStringError := newDeviceToken()
+	if decodeStringError != nil {
+		return decodeStringError
 	}
-	mac := hmac.New(sha256.New, secretBytes)
-	mac.Write(requestSignaturePayload(req.Method, req.URL.RequestURI(), ts, nonce, body))
-	req.Header.Set(deviceIDHeader, deviceID)
-	req.Header.Set(timestampHeader, ts)
-	req.Header.Set(nonceHeader, nonce)
-	req.Header.Set(signatureHeader, hex.EncodeToString(mac.Sum(nil)))
+
+	coordinatorRequestMac := hmac.New(
+		sha256.New,
+		pairingSecretBytes,
+	)
+
+	coordinatorRequestMac.Write(
+		requestSignaturePayload(
+			outboundHTTPRequest.Method,
+			outboundHTTPRequest.URL.RequestURI(),
+			formatIntTs,
+			deviceTokenNonce,
+			coordinatorRequestBody,
+		),
+	)
+
+	outboundHTTPRequest.Header.Set(
+		deviceIDHeader,
+		pairingDeviceID,
+	)
+	outboundHTTPRequest.Header.Set(
+		pairingTimestampHeader,
+		formatIntTs,
+	)
+	outboundHTTPRequest.Header.Set(
+		pairingNonceHeader,
+		deviceTokenNonce,
+	)
+	outboundHTTPRequest.Header.Set(
+		pairingSignatureHeader,
+		hex.EncodeToString(coordinatorRequestMac.Sum(nil)),
+	)
+
 	return nil
 }
 
-// Rabindra Neupane
-// verifyRequestSignature checks request freshness, nonce/signature format, and constant-time HMAC equality.
-func verifyRequestSignature(req *http.Request, body []byte, regKey string) error {
-	tsStr := req.Header.Get(timestampHeader)
-	tsUnix, err := strconv.ParseInt(tsStr, 10, 64)
-	if err != nil {
-		return fmt.Errorf("missing or invalid authentication timestamp")
-	}
-	issuedAt := time.Unix(tsUnix, 0)
-	if time.Since(issuedAt) > requestTimeSkew || time.Until(issuedAt) > requestTimeSkew {
-		return fmt.Errorf("authentication timestamp is outside the allowed window")
+// This request-signature verification logic was implemented by Rabindra Neupane.
+//
+// verifyRequestSignature checks request freshness, validates the nonce and
+// signature formats, and compares the expected HMAC in constant time.
+func verifyRequestSignature(
+	outboundHTTPRequest *http.Request,
+	requestSignatureBody []byte,
+	pairingRegKey string,
+) error {
+	pairingTsStr := outboundHTTPRequest.Header.Get(pairingTimestampHeader)
+
+	pairingTsUnix, integerParseError := strconv.ParseInt(
+		pairingTsStr,
+		10,
+		64,
+	)
+
+	if integerParseError != nil {
+		return fmt.Errorf(
+			"missing or invalid authentication timestamp",
+		)
 	}
 
-	nonce := req.Header.Get(nonceHeader)
-	sigBytes, sigErr := hex.DecodeString(req.Header.Get(signatureHeader))
-	if len(nonce) != 32 || sigErr != nil || len(sigBytes) != sha256.Size {
-		return fmt.Errorf("missing or invalid authentication signature")
+	/*
+		Reject requests outside the allowed time window whether they are too old
+		or suspiciously far in the future.
+	*/
+	pairingIssuedAt := time.Unix(pairingTsUnix, 0)
+
+	if time.Since(pairingIssuedAt) > requestTimeSkew ||
+		time.Until(pairingIssuedAt) > requestTimeSkew {
+
+		return fmt.Errorf(
+			"authentication timestamp is outside the allowed window",
+		)
 	}
 
-	secretBytes, keyErr := hex.DecodeString(regKey)
-	if keyErr != nil || len(secretBytes) != 16 {
-		return fmt.Errorf("invalid registered device secret")
+	requestSignatureNonce := outboundHTTPRequest.Header.Get(pairingNonceHeader)
+
+	pairingSigBytes, decodeStringError := hex.DecodeString(
+		outboundHTTPRequest.Header.Get(pairingSignatureHeader),
+	)
+
+	if len(requestSignatureNonce) != 32 ||
+		decodeStringError != nil ||
+		len(pairingSigBytes) != sha256.Size {
+
+		return fmt.Errorf(
+			"missing or invalid authentication signature",
+		)
 	}
-	expected := hmac.New(sha256.New, secretBytes)
-	expected.Write(requestSignaturePayload(req.Method, req.URL.RequestURI(), tsStr, nonce, body))
-	if !hmac.Equal(sigBytes, expected.Sum(nil)) {
-		return fmt.Errorf("request authentication failed")
+
+	pairingSecretBytes, pairingKeyErr :=
+		hex.DecodeString(pairingRegKey)
+
+	if pairingKeyErr != nil ||
+		len(pairingSecretBytes) != 16 {
+
+		return fmt.Errorf(
+			"invalid registered device secret",
+		)
 	}
+
+	// Reconstruct the expected signature from the received request.
+	requestSignatureExpected := hmac.New(
+		sha256.New,
+		pairingSecretBytes,
+	)
+
+	requestSignatureExpected.Write(
+		requestSignaturePayload(
+			outboundHTTPRequest.Method,
+			outboundHTTPRequest.URL.RequestURI(),
+			pairingTsStr,
+			requestSignatureNonce,
+			requestSignatureBody,
+		),
+	)
+
+	// hmac.Equal avoids timing differences during signature comparison.
+	if !hmac.Equal(
+		pairingSigBytes,
+		requestSignatureExpected.Sum(nil),
+	) {
+		return fmt.Errorf(
+			"request authentication failed",
+		)
+	}
+
 	return nil
 }
 
-// Rabindra Neupane
-// rememberRequestNonce records a single-use nonce until expiry to prevent replay attacks.
-func (registry *DeviceRegistry) rememberRequestNonce(principal string, nonce string) error {
-	registry.mutex.Lock()
-	defer registry.mutex.Unlock()
+// This nonce-replay protection was implemented by Rabindra Neupane.
+//
+// rememberRequestNonce stores a nonce for a short period and rejects another
+// authenticated request from the same device that attempts to reuse it.
+func (requestNonceRegistry *DeviceRegistry) rememberRequestNonce(
+	requestNoncePrincipal string,
+	requestNonceNonce string,
+) error {
+	requestNonceRegistry.registryMutexValue.Lock()
+	defer requestNonceRegistry.registryMutexValue.Unlock()
 
-	now := time.Now()
-	for k, exp := range registry.usedNonces {
-		if !exp.After(now) {
-			delete(registry.usedNonces, k)
+	requestNonceNow := time.Now()
+
+	// Remove expired nonce records before checking the new request.
+	for rangeIndexK, rangeValueExp := range requestNonceRegistry.seenRequestNonces {
+		if !rangeValueExp.After(requestNonceNow) {
+			delete(
+				requestNonceRegistry.seenRequestNonces,
+				rangeIndexK,
+			)
 		}
 	}
-	cacheKey := principal + ":" + nonce
-	if _, seen := registry.usedNonces[cacheKey]; seen {
-		return fmt.Errorf("authentication nonce was already used")
+
+	pairingCacheKey :=
+		requestNoncePrincipal + ":" + requestNonceNonce
+
+	if _, requestNoncesSeen :=
+		requestNonceRegistry.seenRequestNonces[pairingCacheKey]; requestNoncesSeen {
+
+		return fmt.Errorf(
+			"authentication nonce was already used",
+		)
 	}
-	registry.usedNonces[cacheKey] = now.Add(nonceLifetime)
+
+	requestNonceRegistry.seenRequestNonces[pairingCacheKey] =
+		requestNonceNow.Add(pairingNonceLifetime)
+
 	return nil
 }
 
-// Rabindra Neupane
-// authenticateRegisteredRequest validates mTLS identity, revocation status, HMAC signature, and nonce uniqueness.
-func (registry *DeviceRegistry) authenticateRegisteredRequest(req *http.Request, body []byte, expectedDeviceID string) (string, error) {
-	devID := req.Header.Get(deviceIDHeader)
-	if devID == "" || (expectedDeviceID != "" && devID != expectedDeviceID) {
-		return "", fmt.Errorf("registered device identity does not match the request")
-	}
-	if certDevID, ok := VerifiedPeerDeviceID(req); !ok || certDevID != devID {
-		return "", &coordinatorError{Code: coordinatorErrorAuthentication, Message: "valid mutual TLS client certificate matching deviceId is required", StatusCode: http.StatusUnauthorized}
+// This registered-request authentication flow was implemented by Rabindra Neupane.
+//
+// authenticateRegisteredRequest requires the request identity to agree across
+// the signed device header, verified mTLS certificate, coordinator database,
+// HMAC signature, revocation state, and single-use nonce.
+func (registeredRequestRegistry *DeviceRegistry) authenticateRegisteredRequest(
+	outboundHTTPRequest *http.Request,
+	registeredRequestBody []byte,
+	expectedDeviceID string,
+) (string, error) {
+	pairingDevID := outboundHTTPRequest.Header.Get(deviceIDHeader)
+
+	if pairingDevID == "" ||
+		(expectedDeviceID != "" &&
+			pairingDevID != expectedDeviceID) {
+
+		return "", fmt.Errorf(
+			"registered device identity does not match the request",
+		)
 	}
 
-	var revoked int
-	if err := registry.database.QueryRowContext(req.Context(), "SELECT COUNT(*) FROM revoked_devices WHERE device_id=?", devID).Scan(&revoked); err == nil && revoked > 0 {
-		return "", &coordinatorError{Code: coordinatorErrorDeviceRevoked, Message: "device registration was removed; pair again", StatusCode: http.StatusUnauthorized}
+	/*
+		The device ID claimed by the signed request must also be the identity
+		proven by the client's verified mTLS certificate.
+	*/
+	if certDevID, hasMatchingValue :=
+		VerifiedPeerDeviceID(outboundHTTPRequest); !hasMatchingValue || certDevID != pairingDevID {
+
+		return "", &coordinatorRequestError{
+			Code:       coordinatorErrorAuthentication,
+			Message:    "valid mutual TLS client certificate matching deviceId is required",
+			StatusCode: http.StatusUnauthorized,
+		}
 	}
 
-	var regKey string
-	lookupErr := registry.database.QueryRowContext(req.Context(), "SELECT registration_key FROM device_registry WHERE device_id=?", devID).Scan(&regKey)
+	// Reject devices explicitly recorded as revoked by the coordinator.
+	var registeredRequestRevoked int
+
+	if databaseScanError :=
+		registeredRequestRegistry.registryDatabaseValue.QueryRowContext(
+			outboundHTTPRequest.Context(),
+			"SELECT COUNT(*) FROM revoked_devices WHERE device_id=?",
+			pairingDevID,
+		).Scan(&registeredRequestRevoked); databaseScanError == nil && registeredRequestRevoked > 0 {
+
+		return "", &coordinatorRequestError{
+			Code:       coordinatorDeviceRevoked,
+			Message:    "device registration was removed; pair again",
+			StatusCode: http.StatusUnauthorized,
+		}
+	}
+
+	/*
+		Load the device-specific registration secret. A missing registration is
+		treated as revoked rather than allowing an unknown identity to continue.
+	*/
+	var pairingRegKey string
+
+	operationScanError :=
+		registeredRequestRegistry.registryDatabaseValue.QueryRowContext(
+			outboundHTTPRequest.Context(),
+			"SELECT registration_key FROM device_registry WHERE device_id=?",
+			pairingDevID,
+		).Scan(&pairingRegKey)
+
 	switch {
-	case lookupErr == sql.ErrNoRows:
-		return "", &coordinatorError{Code: coordinatorErrorDeviceRevoked, Message: "device registration was removed; pair again", StatusCode: http.StatusUnauthorized}
-	case lookupErr != nil:
-		return "", &coordinatorError{Code: coordinatorErrorUnavailable, Message: "coordinator could not read device registration", StatusCode: http.StatusServiceUnavailable}
+	case operationScanError == sql.ErrNoRows:
+		return "", &coordinatorRequestError{
+			Code:       coordinatorDeviceRevoked,
+			Message:    "device registration was removed; pair again",
+			StatusCode: http.StatusUnauthorized,
+		}
+
+	case operationScanError != nil:
+		return "", &coordinatorRequestError{
+			Code:       coordinatorErrorUnavailable,
+			Message:    "coordinator could not read device registration",
+			StatusCode: http.StatusServiceUnavailable,
+		}
 	}
 
-	if err := verifyRequestSignature(req, body, regKey); err != nil {
-		return "", &coordinatorError{Code: coordinatorErrorAuthentication, Message: err.Error(), StatusCode: http.StatusUnauthorized}
+	// Verify the HMAC after the device and certificate identity checks pass.
+	if verifyRequestError := verifyRequestSignature(
+		outboundHTTPRequest,
+		registeredRequestBody,
+		pairingRegKey,
+	); verifyRequestError != nil {
+
+		return "", &coordinatorRequestError{
+			Code:       coordinatorErrorAuthentication,
+			Message:    verifyRequestError.Error(),
+			StatusCode: http.StatusUnauthorized,
+		}
 	}
-	if err := registry.rememberRequestNonce(devID, req.Header.Get(nonceHeader)); err != nil {
-		return "", &coordinatorError{Code: coordinatorErrorAuthentication, Message: err.Error(), StatusCode: http.StatusUnauthorized}
+
+	// Finally reject replayed requests by recording the signed nonce.
+	if rememberRequestError := registeredRequestRegistry.rememberRequestNonce(
+		pairingDevID,
+		outboundHTTPRequest.Header.Get(pairingNonceHeader),
+	); rememberRequestError != nil {
+
+		return "", &coordinatorRequestError{
+			Code:       coordinatorErrorAuthentication,
+			Message:    rememberRequestError.Error(),
+			StatusCode: http.StatusUnauthorized,
+		}
 	}
-	return devID, nil
+
+	return pairingDevID, nil
 }
 
-// Rabindra Neupane
-// pairingCodeMatches compares a submitted pairing code without timing shortcuts.
-func pairingCodeMatches(submittedCode string, activeCode string) bool {
+// This pairing-code comparison helper was implemented by Rabindra Neupane.
+//
+// pairingCodeMatches requires exactly six digits and compares the two code
+// strings without data-dependent timing shortcuts.
+func pairingCodeMatches(
+	pairingSubmittedCode string,
+	pairingActiveCode string,
+) bool {
 	// Require six digits before comparing both values in constant time.
-	if len(submittedCode) != 6 || len(activeCode) != 6 {
+	if len(pairingSubmittedCode) != 6 ||
+		len(pairingActiveCode) != 6 {
+
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(submittedCode), []byte(activeCode)) == 1
+
+	return subtle.ConstantTimeCompare(
+		[]byte(pairingSubmittedCode),
+		[]byte(pairingActiveCode),
+	) == 1
 }
 
-// Rabindra Neupane
-// pairingBlockUntilLocked returns an active block and clears an expired attempt record.
-func (registry *DeviceRegistry) pairingBlockUntilLocked(deviceIP string) time.Time {
-	// Remove an expired attempt record before checking the current address.
-	attempt, exists := registry.pairingAttempts[deviceIP]
-	if !exists {
+// This pairing-block lookup was implemented by Rabindra Neupane.
+//
+// pairingDeadlineLocked returns an active pairing block for an address and
+// removes stale attempt records once their failure window has expired.
+//
+// The registry mutex is expected to already be held by the caller.
+func (deadlineLockedRegistry *DeviceRegistry) pairingDeadlineLocked(
+	pairingDeviceIP string,
+) time.Time {
+	currentPairingAttempt, hasExistingRecord :=
+		deadlineLockedRegistry.pairingAttemptHistory[pairingDeviceIP]
+
+	if !hasExistingRecord {
 		return time.Time{}
 	}
-	now := time.Now()
-	if attempt.BlockedUntil.After(now) {
-		return attempt.BlockedUntil
+
+	deadlineLockedNow := time.Now()
+
+	if currentPairingAttempt.BlockedUntil.After(deadlineLockedNow) {
+		return currentPairingAttempt.BlockedUntil
 	}
-	if now.Sub(attempt.WindowStart) > pairingFailureWindow {
-		delete(registry.pairingAttempts, deviceIP)
+
+	// Forget old failure history after the tracking window expires.
+	if deadlineLockedNow.Sub(currentPairingAttempt.WindowStart) >
+		pairingFailureWindow {
+
+		delete(
+			deadlineLockedRegistry.pairingAttemptHistory,
+			pairingDeviceIP,
+		)
 	}
+
 	return time.Time{}
 }
 
-// Rabindra Neupane
-// recordPairingFailureLocked counts bad codes and returns the remaining attempts and block time.
-func (registry *DeviceRegistry) recordPairingFailureLocked(deviceIP string) (int, time.Time) {
+// This pairing-rate-limit logic was implemented by Rabindra Neupane.
+//
+// recordFailureLocked records an incorrect pairing code and returns the
+// number of attempts remaining together with any temporary block expiry.
+//
+// The registry mutex is expected to already be held by the caller.
+func (failureLockedRegistry *DeviceRegistry) recordFailureLocked(
+	pairingDeviceIP string,
+) (int, time.Time) {
+	failureLockedNow := time.Now()
+
+	currentPairingAttempt :=
+		failureLockedRegistry.pairingAttemptHistory[pairingDeviceIP]
+
 	// Start a new failure window when no recent attempts exist.
-	now := time.Now()
-	attempt := registry.pairingAttempts[deviceIP]
-	if attempt.WindowStart.IsZero() || now.Sub(attempt.WindowStart) > pairingFailureWindow {
-		attempt = pairingAttempt{WindowStart: now}
+	if currentPairingAttempt.WindowStart.IsZero() ||
+		failureLockedNow.Sub(currentPairingAttempt.WindowStart) >
+			pairingFailureWindow {
+
+		currentPairingAttempt =
+			pairingAttemptState{
+				WindowStart: failureLockedNow,
+			}
 	}
-	attempt.Failures++
+
+	currentPairingAttempt.Failures++
+
 	// Block this address after five incorrect codes.
-	if attempt.Failures >= 5 {
-		attempt.BlockedUntil = now.Add(pairingBlockDuration)
+	if currentPairingAttempt.Failures >= 5 {
+		currentPairingAttempt.BlockedUntil =
+			failureLockedNow.Add(
+				pairingBlockDuration,
+			)
 	}
-	registry.pairingAttempts[deviceIP] = attempt
-	attemptsRemaining := 5 - attempt.Failures
-	if attemptsRemaining < 0 {
-		attemptsRemaining = 0
+
+	failureLockedRegistry.pairingAttemptHistory[pairingDeviceIP] =
+		currentPairingAttempt
+
+	coordinatorAttemptsRemaining :=
+		5 - currentPairingAttempt.Failures
+
+	if coordinatorAttemptsRemaining < 0 {
+		coordinatorAttemptsRemaining = 0
 	}
-	return attemptsRemaining, attempt.BlockedUntil
+
+	return coordinatorAttemptsRemaining,
+		currentPairingAttempt.BlockedUntil
 }
 
-// Rabindra Neupane
-// StartPairing opens a short registration window on the coordinator so one or
-// more clients can join with the generated code before it expires.
-func (registry *DeviceRegistry) StartPairing() (PairingStatus, error) {
+// This pairing-window setup was implemented by Rabindra Neupane.
+//
+// StartPairing opens a short registration window on a coordinator and returns
+// the generated code and its expiration time.
+func (startPairingRegistry *DeviceRegistry) StartPairing() (
+	PairingStatus,
+	error,
+) {
 	// Create the code before locking shared coordinator state.
-	pairingCode, pairingCodeGenerationError := newPairingCode()
-	if pairingCodeGenerationError != nil {
-		return PairingStatus{}, pairingCodeGenerationError
+	submittedPairingCode,
+		codeGenerationError :=
+		newPairingCode()
+
+	if codeGenerationError != nil {
+		return PairingStatus{},
+			codeGenerationError
 	}
-	// Save the temporary code only when this device is the coordinator.
-	registry.mutex.Lock()
-	defer registry.mutex.Unlock()
-	if !registry.settings.Coordinator {
-		return PairingStatus{}, fmt.Errorf("only the coordinator can allow a new device")
+
+	startPairingRegistry.registryMutexValue.Lock()
+	defer startPairingRegistry.registryMutexValue.Unlock()
+
+	// Only a coordinator is allowed to issue pairing codes.
+	if !startPairingRegistry.currentDeviceSettings.Coordinator {
+		return PairingStatus{},
+			fmt.Errorf(
+				"only the coordinator can allow a new device",
+			)
 	}
-	registry.activePairingCode = pairingCode
-	registry.activePairingUntil = time.Now().Add(pairingLifetime)
-	return PairingStatus{Active: true, Code: pairingCode, ExpiresAt: registry.activePairingUntil.UTC().Format(time.RFC3339)}, nil
+
+	startPairingRegistry.activePairingCode =
+		submittedPairingCode
+
+	startPairingRegistry.pairingCodeExpiry =
+		time.Now().Add(
+			pairingWindowDuration,
+		)
+
+	return PairingStatus{
+		Active: true,
+		Code:   submittedPairingCode,
+		ExpiresAt: startPairingRegistry.
+			pairingCodeExpiry.
+			UTC().
+			Format(time.RFC3339),
+	}, nil
 }
 
-// StopPairing immediately closes the active coordinator pairing window and invalidates its code.
-func (registry *DeviceRegistry) StopPairing() (PairingStatus, error) {
-	registry.mutex.Lock()
-	defer registry.mutex.Unlock()
-	if !registry.settings.Coordinator {
-		return PairingStatus{}, fmt.Errorf("only the coordinator can stop pairing")
+// StopPairing immediately closes the active coordinator pairing window and
+// invalidates the temporary code before its normal expiration.
+func (stopPairingRegistry *DeviceRegistry) StopPairing() (
+	PairingStatus,
+	error,
+) {
+	stopPairingRegistry.registryMutexValue.Lock()
+	defer stopPairingRegistry.registryMutexValue.Unlock()
+
+	if !stopPairingRegistry.currentDeviceSettings.Coordinator {
+		return PairingStatus{},
+			fmt.Errorf(
+				"only the coordinator can stop pairing",
+			)
 	}
-	registry.activePairingCode = ""
-	registry.activePairingUntil = time.Time{}
+
+	stopPairingRegistry.activePairingCode = ""
+	stopPairingRegistry.pairingCodeExpiry =
+		time.Time{}
+
 	return PairingStatus{}, nil
 }
 
-// Rabindra Neupane
-// GetPairingStatus returns the current local coordinator pairing window.
-func (registry *DeviceRegistry) GetPairingStatus() PairingStatus {
-	// Lock pairing state while checking whether the code has expired.
-	registry.mutex.Lock()
-	defer registry.mutex.Unlock()
-	if registry.activePairingCode == "" || !registry.activePairingUntil.After(time.Now()) {
-		registry.activePairingCode = ""
-		registry.activePairingUntil = time.Time{}
+// This pairing-status reader was implemented by Rabindra Neupane.
+//
+// GetPairingStatus returns the current coordinator pairing window and clears
+// it automatically when the active code has expired.
+func (pairingStatusRegistry *DeviceRegistry) GetPairingStatus() PairingStatus {
+	pairingStatusRegistry.registryMutexValue.Lock()
+	defer pairingStatusRegistry.registryMutexValue.Unlock()
+
+	if pairingStatusRegistry.activePairingCode == "" ||
+		!pairingStatusRegistry.pairingCodeExpiry.
+			After(time.Now()) {
+
+		pairingStatusRegistry.activePairingCode = ""
+		pairingStatusRegistry.pairingCodeExpiry =
+			time.Time{}
+
 		return PairingStatus{}
 	}
-	return PairingStatus{Active: true, Code: registry.activePairingCode, ExpiresAt: registry.activePairingUntil.UTC().Format(time.RFC3339)}
+
+	return PairingStatus{
+		Active: true,
+		Code:   pairingStatusRegistry.activePairingCode,
+		ExpiresAt: pairingStatusRegistry.
+			pairingCodeExpiry.
+			UTC().
+			Format(time.RFC3339),
+	}
 }
 
-// Rabindra Neupane
-// RevokeDevice removes a registered client so its secret and mTLS certificate
-// can no longer authenticate with the coordinator or registered peers.
-func (registry *DeviceRegistry) RevokeDevice(deviceID string) error {
-	// Lock coordinator state while validating and deleting the registration.
-	registry.mutex.Lock()
-	if !registry.settings.Coordinator {
-		registry.mutex.Unlock()
-		return fmt.Errorf("only the coordinator can remove registered devices")
+// This device-revocation workflow was implemented by Rabindra Neupane.
+//
+// RevokeDevice removes a registered client, deletes its recorded chunk
+// locations, records the revocation, updates authorization state, and informs
+// other online peers of the new authorization snapshot.
+func (revokeDeviceRegistry *DeviceRegistry) RevokeDevice(
+	pairingDeviceID string,
+) error {
+	/*
+		Keep coordinator registration state locked while the database transaction
+		and in-memory authorization changes are prepared.
+	*/
+	revokeDeviceRegistry.registryMutexValue.Lock()
+
+	if !revokeDeviceRegistry.currentDeviceSettings.Coordinator {
+		revokeDeviceRegistry.registryMutexValue.Unlock()
+
+		return fmt.Errorf(
+			"only the coordinator can remove registered devices",
+		)
 	}
-	if deviceID == "" || deviceID == registry.settings.DeviceID {
-		registry.mutex.Unlock()
-		return fmt.Errorf("select a client device to remove")
+
+	// The coordinator cannot revoke itself through this client-removal path.
+	if pairingDeviceID == "" ||
+		pairingDeviceID == revokeDeviceRegistry.currentDeviceSettings.DeviceID {
+
+		revokeDeviceRegistry.registryMutexValue.Unlock()
+
+		return fmt.Errorf(
+			"select a client device to remove",
+		)
 	}
-	// Delete registration, remove chunk locations, and record revocation together.
-	databaseTransaction, transactionStartError := registry.database.Begin()
+
+	/*
+		Delete the registration, associated chunk locations, and insert the
+		revocation record in one database transaction.
+	*/
+	pairingDatabaseTransaction,
+		transactionStartError :=
+		revokeDeviceRegistry.registryDatabaseValue.Begin()
+
 	if transactionStartError != nil {
-		registry.mutex.Unlock()
+		revokeDeviceRegistry.registryMutexValue.Unlock()
 		return transactionStartError
 	}
-	if _, chunkLocationDeletionError := databaseTransaction.Exec("DELETE FROM chunk_locations WHERE device_id=?", deviceID); chunkLocationDeletionError != nil {
-		databaseTransaction.Rollback()
-		registry.mutex.Unlock()
-		return chunkLocationDeletionError
+
+	if _, locationDeletionError :=
+		pairingDatabaseTransaction.Exec(
+			"DELETE FROM chunk_locations WHERE device_id=?",
+			pairingDeviceID,
+		); locationDeletionError != nil {
+
+		pairingDatabaseTransaction.Rollback()
+		revokeDeviceRegistry.registryMutexValue.Unlock()
+		return locationDeletionError
 	}
-	deletionResult, deviceDeletionError := databaseTransaction.Exec("DELETE FROM device_registry WHERE device_id=?", deviceID)
+
+	pairingDeletionResult,
+		deviceDeletionError :=
+		pairingDatabaseTransaction.Exec(
+			"DELETE FROM device_registry WHERE device_id=?",
+			pairingDeviceID,
+		)
+
 	if deviceDeletionError != nil {
-		databaseTransaction.Rollback()
-		registry.mutex.Unlock()
+		pairingDatabaseTransaction.Rollback()
+		revokeDeviceRegistry.registryMutexValue.Unlock()
 		return deviceDeletionError
 	}
-	deletedRows, deletedRowReadingError := deletionResult.RowsAffected()
-	if deletedRowReadingError != nil {
-		databaseTransaction.Rollback()
-		registry.mutex.Unlock()
-		return deletedRowReadingError
+
+	pairingDeletedRows,
+		rowReadingError :=
+		pairingDeletionResult.RowsAffected()
+
+	if rowReadingError != nil {
+		pairingDatabaseTransaction.Rollback()
+		revokeDeviceRegistry.registryMutexValue.Unlock()
+		return rowReadingError
 	}
-	if deletedRows == 0 {
-		databaseTransaction.Rollback()
-		registry.mutex.Unlock()
-		return fmt.Errorf("registered device was not found")
+
+	if pairingDeletedRows == 0 {
+		pairingDatabaseTransaction.Rollback()
+		revokeDeviceRegistry.registryMutexValue.Unlock()
+
+		return fmt.Errorf(
+			"registered device was not found",
+		)
 	}
-	if _, revocationInsertError := databaseTransaction.Exec("INSERT OR REPLACE INTO revoked_devices (device_id, revoked_at) VALUES (?, ?)", deviceID, time.Now().UnixNano()); revocationInsertError != nil {
-		databaseTransaction.Rollback()
-		registry.mutex.Unlock()
+
+	if _, revocationInsertError :=
+		pairingDatabaseTransaction.Exec(
+			"INSERT OR REPLACE INTO revoked_devices (device_id, revoked_at) VALUES (?, ?)",
+			pairingDeviceID,
+			time.Now().UnixNano(),
+		); revocationInsertError != nil {
+
+		pairingDatabaseTransaction.Rollback()
+		revokeDeviceRegistry.registryMutexValue.Unlock()
 		return revocationInsertError
 	}
-	if commitError := databaseTransaction.Commit(); commitError != nil {
-		registry.mutex.Unlock()
-		return commitError
-	}
-	if registry.revokedDevices == nil {
-		registry.revokedDevices = make(map[string]bool)
-	}
-	registry.revokedDevices[deviceID] = true
-	delete(registry.authorizedDevices, deviceID)
-	authorizedIDs, revokedIDs := registry.loadAuthorizationSnapshotLocked()
-	peersToNotify := registry.onlinePeerTargetsLocked()
-	registry.mutex.Unlock()
 
-	registry.pushRevocationToPeers(peersToNotify, authorizedIDs, revokedIDs)
+	if transactionCommitError :=
+		pairingDatabaseTransaction.Commit(); transactionCommitError != nil {
+
+		revokeDeviceRegistry.registryMutexValue.Unlock()
+		return transactionCommitError
+	}
+
+	// Mirror the committed database state in the registry's in-memory sets.
+	if revokeDeviceRegistry.revokedPeerDs == nil {
+		revokeDeviceRegistry.revokedPeerDs =
+			make(map[string]bool)
+	}
+
+	revokeDeviceRegistry.revokedPeerDs[pairingDeviceID] =
+		true
+
+	delete(
+		revokeDeviceRegistry.authorizedPeerDs,
+		pairingDeviceID,
+	)
+
+	/*
+		Capture authorization data and peer targets while locked, then release
+		the mutex before performing network notifications.
+	*/
+	authorizedIDs,
+		revokedIDs :=
+		revokeDeviceRegistry.loadAuthorizationLocked()
+
+	peersToNotify :=
+		revokeDeviceRegistry.snapshotPeersLocked()
+
+	revokeDeviceRegistry.registryMutexValue.Unlock()
+
+	revokeDeviceRegistry.notifyPeersRevocation(
+		peersToNotify,
+		authorizedIDs,
+		revokedIDs,
+	)
+
 	return nil
 }
 
-// Rabindra Neupane
-// IsDeviceAuthorized checks whether a device is currently registered and has not been revoked.
-func (registry *DeviceRegistry) IsDeviceAuthorized(deviceID string) bool {
-	if registry == nil || !isHexToken(deviceID, 16) {
-		return false
-	}
-	registry.mutex.Lock()
-	isCoordinator := registry.settings.Coordinator
-	registered := registry.registered
-	revoked := registry.revokedDevices[deviceID]
-	authorized := registry.authorizedDevices[deviceID]
-	registry.mutex.Unlock()
+// This authorization check was implemented by Rabindra Neupane.
+//
+// IsDeviceAuthorized determines whether a device is currently trusted,
+// considering local revocation state, coordinator database state, registration
+// status, and the latest coordinator authorization snapshot.
+func (deviceAuthorizedRegistry *DeviceRegistry) IsDeviceAuthorized(
+	pairingDeviceID string,
+) bool {
+	if deviceAuthorizedRegistry == nil ||
+		!isHexToken(pairingDeviceID, 16) {
 
-	if revoked {
 		return false
 	}
-	if isCoordinator {
-		var revokedCount int
-		if revokedQueryError := registry.database.QueryRow("SELECT COUNT(*) FROM revoked_devices WHERE device_id=?", deviceID).Scan(&revokedCount); revokedQueryError == nil && revokedCount > 0 {
-			return false
-		}
-		var activeCount int
-		if activeQueryError := registry.database.QueryRow("SELECT COUNT(*) FROM device_registry WHERE device_id=?", deviceID).Scan(&activeCount); activeQueryError != nil {
-			return false
-		}
-		return activeCount > 0
-	}
-	if !registered {
+
+	// Read the current authorization state without holding the lock afterward.
+	deviceAuthorizedRegistry.registryMutexValue.Lock()
+
+	pairingIsCoordinator :=
+		deviceAuthorizedRegistry.currentDeviceSettings.Coordinator
+
+	coordinatorRegistrationRegistered :=
+		deviceAuthorizedRegistry.hasCoordinatorRegistration
+
+	iDsRevoked :=
+		deviceAuthorizedRegistry.revokedPeerDs[pairingDeviceID]
+
+	iDsAuthorized :=
+		deviceAuthorizedRegistry.authorizedPeerDs[pairingDeviceID]
+
+	deviceAuthorizedRegistry.registryMutexValue.Unlock()
+
+	// Revocation always takes precedence over an authorization entry.
+	if iDsRevoked {
 		return false
 	}
-	if authorized {
+
+	/*
+		The coordinator checks its database directly because it is the
+		authoritative source for device registration and revocation.
+	*/
+	if pairingIsCoordinator {
+		var pairingRevokedCount int
+
+		if revokedQueryError :=
+			deviceAuthorizedRegistry.registryDatabaseValue.QueryRow(
+				"SELECT COUNT(*) FROM revoked_devices WHERE device_id=?",
+				pairingDeviceID,
+			).Scan(&pairingRevokedCount); revokedQueryError == nil &&
+			pairingRevokedCount > 0 {
+
+			return false
+		}
+
+		var pairingActiveCount int
+
+		if activeQueryError :=
+			deviceAuthorizedRegistry.registryDatabaseValue.QueryRow(
+				"SELECT COUNT(*) FROM device_registry WHERE device_id=?",
+				pairingDeviceID,
+			).Scan(&pairingActiveCount); activeQueryError != nil {
+
+			return false
+		}
+
+		return pairingActiveCount > 0
+	}
+
+	// A normal client cannot authorize peers while disconnected from its coordinator.
+	if !coordinatorRegistrationRegistered {
+		return false
+	}
+
+	// Use the current authorization snapshot when it already contains the device.
+	if iDsAuthorized {
 		return true
 	}
-	// Check the coordinator once in case a peer paired after our last heartbeat.
-	registeredDevices, deviceListError := registry.Devices()
+
+	/*
+		If the device is not present locally, query the coordinator once in case
+		it paired after this client's most recent heartbeat.
+	*/
+	pairingRegisteredDevices,
+		deviceListError :=
+		deviceAuthorizedRegistry.Devices()
+
 	if deviceListError != nil {
 		return false
 	}
-	registry.mutex.Lock()
-	defer registry.mutex.Unlock()
-	if registry.revokedDevices[deviceID] {
+
+	deviceAuthorizedRegistry.registryMutexValue.Lock()
+	defer deviceAuthorizedRegistry.registryMutexValue.Unlock()
+
+	// A revocation learned while the device query was running still wins.
+	if deviceAuthorizedRegistry.revokedPeerDs[pairingDeviceID] {
 		return false
 	}
-	if registry.authorizedDevices == nil {
-		registry.authorizedDevices = make(map[string]bool)
+
+	if deviceAuthorizedRegistry.authorizedPeerDs == nil {
+		deviceAuthorizedRegistry.authorizedPeerDs =
+			make(map[string]bool)
 	}
-	for _, registeredDevice := range registeredDevices {
-		if registeredDevice.DeviceID != "" && !registry.revokedDevices[registeredDevice.DeviceID] {
-			registry.authorizedDevices[registeredDevice.DeviceID] = true
+
+	// Refresh the local authorization cache from the coordinator response.
+	for _, pairingRegisteredDevice := range pairingRegisteredDevices {
+		if pairingRegisteredDevice.DeviceID != "" && !deviceAuthorizedRegistry.revokedPeerDs[pairingRegisteredDevice.DeviceID] {
+			deviceAuthorizedRegistry.authorizedPeerDs[pairingRegisteredDevice.DeviceID] = true
 		}
 	}
-	return registry.authorizedDevices[deviceID]
+
+	return deviceAuthorizedRegistry.authorizedPeerDs[pairingDeviceID]
 }

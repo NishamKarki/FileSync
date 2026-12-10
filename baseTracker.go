@@ -1,5 +1,8 @@
 // Author: Santosh Tripathee
 
+// A shared digest is updated after the peer acknowledges a verified transfer.
+// Conflict detection compares each current copy with that common version.
+
 package main
 
 import (
@@ -8,40 +11,24 @@ import (
 )
 
 // Rabindra Neupane
-// HashFileOnDisk computes the SHA-256 hex digest of a file on disk,
-// returning "" without error when the path does not exist.
-func HashFileOnDisk(path string) (string, error) {
-	digest, err := hashStoredFile(path)
-	if os.IsNotExist(err) {
+// HashFileOnDisk returns the SHA-256 digest of the current workspace copy.
+// An absent file has no local version to compare, so it returns an empty digest.
+func HashFileOnDisk(localFilePath string) (string, error) {
+	currentFileDigest, fileHashError := hashStoredFile(localFilePath)
+	if os.IsNotExist(fileHashError) {
 		return "", nil
 	}
-	return digest, err
+	return currentFileDigest, fileHashError
 }
 
 // Rabindra Neupane
-// GetBaseHash reads the last_synced_hash shared between peers, or "" if untracked.
-func GetBaseHash(db *sql.DB, fileID string) (string, error) {
-	var stored sql.NullString
-	err := db.QueryRow(
-		"SELECT last_synced_hash FROM files WHERE id = ?", fileID,
-	).Scan(&stored)
 
-	switch {
-	case err == sql.ErrNoRows:
-		return "", nil
-	case err != nil:
-		return "", err
-	default:
-		return stored.String, nil
-	}
-}
-
-// Rabindra Neupane
-// SetBaseHash updates the agreed last_synced_hash for a file after a completed sync.
-func SetBaseHash(db *sql.DB, fileID string, agreedHash string) error {
-	_, err := db.Exec(
+// SetBaseHash records the digest acknowledged by the receiver. A later sync
+// uses it as the common version when comparing concurrent changes.
+func SetBaseHash(metadataDatabaseHandle *sql.DB, workspaceFileID string, sharedFileDigest string) error {
+	_, digestUpdateError := metadataDatabaseHandle.Exec(
 		"UPDATE files SET last_synced_hash = ? WHERE id = ?",
-		agreedHash, fileID,
+		sharedFileDigest, workspaceFileID,
 	)
-	return err
+	return digestUpdateError
 }
