@@ -1129,5 +1129,8 @@ func (syncAppHost *App) GetFileSyncStatuses() map[string]string {
 			statusBadgeMap[rowFileID] = "Modified"
 		}
 	}
+	if statusRows.Err() != nil {
+		return statusBadgeMap
+	}
 	return statusBadgeMap
 }
