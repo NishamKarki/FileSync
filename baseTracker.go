@@ -1,7 +1,7 @@
 // Author: Santosh Tripathee
-
-// A shared digest is updated after the peer acknowledges a verified transfer.
-// Conflict detection compares each current copy with that common version.
+//
+// Sync base digest helpers used to record and inspect the last shared SHA-256
+// revision acknowledged between peers for three-way conflict detection.
 
 package main
 
@@ -10,25 +10,26 @@ import (
 	"os"
 )
 
-// Rabindra Neupane
-// HashFileOnDisk returns the SHA-256 digest of the current workspace copy.
-// An absent file has no local version to compare, so it returns an empty digest.
-func HashFileOnDisk(localFilePath string) (string, error) {
-	currentFileDigest, fileHashError := hashStoredFile(localFilePath)
-	if os.IsNotExist(fileHashError) {
+// HashFileOnDisk computes the SHA-256 hex digest of diskFilePath, returning
+// an empty string without error when the file is not present on disk.
+// Author: Rabindra Neupane
+func HashFileOnDisk(diskFilePath string) (string, error) {
+	// Delegate streaming hash calculation to the local chunk hash helper.
+	diskHexDigest, diskHashErr := hashStoredFile(diskFilePath)
+	if os.IsNotExist(diskHashErr) {
 		return "", nil
 	}
-	return currentFileDigest, fileHashError
+	return diskHexDigest, diskHashErr
 }
 
-// Rabindra Neupane
-
-// SetBaseHash records the digest acknowledged by the receiver. A later sync
-// uses it as the common version when comparing concurrent changes.
-func SetBaseHash(metadataDatabaseHandle *sql.DB, workspaceFileID string, sharedFileDigest string) error {
-	_, digestUpdateError := metadataDatabaseHandle.Exec(
+// SetBaseHash persists sharedHexDigest as last_synced_hash for recordFileID
+// once a peer acknowledges receipt, establishing the next conflict baseline.
+// Author: Rabindra Neupane
+func SetBaseHash(sqliteDbHandle *sql.DB, recordFileID string, sharedHexDigest string) error {
+	// Update the file row's shared base digest inside SQLite.
+	_, sqlExecErr := sqliteDbHandle.Exec(
 		"UPDATE files SET last_synced_hash = ? WHERE id = ?",
-		sharedFileDigest, workspaceFileID,
+		sharedHexDigest, recordFileID,
 	)
-	return digestUpdateError
+	return sqlExecErr
 }

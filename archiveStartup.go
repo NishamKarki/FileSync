@@ -1,7 +1,7 @@
 // Author: Santosh Tripathee
-
-// Existing workspace files need a recoverable version before the watcher can archive a deletion.
-// Startup prepares those snapshots in the background and stops when the service context ends.
+//
+// Startup archive baseline scanner that ensures pre-existing workspace files
+// without reconstructed copies are snapshotted so later deletions can archive.
 
 package main
 
@@ -12,77 +12,75 @@ import (
 	"path/filepath"
 )
 
-// prepareArchiveBaseline runs once at startup. Files that were put in
-// Synced Files while the app was closed never get a watcher event, so they have
-// no chunks and no copy in Reconstructed Files. If one of them is deleted from
-// File Explorer later, the archive has nothing to rebuild it from. This walks the
-// folder and prepares a stored copy for every file that doesn't have one yet.
-// It does not send anything to other devices.
-func (fileSyncApplication *App) prepareArchiveBaseline(archiveServiceContext context.Context) {
-	preparedFileCount := 0
-	walkDirError := filepath.WalkDir(fileSyncApplication.syncFolderPath, func(workspaceFilePath string, archiveDirectoryEntry os.DirEntry, archiveEntryError error) error {
-		// stop early if the app is shutting down
-		if archiveServiceContext.Err() != nil {
-			return archiveServiceContext.Err()
+// prepareArchiveBaseline walks Synced Files once during startup, snapshotting
+// any regular non-temporary file lacking a backup copy in Reconstructed Files
+// without transmitting data to peers.
+func (syncAppHost *App) prepareArchiveBaseline(startupCancelCtx context.Context) {
+	stagedBaselineTotal := 0
+	dirWalkErr := filepath.WalkDir(syncAppHost.syncFolderPath, func(diskEntryPath string, walkDirItem os.DirEntry, itemVisitErr error) error {
+		// Abort scanning promptly when the application shutdown context cancels.
+		if startupCancelCtx.Err() != nil {
+			return startupCancelCtx.Err()
 		}
-		if archiveEntryError != nil || archiveDirectoryEntry.IsDir() || !archiveDirectoryEntry.Type().IsRegular() {
+		if itemVisitErr != nil || walkDirItem.IsDir() || !walkDirItem.Type().IsRegular() {
 			return nil
 		}
-		if isEditorTemporary(archiveDirectoryEntry.Name()) {
+		if isEditorTemporary(walkDirItem.Name()) {
 			return nil
 		}
 
-		archiveRelativePath, relativePathError := filepath.Rel(fileSyncApplication.syncFolderPath, workspaceFilePath)
-		if relativePathError != nil {
+		// Convert the absolute path into a validated workspace-relative ID.
+		relEntryPath, relCalcErr := filepath.Rel(syncAppHost.syncFolderPath, diskEntryPath)
+		if relCalcErr != nil {
 			return nil
 		}
-		syncedRelativePath, validateWorkspaceError := validateWorkspacePath(filepath.ToSlash(archiveRelativePath))
-		if validateWorkspaceError != nil {
-			return nil
-		}
-
-		// the archive rebuilds from Reconstructed Files, so if that copy is
-		// already there this file is fine and we skip it
-		storedCopyPath := filepath.Join(fileSyncApplication.rebuiltOutputPath, filepath.FromSlash(syncedRelativePath))
-		if _, storedCopyError := os.Stat(storedCopyPath); storedCopyError == nil {
+		safeRelPath, pathValidErr := validateWorkspacePath(filepath.ToSlash(relEntryPath))
+		if pathValidErr != nil {
 			return nil
 		}
 
-		if fileSyncApplication.prepareArchiveFile(workspaceFilePath, syncedRelativePath) {
-			preparedFileCount++
+		// Skip files that already have a copy staged in Reconstructed Files.
+		rebuiltCopyPath := filepath.Join(syncAppHost.rebuiltOutputPath, filepath.FromSlash(safeRelPath))
+		if _, rebuiltStatErr := os.Stat(rebuiltCopyPath); rebuiltStatErr == nil {
+			return nil
+		}
+		if syncAppHost.prepareArchiveFile(diskEntryPath, safeRelPath) {
+			stagedBaselineTotal++
 		}
 		return nil
 	})
-	if walkDirError != nil && archiveServiceContext.Err() == nil {
-		fmt.Println("Startup archive scan error:", walkDirError)
+
+	// Report unexpected walk failures and emit a startup summary if any ran.
+	if dirWalkErr != nil && startupCancelCtx.Err() == nil {
+		fmt.Println("Startup archive scan error:", dirWalkErr)
 	}
-	if preparedFileCount > 0 {
-		fmt.Println("Startup archive scan: prepared", preparedFileCount, "existing file(s)")
-		fileSyncApplication.emitSystemLog("info", "Archive", fmt.Sprintf("Prepared %d existing file(s) so they can be archived", preparedFileCount))
+	if stagedBaselineTotal > 0 {
+		fmt.Println("Startup archive scan: prepared", stagedBaselineTotal, "existing file(s)")
+		syncAppHost.emitSystemLog("info", "Archive", fmt.Sprintf("Prepared %d existing file(s) so they can be archived", stagedBaselineTotal))
 	}
 }
 
-// prepareArchiveFile chunks one file and saves its copy in Reconstructed Files.
-// It takes the same lock as normal file processing so it never runs at the same
-// time as a save, a sync or an archive.
-func (fileSyncApplication *App) prepareArchiveFile(workspaceFilePath string, syncedRelativePath string) bool {
-	fileSyncApplication.fileProcessingMutex.Lock()
-	defer fileSyncApplication.fileProcessingMutex.Unlock()
+// prepareArchiveFile chunks and reconstructs a single pre-existing workspace
+// file under fileProcessingMutex so it never races with watcher or sync work.
+func (syncAppHost *App) prepareArchiveFile(diskEntryPath string, safeRelPath string) bool {
+	syncAppHost.fileProcessingMutex.Lock()
+	defer syncAppHost.fileProcessingMutex.Unlock()
 
-	// the file may have been deleted or replaced by a sync while we waited
-	if _, fileStatError := os.Stat(workspaceFilePath); fileStatError != nil {
+	// Skip files removed or replaced by an incoming transfer before lock acquisition.
+	if _, diskStatErr := os.Stat(diskEntryPath); diskStatErr != nil {
 		return false
 	}
-	if fileSyncApplication.matchesRemoteFile(workspaceFilePath) {
+	if syncAppHost.matchesRemoteFile(diskEntryPath) {
 		return false
 	}
 
-	if _, _, prepareSyncError := fileSyncApplication.buildFileSnapshot(syncedRelativePath); prepareSyncError != nil {
-		fmt.Println("Startup archive scan: couldn't prepare", syncedRelativePath, "-", prepareSyncError)
+	// Build local chunk metadata and save the verified copy to Reconstructed Files.
+	if _, _, snapBuildErr := syncAppHost.buildFileSnapshot(safeRelPath); snapBuildErr != nil {
+		fmt.Println("Startup archive scan: couldn't prepare", safeRelPath, "-", snapBuildErr)
 		return false
 	}
-	if reconstructFileError := fileSyncApplication.ReconstructFile(syncedRelativePath); reconstructFileError != nil {
-		fmt.Println("Startup archive scan: couldn't save a copy of", syncedRelativePath, "-", reconstructFileError)
+	if rebuildFileErr := syncAppHost.ReconstructFile(safeRelPath); rebuildFileErr != nil {
+		fmt.Println("Startup archive scan: couldn't save a copy of", safeRelPath, "-", rebuildFileErr)
 		return false
 	}
 	return true

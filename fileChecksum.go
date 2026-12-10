@@ -1,7 +1,7 @@
 // Author: Nisham Karki
-
-// File imports and reconstruction share the same streaming SHA-256 calculation.
-// Verification reads from disk so it checks the bytes actually written.
+//
+// Streaming SHA-256 verification shared between file ingestion and local
+// chunk reassembly, reading directly from disk to validate persisted bytes.
 
 package main
 
@@ -12,53 +12,46 @@ import (
 	"os"
 )
 
-// CalculateFileChecksum returns the hex SHA-256 digest of a file on disk.
-// It uses bounded memory and returns an error if the whole file cannot be read.
-func CalculateFileChecksum(sourceFilePath string) (string, error) {
-	sourceFileHandle, sourceOpenError := os.Open(sourceFilePath)
-	if sourceOpenError != nil {
-		return "", sourceOpenError
+// CalculateFileChecksum streams a file from disk through SHA-256 and returns
+// its lowercase hexadecimal digest without buffering the entire file in RAM.
+func CalculateFileChecksum(inputFilePath string) (string, error) {
+	// Open the target path read-only so checksums reflect committed disk state.
+	inputStreamHandle, streamOpenErr := os.Open(inputFilePath)
+	if streamOpenErr != nil {
+		return "", streamOpenErr
 	}
-	defer sourceFileHandle.Close()
+	defer inputStreamHandle.Close()
 
-	// A failed read leaves only a partial hash. Return the read error in that case.
-	sourceFileHasher := sha256.New()
-	if _, sourceReadError := io.Copy(sourceFileHasher, sourceFileHandle); sourceReadError != nil {
-		return "", sourceReadError
+	// Feed bytes incrementally into a fresh SHA-256 hasher and abort if any
+	// read failure truncates the stream before EOF.
+	shaDigestWriter := sha256.New()
+	if _, streamCopyErr := io.Copy(shaDigestWriter, inputStreamHandle); streamCopyErr != nil {
+		return "", streamCopyErr
 	}
 
-	return fmt.Sprintf("%x", sourceFileHasher.Sum(nil)), nil
+	// Format the 32-byte digest into standard lowercase hexadecimal text.
+	return fmt.Sprintf("%x", shaDigestWriter.Sum(nil)), nil
 }
 
-// VerifyFileIntegrity checks that a reconstructed file matches the original SHA-256 digest.
-//
-// Both files are hashed from disk at verification time. Matching SHA-256
-// digests indicate that reconstruction produced the same byte sequence as the
-// original file; a mismatch means at least one byte differs and the rebuilt
-// file should not be considered an exact reconstruction.
-func VerifyFileIntegrity(activeOriginalPath string, activeRebuiltPath string) (bool, error) {
-	// Calculate the expected checksum from the original source file.
-	// Failure here prevents FileSync from establishing a trusted reference
-	// digest for the integrity comparison.
-	activeExpectedDigest, calculateFileError := CalculateFileChecksum(activeOriginalPath)
-	if calculateFileError != nil {
-		return false, calculateFileError
+// VerifyFileIntegrity hashes both an original source file and a reconstructed
+// output file from disk, returning true only when their SHA-256 digests match.
+func VerifyFileIntegrity(originFilePath string, rebuiltFilePath string) (bool, error) {
+	// Compute the reference SHA-256 digest from the untouched original file.
+	originHexHash, originHashErr := CalculateFileChecksum(originFilePath)
+	if originHashErr != nil {
+		return false, originHashErr
 	}
 
-	// Independently hash the reconstructed output from disk.
-	// This verifies the bytes actually written during reconstruction instead
-	// of trusting the chunk metadata or reconstruction process alone.
-	activeActualDigest, calculateFileError := CalculateFileChecksum(activeRebuiltPath)
-	if calculateFileError != nil {
-		return false, calculateFileError
+	// Independently hash the reconstructed output on disk to confirm written bytes.
+	rebuiltHexHash, rebuiltHashErr := CalculateFileChecksum(rebuiltFilePath)
+	if rebuiltHashErr != nil {
+		return false, rebuiltHashErr
 	}
 
-	// Print both digests for development and testing so integrity failures can
-	// be diagnosed by comparing the expected and reconstructed file hashes.
-	fmt.Println("Original file checksum:", activeExpectedDigest)
-	fmt.Println("Reconstructed file checksum:", activeActualDigest)
+	// Emit both checksums to stdout for quick diagnostic comparison during runs.
+	fmt.Println("Original file checksum:", originHexHash)
+	fmt.Println("Reconstructed file checksum:", rebuiltHexHash)
 
-	// SHA-256 equality confirms that the reconstructed file is byte-for-byte
-	// equivalent to the original source used for verification.
-	return activeExpectedDigest == activeActualDigest, nil
+	// Exact hex string equality proves byte-for-byte reconstruction fidelity.
+	return originHexHash == rebuiltHexHash, nil
 }

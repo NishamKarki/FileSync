@@ -1,53 +1,45 @@
 // Author: Santosh Tripathee
-
-// The receiver compares the two current digests with the last version both peers shared.
-// When both copies diverge, FileSync preserves them for review.
+//
+// Three-way file reconciliation policy comparing local and remote SHA-256
+// digests against the last shared sync baseline to classify incoming edits.
 
 package main
 
-// ConflictDecision tells the receiver whether to keep its copy, accept the
-// incoming copy, or keep both pending a user decision.
+// ConflictDecision enumerates the four outcomes produced by three-way
+// comparison of base, local, and incoming file SHA-256 digests.
 type ConflictDecision string
 
 const (
-	// InSync indicates both endpoints hold identical content hashes.
-	// No file replacement or conflict handling is required because both
-	// devices already contain the same file contents.
+	// InSync indicates both devices hold identical content digests.
 	InSync ConflictDecision = "in-sync"
 
-	// AcceptRemote indicates only the peer modified the file since the common base.
-	// The incoming version can therefore replace the unchanged local version
-	// without losing an independent local edit.
+	// AcceptRemote indicates only the remote peer changed since the shared base.
 	AcceptRemote ConflictDecision = "accept-remote"
 
-	// KeepLocal indicates only the local copy diverged from the common base.
-	// The received file represents an older or unchanged version, so the
-	// current local contents should remain in Synced Files.
+	// KeepLocal indicates only the local workspace diverged from the base.
 	KeepLocal ConflictDecision = "keep-local"
 
-	// Conflict indicates both endpoints diverged independently or lack a shared history.
-	// FileSync preserves both versions instead of choosing one automatically.
+	// Conflict indicates independent edits or missing shared history.
 	Conflict ConflictDecision = "conflict"
 )
 
-// DetectConflict compares the receiver and sender digests against the shared
-// SHA-256 digest. An empty local digest means the receiver has no copy. An
-// empty shared digest means there is no recorded baseline for divergent copies.
-func DetectConflict(sharedFileDigest string, localFileDigest string, incomingFileDigest string) ConflictDecision {
+// DetectConflict evaluates sharedBaseHash, localDiskHash, and peerIncomingHash
+// to determine whether to accept, ignore, or flag a three-way conflict.
+func DetectConflict(sharedBaseHash string, localDiskHash string, peerIncomingHash string) ConflictDecision {
 	switch {
-	// Two identical copies need no file replacement.
-	case localFileDigest == incomingFileDigest:
+	// Identical digests require no file transfer or conflict handling.
+	case localDiskHash == peerIncomingHash:
 		return InSync
 
-	// The incoming copy can be installed when there is no local edit to lose.
-	case localFileDigest == "", sharedFileDigest != "" && localFileDigest == sharedFileDigest:
+	// Accept remote bytes when no local file exists or local matches base.
+	case localDiskHash == "", sharedBaseHash != "" && localDiskHash == sharedBaseHash:
 		return AcceptRemote
 
-	// An unchanged sender cannot replace a divergent local copy.
-	case sharedFileDigest != "" && incomingFileDigest == sharedFileDigest:
+	// Preserve local edits when the peer sent an unchanged base revision.
+	case sharedBaseHash != "" && peerIncomingHash == sharedBaseHash:
 		return KeepLocal
 
-	// Divergent edits and unknown history both require preserving the copies.
+	// Divergent edits or absent baseline require manual conflict resolution.
 	default:
 		return Conflict
 	}

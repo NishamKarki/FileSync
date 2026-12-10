@@ -1,66 +1,35 @@
 /*
  * Author: Santosh Tripathee
- *
- * The alert, version comparison, and resolution confirmation use a common dialog palette.
- * The version columns can adapt when the desktop window narrows.
+ * Stylesheet for the FileSync conflict alert banner, resolution modal, and confirmation toast.
  */
 
+/* --- Sidebar Conflict Warning State --- */
 
-/* ==========================================================================
-   CONFLICT NAVIGATION INDICATOR
-   ========================================================================== */
-
-/*
-   Highlight the Conflicts navigation button whenever one or more unresolved
-   synchronization conflicts are waiting for a user decision.
-*/
 #conflicts-button.has-conflicts {
     border-color: color-mix(in srgb, #f59e0b 40%, transparent);
     background: color-mix(in srgb, #f59e0b 12%, #13161d);
     color: #fcd34d;
 }
 
-/* Use the same amber warning color for the navigation icon. */
 #conflicts-button.has-conflicts .nav-icon-slot {
     color: #f59e0b;
 }
 
+/* --- Blocking Conflict Alert Overlay --- */
 
-/* ==========================================================================
-   TOP CONFLICT NOTIFICATION
-   ========================================================================== */
-
-/*
-   Cover the application while the conflict banner is active.
-   The backdrop prevents the user from interacting with the normal workspace
-   until they choose Take action or Review later.
-*/
 .conflict-backdrop {
     position: fixed;
     inset: 0;
-    /* Order this surface relative to the surrounding layers. */
     z-index: 40;
     background: rgba(8, 10, 14, 0.72);
     backdrop-filter: blur(5px);
 }
 
-
-/*
-   Explicitly remove inactive conflict surfaces from the layout.
-*/
 .conflict-backdrop[hidden],
 .conflict-done[hidden] {
     display: none;
 }
 
-
-/*
-   The initial CONFLICT DETECTED banner appears at the top-center of the
-   application so a newly detected conflict is difficult to miss.
-
-   The red top border provides the strongest visual warning while the rest
-   of the panel stays consistent with FileSync's dark theme.
-*/
 .conflict-banner {
     position: absolute;
     top: 0;
@@ -74,16 +43,12 @@
     box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65);
     text-align: center;
     transform: translateX(-50%);
-    /* Animate the appearance change when the control enters its next state. */
     animation: conflict-slide-down 180ms ease-out;
 }
 
-
-/* Slide the conflict notification down slightly when it first appears. */
 @keyframes conflict-slide-down {
     from {
         opacity: 0;
-        /* Set the position or scale for this stage of the animation. */
         transform: translate(-50%, -18px);
     }
 
@@ -93,13 +58,10 @@
     }
 }
 
-
-/* Red warning icon displayed above the conflict title. */
 .conflict-banner-icon {
     width: 44px;
     height: 44px;
     margin: 0 auto 10px;
-    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     justify-content: center;
@@ -109,8 +71,6 @@
     color: #fca5a5;
 }
 
-
-/* Main CONFLICT DETECTED heading. */
 .conflict-banner-title {
     margin: 0 0 16px;
     color: #f3f4f6;
@@ -119,33 +79,19 @@
     letter-spacing: 0.08em;
 }
 
-
-/* Keep the immediate Take action and Review later controls together. */
 .conflict-banner-actions {
     display: flex;
     justify-content: center;
-    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
 }
 
+/* --- Resolution Modal Shell & Top Bar --- */
 
-/* ==========================================================================
-   NATIVE CONFLICT DIALOG
-   ========================================================================== */
-
-/*
-   Main synchronization-conflict popup.
-
-   A native <dialog> is used so Escape-key behavior, focus handling, and the
-   modal backdrop are provided by the browser instead of being recreated
-   manually.
-*/
 .conflict-dialog {
     width: min(820px, calc(100vw - 32px));
     max-height: min(760px, calc(100vh - 48px));
     margin: auto;
     padding: 0;
-    /* Clip content at the bounds of its container. */
     overflow: hidden;
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 10px;
@@ -154,12 +100,9 @@
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
     opacity: 1;
     transform: translateY(0) scale(1);
-    /* Animate the appearance change when the control enters its next state. */
     transition: opacity 140ms ease, transform 140ms ease, display 140ms allow-discrete, overlay 140ms allow-discrete;
 }
 
-
-/* Start slightly faded and lowered to create a short opening animation. */
 @starting-style {
     .conflict-dialog[open] {
         opacity: 0;
@@ -167,67 +110,43 @@
     }
 }
 
-
-/* Ensure a closed native dialog remains completely hidden. */
 .conflict-dialog:not([open]) {
     display: none;
 }
 
-
-/* Dim and blur the workspace while the conflict-resolution dialog is open. */
 .conflict-dialog::backdrop {
     background: rgba(8, 10, 14, 0.74);
     backdrop-filter: blur(5px);
 }
 
-
-/*
-   Arrange the dialog as a vertical shell so the top bar can remain visible
-   while the conflict body scrolls independently.
-*/
 .conflict-panel-shell {
     display: flex;
     flex-direction: column;
-    /* Cap the height so this section stays within the surrounding layout. */
     max-height: min(760px, calc(100vh - 48px));
 }
 
-
-/* ==========================================================================
-   CONFLICT DIALOG TOP BAR
-   ========================================================================== */
-
-/* Header containing the warning title on the left and close button on the right. */
 .conflict-panel-topbar {
     display: flex;
     align-items: center;
-    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     padding: 12px 18px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     background: #101319;
 }
 
-
-/* Group the warning icon and conflict heading. */
 .conflict-panel-heading-group {
     display: flex;
     align-items: center;
-    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     color: #f59e0b;
     font-size: 13px;
     font-weight: 600;
 }
 
-
-/* Keep the heading itself white while the warning icon remains amber. */
 #conflict-panel-topbar-label {
     color: #f3f4f6;
 }
 
-
-/* Compact X control for closing the conflict dialog. */
 .conflict-close-button {
     display: grid;
     place-items: center;
@@ -239,37 +158,22 @@
     background: #181c25;
 }
 
-/* Highlight the control while it is under the pointer. */
 .conflict-close-button:hover {
     color: #f3f4f6;
     border-color: rgba(255, 255, 255, 0.22);
-    /* Distinguish this interaction state using its surface color. */
     background: rgba(255, 255, 255, 0.06);
 }
 
-
-/*
-   Scroll only the main conflict body when the application window becomes
-   smaller than the complete modal contents.
-*/
 .conflict-panel-body {
     overflow: auto;
     padding: 16px 18px 18px;
 }
 
+/* --- Shared Action Buttons & Text Helpers --- */
 
-/* ==========================================================================
-   CONFLICT ACTION BUTTONS
-   ========================================================================== */
-
-/*
-   Shared dimensions and typography for all conflict-resolution buttons.
-   Individual classes below provide the different action colors.
-*/
 .conflict-button-danger,
 .conflict-button-primary,
 .conflict-button-plain {
-    /* Lay out the contents along a shared flex axis. */
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -278,42 +182,29 @@
     border-radius: 6px;
     font-size: 12.5px;
     font-weight: 600;
-    /* Keep this label on one line. */
     white-space: nowrap;
 }
 
-
-/* Red action used by the initial Take action notification. */
 .conflict-button-danger {
     background: #b91c1c;
     border: 1px solid #ef4444;
     color: #ffffff;
 }
 
-/* Highlight the control while it is under the pointer. */
 .conflict-button-danger:hover {
     background: #991b1b;
 }
 
-
-/*
-   Blue primary action used for Keep both.
-   This is visually emphasized because keeping both versions is the safest
-   option when the user does not want either version discarded.
-*/
 .conflict-button-primary {
     background: #3b82f6;
     border: 1px solid color-mix(in srgb, #ffffff 14%, #3b82f6);
     color: #ffffff;
 }
 
-/* Give unavailable controls a distinct visual state. */
 .conflict-button-primary:hover:not(:disabled) {
     background: #2563eb;
 }
 
-
-/* Neutral controls used for Keep mine, Use incoming, and Decide later. */
 .conflict-button-plain {
     background: #181c25;
     border: 1px solid rgba(255, 255, 255, 0.12);
@@ -321,23 +212,15 @@
 }
 
 .conflict-button-plain:hover:not(:disabled) {
-    /* Distinguish this interaction state using its surface color. */
     background: rgba(255, 255, 255, 0.07);
     border-color: rgba(255, 255, 255, 0.2);
 }
 
-
-/*
-   Fade controls while a resolution choice is being processed to prevent
-   accidental repeated submissions.
-*/
 .conflict-dialog button:disabled {
     opacity: 0.45;
     cursor: default;
 }
 
-
-/* Shared helper styles for supporting conflict text. */
 .conflict-muted {
     color: #9ca3af;
 }
@@ -347,25 +230,17 @@
     font-size: 12px;
 }
 
+/* --- Conflict Subject Header --- */
 
-/* ==========================================================================
-   CONFLICT DETAILS HEADER
-   ========================================================================== */
-
-/* Header displayed above the two conflicting file versions. */
 .conflict-header {
     display: flex;
     align-items: center;
-    /* Separate adjacent items without adding space around the container itself. */
     gap: 12px;
 }
 
-
-/* Amber warning icon beside the conflict information. */
 .conflict-header-icon {
     flex: 0 0 38px;
     height: 38px;
-    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     justify-content: center;
@@ -375,11 +250,6 @@
     color: #f59e0b;
 }
 
-
-/*
-   Allow heading text to use the remaining width while still permitting
-   unusually long file names to wrap.
-*/
 .conflict-header-text {
     flex: 1;
     min-width: 0;
@@ -392,18 +262,11 @@
     color: #f3f4f6;
 }
 
-
-/* File-name line displayed below the main conflict heading. */
 .conflict-file-line {
     margin: 4px 0 0;
     font-size: 12.5px;
 }
 
-
-/*
-   Display the exact conflicting filename using a monospace font so special
-   characters, spacing, and extensions are easy to read.
-*/
 .conflict-file-name {
     padding: 1px 6px;
     background: #0c0e12;
@@ -411,19 +274,12 @@
     border-radius: 5px;
     font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
     color: #f3f4f6;
-    /* Allow long text to break instead of widening its container. */
     overflow-wrap: anywhere;
 }
 
-
-/*
-   Shows the current conflict position, such as "1 of 3", when several
-   unresolved conflicts are waiting.
-*/
 .conflict-counter {
     height: 22px;
     padding: 0 9px;
-    /* Lay out the contents along a shared flex axis. */
     display: inline-flex;
     align-items: center;
     background: #181c25;
@@ -432,33 +288,19 @@
     color: #9ca3af;
     font-size: 11.5px;
     font-weight: 600;
-    /* Keep number widths stable as counts or durations change. */
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
 
+/* --- Side-by-Side Version Comparison Cards --- */
 
-/* ==========================================================================
-   SIDE-BY-SIDE VERSION COMPARISON
-   ========================================================================== */
-
-/*
-   Display the local version and incoming peer version beside one another so
-   the user can compare both before choosing a conflict resolution.
-*/
 .conflict-versions {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    /* Separate adjacent items without adding space around the container itself. */
     gap: 10px;
     margin-top: 14px;
 }
 
-
-/*
-   Shared card for one file version.
-   The colored top border indicates which device owns the displayed version.
-*/
 .conflict-version {
     overflow: hidden;
     background: #0c0e12;
@@ -467,37 +309,24 @@
     border-radius: 8px;
 }
 
-
-/* Blue identifies the version stored on this device. */
 .conflict-version.owner-mine {
     border-top-color: #3b82f6;
 }
 
-
-/* Amber identifies the version received from another device. */
 .conflict-version.owner-other {
     border-top-color: #f59e0b;
 }
 
-
-/* Inner spacing for one version comparison card. */
 .conflict-version-body {
     padding: 12px 14px;
 }
 
-
-/* Label identifying which device owns the version. */
 .conflict-version-label {
     margin: 0;
     font-size: 12px;
     font-weight: 600;
 }
 
-
-/*
-   Reuse the same device colors in both the comparison cards and the
-   post-resolution Saved notice.
-*/
 .owner-mine .conflict-version-label,
 .conflict-saved-owner.owner-mine {
     color: #60a5fa;
@@ -508,22 +337,13 @@
     color: #fbbf24;
 }
 
-
-/* File size and modification time shown underneath each version label. */
 .conflict-version-meta {
     margin: 3px 0 0;
     color: #9ca3af;
     font-size: 12px;
-    /* Keep number widths stable as counts or durations change. */
     font-variant-numeric: tabular-nums;
 }
 
-
-/*
-   Text-file preview used to help the user visually compare versions.
-   pre-wrap preserves original line breaks while still allowing long content
-   to wrap inside the fixed-width card.
-*/
 .conflict-preview {
     margin: 10px 0 0;
     padding: 8px 10px;
@@ -535,29 +355,16 @@
     font-size: 11.5px;
     line-height: 1.55;
     white-space: pre-wrap;
-    /* Allow long text to break instead of widening its container. */
     overflow-wrap: anywhere;
 }
 
-
-/*
-   Used when a readable text preview cannot be produced, such as for images,
-   DOCX documents, and other binary formats.
-*/
 .conflict-preview-none {
     color: #6b7280;
     font-family: inherit;
 }
 
+/* --- Resolution Choice List --- */
 
-/* ==========================================================================
-   CONFLICT RESOLUTION CHOICES
-   ========================================================================== */
-
-/*
-   Group all available conflict-resolution strategies underneath the version
-   comparison in one bordered container.
-*/
 .conflict-choices {
     margin-top: 12px;
     overflow: hidden;
@@ -566,67 +373,46 @@
     background: #0c0e12;
 }
 
-
-/*
-   Each choice row contains an identifying icon, explanatory text, and the
-   action button used to select that strategy.
-*/
 .conflict-choice {
     display: flex;
     align-items: center;
-    /* Separate adjacent items without adding space around the container itself. */
     gap: 12px;
     padding: 11px 14px;
 }
 
-
-/* Separate neighboring choices without placing a border around every row. */
-.conflict-choice+.conflict-choice {
+.conflict-choice + .conflict-choice {
     border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
-
-/* Small colored icon container at the beginning of each resolution row. */
 .conflict-choice-icon {
     flex: 0 0 32px;
     height: 32px;
-    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     justify-content: center;
     border-radius: 7px;
 }
 
-
-/* Green represents Keep both, the safest non-destructive option. */
 .tone-green {
     background: color-mix(in srgb, #10b981 16%, #13161d);
     color: #34d399;
 }
 
-
-/* Blue represents keeping this device's local version. */
 .tone-blue {
     background: color-mix(in srgb, #3b82f6 16%, #13161d);
     color: #60a5fa;
 }
 
-
-/* Amber represents accepting the incoming peer version. */
 .tone-amber {
     background: color-mix(in srgb, #f59e0b 16%, #13161d);
     color: #fbbf24;
 }
 
-
-/* Allow explanatory choice text to use all remaining row space. */
 .conflict-choice-text {
     flex: 1;
     min-width: 0;
 }
 
-
-/* Name of the conflict-resolution strategy. */
 .conflict-choice-title {
     margin: 0;
     font-size: 13px;
@@ -634,8 +420,6 @@
     color: #f3f4f6;
 }
 
-
-/* Small Recommended tag displayed beside the Keep both option. */
 .conflict-recommended {
     margin-left: 8px;
     padding: 1px 7px;
@@ -647,57 +431,33 @@
     font-weight: 600;
 }
 
+/* --- Error Line, Footer & Empty State --- */
 
-/* ==========================================================================
-   CONFLICT STATUS AND FOOTER
-   ========================================================================== */
-
-/* Display an error when FileSync cannot save the selected resolution. */
 #conflict-panel-status {
     margin: 10px 0 0;
     color: #fca5a5;
     font-size: 12.5px;
 }
 
-
-/* Avoid reserving empty space when no error message is present. */
 #conflict-panel-status:empty {
     display: none;
 }
 
-
-/*
-   Footer contains safety information and supporting details about when the
-   conflict was detected.
-*/
 .conflict-footer {
     display: flex;
     align-items: center;
-    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     gap: 12px;
     margin-top: 14px;
 }
 
-
-/* "Nothing is deleted" message and conflict timestamp. */
 .conflict-safe {
     display: inline-flex;
     align-items: center;
-    /* Separate adjacent items without adding space around the container itself. */
     gap: 6px;
     font-variant-numeric: tabular-nums;
 }
 
-
-/* ==========================================================================
-   EMPTY CONFLICT STATE
-   ========================================================================== */
-
-/*
-   Displayed when the Conflicts screen is opened but there are currently no
-   unresolved synchronization conflicts.
-*/
 .conflict-empty {
     padding: 28px 16px;
     border: 1px solid rgba(255, 255, 255, 0.08);
@@ -707,44 +467,30 @@
     color: #9ca3af;
 }
 
-
 .conflict-empty p {
     margin: 4px 0;
     font-size: 12.5px;
 }
 
-
-/* Main "No conflicts" empty-state heading. */
 .conflict-empty-title {
     color: #f3f4f6;
     font-size: 14px !important;
     font-weight: 600;
 }
 
-
-/* Leave a small gap before the empty-state action button. */
 .conflict-empty button {
     margin-top: 12px;
 }
 
+/* --- Resolution Confirmation Toast --- */
 
-/* ==========================================================================
-   SAVED RESOLUTION NOTICE
-   ========================================================================== */
-
-/*
-   Confirmation notice shown near the top of the application after a conflict
-   decision has been saved successfully.
-*/
 .conflict-done {
     position: fixed;
     top: 18px;
     left: 50%;
-    /* Order this surface relative to the surrounding layers. */
     z-index: 60;
     display: flex;
     align-items: flex-start;
-    /* Separate adjacent items without adding space around the container itself. */
     gap: 10px;
     width: min(440px, calc(100% - 32px));
     padding: 10px 14px;
@@ -753,16 +499,12 @@
     border-radius: 10px;
     box-shadow: 0 16px 38px rgba(0, 0, 0, 0.6);
     transform: translateX(-50%);
-    /* Animate the appearance change when the control enters its next state. */
     animation: conflict-fade-in 160ms ease-out;
 }
 
-
-/* Drop the confirmation notice in slightly from the top. */
 @keyframes conflict-fade-in {
     from {
         opacity: 0;
-        /* Set the position or scale for this stage of the animation. */
         transform: translate(-50%, -8px);
     }
 
@@ -772,12 +514,9 @@
     }
 }
 
-
-/* Green circular check icon confirming that the decision was saved. */
 .conflict-done-icon {
     flex: 0 0 26px;
     height: 26px;
-    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     justify-content: center;
@@ -786,15 +525,11 @@
     color: #34d399;
 }
 
-
-/* Allow the confirmation text to use the remaining notification width. */
 .conflict-done-text {
     flex: 1;
     min-width: 0;
 }
 
-
-/* Confirmation title such as "Kept both versions". */
 .conflict-done-title {
     margin: 0;
     font-size: 13px;
@@ -802,32 +537,19 @@
     color: #f3f4f6;
 }
 
-
-/*
-   List the saved version owner on the left and its resulting path on the
-   right after conflict resolution.
-*/
 .conflict-saved-list {
     display: grid;
     grid-template-columns: auto 1fr;
-    /* Separate adjacent items without adding space around the container itself. */
     gap: 5px 10px;
     align-items: center;
     margin-top: 6px;
     font-size: 12px;
 }
 
-
-/* Emphasize the Mine / Other owner labels. */
 .conflict-saved-owner {
     font-weight: 600;
 }
 
-
-/*
-   Display saved paths in monospace so folder names and exact filesystem
-   locations remain easy to distinguish.
-*/
 .conflict-saved-path {
     padding: 2px 7px;
     background: #0c0e12;
@@ -836,26 +558,17 @@
     color: #d1d5db;
     font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
     font-size: 11.5px;
-    /* Allow long text to break instead of widening its container. */
     overflow-wrap: anywhere;
 }
 
+/* --- Responsive Narrow Window Rules --- */
 
-/* ==========================================================================
-   RESPONSIVE CONFLICT LAYOUT
-   ========================================================================== */
-
-/*
-   On narrow windows the two version cards stack vertically and resolution
-   rows may wrap instead of becoming compressed.
-*/
 @media (max-width: 600px) {
     .conflict-versions {
         grid-template-columns: 1fr;
     }
 
     .conflict-choice {
-        /* Allow content to move onto another line when space runs out. */
         flex-wrap: wrap;
     }
 }

@@ -1,7 +1,7 @@
 // Author: Santosh Tripathee
-
-// The database opens beside Synced Files to keep application metadata out of transfers.
-// Initialization brings older SQLite installations forward without replacing their existing records.
+//
+// SQLite metadata database initialization, WAL configuration, base schema
+// creation, and idempotent column migrations alongside Synced Files.
 
 package main
 
@@ -12,101 +12,73 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// InitDatabase opens the SQLite metadata store alongside Synced Files, configures WAL mode,
-// and ensures all required tables and migration columns exist.
-//
-// FileSync keeps one metadata database for file versions, chunk identities,
-// conflicts, archive history, synchronization state, and device information.
-// Initialization is designed to work for both a new installation and an older
-// database that needs newer columns added.
-func InitDatabase(syncFolderPath string) (*sql.DB, error) {
-	// Store filesync.db beside Synced Files rather than inside it so FileSync's
-	// own metadata is not detected and processed as a synchronized user file.
-	activeDbFile := filepath.Join(filepath.Dir(syncFolderPath), "filesync.db")
-
-	// Open SQLite with an initial busy timeout so short database locks do not
-	// immediately fail concurrent metadata operations.
-	initDatabaseConn, operationOpenError := sql.Open("sqlite", activeDbFile+"?_pragma=busy_timeout(5000)")
-	if operationOpenError != nil {
-		return nil, operationOpenError
+// InitDatabase opens filesync.db beside syncRootFolder, configures single-writer
+// WAL mode, creates core and archive tables, and applies incremental migrations.
+func InitDatabase(syncRootFolder string) (*sql.DB, error) {
+	// Place filesync.db outside Synced Files so database writes never trigger syncs.
+	sqliteDbPath := filepath.Join(filepath.Dir(syncRootFolder), "filesync.db")
+	sqliteDbConn, dbOpenErr := sql.Open("sqlite", sqliteDbPath+"?_pragma=busy_timeout(5000)")
+	if dbOpenErr != nil {
+		return nil, dbOpenErr
 	}
 
-	// FileSync serializes access through one SQLite connection. This avoids
-	// unnecessary competing writers and keeps behavior predictable with the
-	// application's existing database operations.
-	initDatabaseConn.SetMaxOpenConns(1)
-	initDatabaseConn.SetMaxIdleConns(1)
+	// Serialize SQLite access through a single pooled connection.
+	sqliteDbConn.SetMaxOpenConns(1)
+	sqliteDbConn.SetMaxIdleConns(1)
 
-	// Extend the busy timeout and enable WAL journaling.
-	// WAL allows reads to coexist more smoothly with writes and is useful when
-	// watcher, sync, archive, and UI operations access metadata close together.
-	for _, rangeValuePragma := range []string{"PRAGMA busy_timeout = 10000", "PRAGMA journal_mode = WAL"} {
-		if _, databaseWriteError := initDatabaseConn.Exec(rangeValuePragma); databaseWriteError != nil {
-			initDatabaseConn.Close()
-			return nil, databaseWriteError
+	// Enable WAL journaling and extend the busy timeout for concurrent readers.
+	for _, pragmaSqlStmt := range []string{"PRAGMA busy_timeout = 10000", "PRAGMA journal_mode = WAL"} {
+		if _, pragmaExecErr := sqliteDbConn.Exec(pragmaSqlStmt); pragmaExecErr != nil {
+			sqliteDbConn.Close()
+			return nil, pragmaExecErr
 		}
 	}
 
-	// Ping forces the connection to be established now so startup detects an
-	// unusable database before later metadata operations begin.
-	if operationPingError := initDatabaseConn.Ping(); operationPingError != nil {
-		return nil, operationPingError
+	// Verify connectivity and initialize core metadata plus archive schemas.
+	if dbPingErr := sqliteDbConn.Ping(); dbPingErr != nil {
+		return nil, dbPingErr
+	}
+	if baseSchemaErr := createMetadataTables(sqliteDbConn); baseSchemaErr != nil {
+		return nil, baseSchemaErr
+	}
+	// Author: Santosh Tripathee (archive metadata schema)
+	if archiveSchemaErr := createArchiveTables(sqliteDbConn); archiveSchemaErr != nil {
+		sqliteDbConn.Close()
+		return nil, archiveSchemaErr
 	}
 
-	// Create the core tables using idempotent CREATE TABLE IF NOT EXISTS
-	// statements, preserving data from an existing installation.
-	if createMetadataError := createMetadataTables(initDatabaseConn); createMetadataError != nil {
-		return nil, createMetadataError
-	}
-
-	// Santosh Tripathee: tables for archived files and their history
-	// Archive metadata is initialized separately because its schema and event
-	// history are maintained by the archive subsystem.
-	if createArchiveError := createArchiveTables(initDatabaseConn); createArchiveError != nil {
-		initDatabaseConn.Close()
-		return nil, createArchiveError
-	}
-
-	// Santosh Tripathee's conflict metadata migrations, integrated with the registry.
-	// These columns were introduced after the original tables existed, so they
-	// are checked individually rather than assuming every database is current.
-	initDatabaseMigrations := [][2]string{
+	// Apply additive TEXT column migrations for older SQLite databases.
+	// Author: Santosh Tripathee
+	pendingTextCols := [][2]string{
 		{"file_versions", "content_hash"},
 		{"files", "last_synced_hash"},
 		{"files", "archived_at"},
 	}
-
-	// Add each TEXT migration only when pragma_table_info confirms that the
-	// column does not already exist. This keeps startup safe to run repeatedly.
-	for _, rangeValueCol := range initDatabaseMigrations {
-		if ensureMetadataError := ensureMetadataColumn(initDatabaseConn, rangeValueCol[0], rangeValueCol[1], "TEXT"); ensureMetadataError != nil {
-			initDatabaseConn.Close()
-			return nil, ensureMetadataError
+	for _, colPairSpec := range pendingTextCols {
+		if colMigrateErr := ensureMetadataColumn(sqliteDbConn, colPairSpec[0], colPairSpec[1], "TEXT"); colMigrateErr != nil {
+			sqliteDbConn.Close()
+			return nil, colMigrateErr
 		}
 	}
 
-	// Track the chunk size used by the most recent successful synchronization.
-	// It is stored as INTEGER because the value represents a byte count.
-	if metadataColumnError := ensureMetadataColumn(initDatabaseConn, "files", "last_sync_chunk_size", "INTEGER"); metadataColumnError != nil {
-		initDatabaseConn.Close()
-		return nil, metadataColumnError
+	// Ensure the integer column tracking the last synced chunk byte size exists.
+	if intColErr := ensureMetadataColumn(sqliteDbConn, "files", "last_sync_chunk_size", "INTEGER"); intColErr != nil {
+		sqliteDbConn.Close()
+		return nil, intColErr
 	}
-
-	// At this point the schema is ready for the rest of the application.
-	return initDatabaseConn, nil
+	return sqliteDbConn, nil
 }
 
-// createMetadataTables ensures core metadata, conflict, and device registry tables are present.
-//
-// CREATE TABLE IF NOT EXISTS makes this safe during every startup. Existing
-// tables retain their rows, while a new database receives the complete base
-// schema before later migrations are checked.
-func createMetadataTables(metadataTablesDb *sql.DB) error {
-	// Keep the DDL statements together so each required subsystem can be
-	// initialized through the same execution loop.
-	activeDdlStatements := []string{
-		// One row per managed file. current_version points to the active logical
-		// version while synchronization fields track the last shared state.
+// executeTableCreation runs a single idempotent DDL statement on sqliteDbConn.
+func executeTableCreation(sqliteDbConn *sql.DB, ddlStatementSql string) error {
+	_, ddlExecErr := sqliteDbConn.Exec(ddlStatementSql)
+	return ddlExecErr
+}
+
+// createMetadataTables executes idempotent CREATE TABLE statements for files,
+// file_versions, chunks, conflicts, and device_registry.
+func createMetadataTables(sqliteDbConn *sql.DB) error {
+	coreTableDdls := []string{
 		`CREATE TABLE IF NOT EXISTS files (
 			id TEXT PRIMARY KEY,
 			path TEXT NOT NULL,
@@ -118,9 +90,6 @@ func createMetadataTables(metadataTablesDb *sql.DB) error {
 			last_sync_chunk_size INTEGER,
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		);`,
-
-		// Preserve version history separately from the current files row.
-		// content_hash stores the SHA-256 digest of the complete file version.
 		`CREATE TABLE IF NOT EXISTS file_versions (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			file_id TEXT NOT NULL,
@@ -131,9 +100,6 @@ func createMetadataTables(metadataTablesDb *sql.DB) error {
 			content_hash TEXT,
 			FOREIGN KEY (file_id) REFERENCES files(id)
 		);`,
-
-		// Store the expected SHA-256 digest and numeric position of every chunk
-		// belonging to a particular file version.
 		`CREATE TABLE IF NOT EXISTS chunks (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			file_version_id INTEGER NOT NULL,
@@ -141,10 +107,7 @@ func createMetadataTables(metadataTablesDb *sql.DB) error {
 			chunk_hash TEXT NOT NULL,
 			FOREIGN KEY (file_version_id) REFERENCES file_versions(id)
 		);`,
-
 		// Author: Santosh Tripathee
-		// Conflict rows preserve the three-way hash state and the location of the
-		// incoming copy until the user chooses a resolution.
 		`CREATE TABLE IF NOT EXISTS conflicts (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			file_id TEXT NOT NULL,
@@ -158,9 +121,6 @@ func createMetadataTables(metadataTablesDb *sql.DB) error {
 			resolution TEXT,
 			resolved_at DATETIME
 		);`,
-
-		// Store coordinator/device information used to identify registered peers
-		// and determine where they can be reached on the network.
 		`CREATE TABLE IF NOT EXISTS device_registry (
 			registration_key TEXT NOT NULL UNIQUE,
 			device_id TEXT PRIMARY KEY,
@@ -171,53 +131,32 @@ func createMetadataTables(metadataTablesDb *sql.DB) error {
 		);`,
 	}
 
-	// Execute each table definition independently and stop immediately if the
-	// database rejects any part of the required base schema.
-	for _, rangeValueStmt := range activeDdlStatements {
-		if executeTableError := executeTableCreation(metadataTablesDb, rangeValueStmt); executeTableError != nil {
-			return executeTableError
+	// Create each core table sequentially, stopping on the first DDL failure.
+	for _, tableDdlSql := range coreTableDdls {
+		if tableInitErr := executeTableCreation(sqliteDbConn, tableDdlSql); tableInitErr != nil {
+			return tableInitErr
 		}
 	}
-
 	return nil
 }
 
-// executeTableCreation runs an idempotent DDL statement against the SQLite handle.
-//
-// Keeping the execution in a helper gives createMetadataTables one consistent place to
-// propagate schema creation errors.
-func executeTableCreation(tableCreationDb *sql.DB, tableCreationQuery string) error {
-	_, databaseWriteError := tableCreationDb.Exec(tableCreationQuery)
-	return databaseWriteError
-}
-
-// Author: Santosh Tripathee. Integration: Rabindra Neupane.
-// Rabindra Neupane
-// ensureMetadataColumn appends a column to an existing SQLite table when absent.
-//
-// This provides a lightweight migration mechanism for FileSync installations
-// created with an older schema. Existing databases gain new fields without
-// dropping tables or losing stored file/version/conflict metadata.
-func ensureMetadataColumn(metadataColumnDb *sql.DB, metadataColumnTable string, metadataColumnColumn string, activeColumnType string) error {
-	// Ask SQLite's schema metadata whether the requested column already exists.
-	// COUNT allows the migration to remain idempotent across repeated startups.
-	var metadataColumnMatches int
-	databaseScanError := metadataColumnDb.QueryRow(
+// ensureMetadataColumn inspects pragma_table_info and runs ALTER TABLE ADD
+// COLUMN only when targetColumnName is absent from targetTableName.
+// Author: Santosh Tripathee / Rabindra Neupane
+func ensureMetadataColumn(sqliteDbConn *sql.DB, targetTableName string, targetColumnName string, columnSqlType string) error {
+	var matchingColCount int
+	pragmaScanErr := sqliteDbConn.QueryRow(
 		"SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?",
-		metadataColumnTable, metadataColumnColumn,
-	).Scan(&metadataColumnMatches)
-	if databaseScanError != nil {
-		return databaseScanError
+		targetTableName, targetColumnName,
+	).Scan(&matchingColCount)
+	if pragmaScanErr != nil {
+		return pragmaScanErr
 	}
-
-	// Nothing needs to change when the schema already contains this column.
-	if metadataColumnMatches > 0 {
+	if matchingColCount > 0 {
 		return nil
 	}
 
-	// ALTER TABLE is executed only after confirming the column is absent.
-	// The table, column, and type values come from FileSync's internal migration
-	// definitions rather than arbitrary frontend input.
-	_, databaseScanError = metadataColumnDb.Exec("ALTER TABLE " + metadataColumnTable + " ADD COLUMN " + metadataColumnColumn + " " + activeColumnType)
-	return databaseScanError
+	// Alter the table using internal schema constants when the column is missing.
+	_, alterExecErr := sqliteDbConn.Exec("ALTER TABLE " + targetTableName + " ADD COLUMN " + targetColumnName + " " + columnSqlType)
+	return alterExecErr
 }

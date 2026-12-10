@@ -1,34 +1,30 @@
 //go:build !windows
 
 // Author: Rabindra Neupane
-
-// The non-Windows build keeps credential bytes in file-backed storage.
-// Copies returned through this adapter can be handled independently by the caller.
+//
+// POSIX credential storage adapter that clones secret buffers for isolation
+// while relying on owner-only filesystem permissions for protection at rest.
 
 package network
 
-// Rabindra Neupane
-// protectLocalSecret returns a new buffer for credential storage on POSIX.
-// Access to the bytes is restricted by the owner-only file permissions.
-func protectLocalSecret(unprotectedSecretBytes []byte) ([]byte, error) {
-	return cloneSecretBytes(unprotectedSecretBytes), nil
-}
-
-// Rabindra Neupane
-// unprotectLocalSecret copies the loaded credential before returning it.
-// The caller can modify the result without changing the original file buffer.
-func unprotectLocalSecret(storedSecretBytes []byte) ([]byte, error) {
-	return cloneSecretBytes(storedSecretBytes), nil
-}
-
-// cloneSecretBytes allocates storage independent of the supplied slice.
-// An empty input represents an absent credential and returns nil.
-func cloneSecretBytes(sourceSecretBytes []byte) []byte {
-	if len(sourceSecretBytes) == 0 {
+// cloneSecretBytes allocates an independent copy of rawSecretSlice, returning
+// nil when the input slice is empty.
+func cloneSecretBytes(rawSecretSlice []byte) []byte {
+	if len(rawSecretSlice) == 0 {
 		return nil
 	}
-	// Allocate an exact-length copy so subsequent writes cannot alias the input.
-	isolatedSecretBytes := make([]byte, len(sourceSecretBytes))
-	copy(isolatedSecretBytes, sourceSecretBytes)
-	return isolatedSecretBytes
+	copiedSecretBuf := make([]byte, len(rawSecretSlice))
+	copy(copiedSecretBuf, rawSecretSlice)
+	return copiedSecretBuf
+}
+
+// protectLocalSecret returns an isolated copy of plainSecretBytes on non-Windows
+// platforms where file mode restrictions guard the stored credential file.
+func protectLocalSecret(plainSecretBytes []byte) ([]byte, error) {
+	return cloneSecretBytes(plainSecretBytes), nil
+}
+
+// unprotectLocalSecret returns an independent copy of storedSecretBytes on POSIX.
+func unprotectLocalSecret(storedSecretBytes []byte) ([]byte, error) {
+	return cloneSecretBytes(storedSecretBytes), nil
 }

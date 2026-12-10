@@ -1,7 +1,7 @@
 // Author: Nisham Karki
-
-// Sequential blocks form the transfer snapshot for a file.
-// Each block owns its bytes and records its position and SHA-256 digest.
+//
+// Fixed-size block splitter that slices local files into indexed, SHA-256
+// verified Chunk records for deduplication and peer synchronization.
 
 package main
 
@@ -13,139 +13,116 @@ import (
 	"os"
 )
 
-// The default favors localized edits at the cost of more chunk metadata.
+// defaultChunkSize sets the fallback 4 KiB block granularity for new instances.
 const defaultChunkSize = 4 * 1024
 
-// Rabindra Neupane
-// effectiveChunkSize reads one setting for the next snapshot. A new application
-// uses the default until a supported size is configured.
-func (fileSyncApplication *App) effectiveChunkSize() int {
-	if fileSyncApplication == nil {
-		return defaultChunkSize
-	}
-
-	// Load once so both validation and return use the same concurrent value.
-	configuredChunkSize := int(fileSyncApplication.configuredChunkBytes.Load())
-	if configuredChunkSize >= 1024 && configuredChunkSize <= 16<<20 {
-		return configuredChunkSize
-	}
-	return defaultChunkSize
-}
-
-// Rabindra Neupane
-// GetChunkSize reports the number of bytes per block the next snapshot will use.
-// The frontend can read the setting while sync and watcher workers are active.
-func (fileSyncApplication *App) GetChunkSize() int {
-	return fileSyncApplication.effectiveChunkSize()
-}
-
-// Rabindra Neupane
-// SetChunkSize changes the block size for future snapshots. Values outside the
-// supported range leave the current setting intact and return a validation error.
-func (fileSyncApplication *App) SetChunkSize(requestedChunkSize int) error {
-	if requestedChunkSize < 1024 || requestedChunkSize > 16<<20 {
-		return fmt.Errorf("chunk size must be between 1024 bytes and 16 MiB")
-	}
-
-	// Background readers may continue using the size they already captured.
-	fileSyncApplication.configuredChunkBytes.Store(int64(requestedChunkSize))
-	return nil
-}
-
-// Rabindra Neupane
-// Chunk owns one block's bytes, its zero-based position, and the hex SHA-256
-// digest used to match those bytes against caches and transfer metadata.
+// Chunk represents a single fixed-size slice of a file together with its
+// zero-based sequence index and hex-encoded SHA-256 content digest.
+// Author: Rabindra Neupane
 type Chunk struct {
 	Index int
 	Data  []byte
 	Hash  string // SHA-256 hash of Data, hex-encoded
 }
 
-// ChunkFile reads and hashes a local file using the current block size.
-// This Wails entry point runs without a transfer context or progress callback.
-func (fileSyncApplication *App) ChunkFile(sourceFilePath string) ([]Chunk, error) {
-	return readFileChunks(context.Background(), sourceFilePath, fileSyncApplication.effectiveChunkSize(), nil)
+// GetChunkSize returns the byte size applied to newly generated file snapshots.
+// Safe for concurrent reads while background watchers or transfers run.
+// Author: Rabindra Neupane
+func (syncAppHost *App) GetChunkSize() int {
+	return syncAppHost.effectiveChunkSize()
 }
 
-// Rabindra Neupane
-// readFileChunks reads sequentially with the caller's chosen block size. It
-// checks for cancellation before each read and reports cumulative bytes after
-// each block. A file read error can return a partial slice with the error.
-func readFileChunks(transferRequestContext context.Context, sourceFilePath string, snapshotChunkSize int, reportByteProgress func(int64)) ([]Chunk, error) {
-	var preparedFileBlocks []Chunk
-
-	// Open the source file for sequential reading.
-	// If the file cannot be opened, no valid chunk list can be produced.
-	openedFileStream, operationOpenError := os.Open(sourceFilePath)
-	if operationOpenError != nil {
-		fmt.Print("File opening error: ", operationOpenError)
-		return preparedFileBlocks, operationOpenError
+// SetChunkSize updates the block byte size for subsequent file snapshots,
+// rejecting values outside the supported 1 KiB to 16 MiB bounds.
+// Author: Rabindra Neupane
+func (syncAppHost *App) SetChunkSize(desiredBlockBytes int) error {
+	// Enforce supported bounds before atomically publishing the new block size.
+	if desiredBlockBytes < 1024 || desiredBlockBytes > 16<<20 {
+		return fmt.Errorf("chunk size must be between 1024 bytes and 16 MiB")
 	}
-	defer openedFileStream.Close()
 
-	// Reuse one read buffer for the streaming loop to avoid allocating a new
-	// temporary buffer for every filesystem read.
-	fileReadBuffer := make([]byte, snapshotChunkSize)
+	// Store atomically so in-flight snapshots retain their initial block size.
+	syncAppHost.configuredChunkBytes.Store(int64(desiredBlockBytes))
+	return nil
+}
 
-	// totalFileBytes tracks cumulative progress while seq becomes the stable numeric
-	// position needed to reconstruct chunks in their original order.
-	var totalFileBytes int64
-	chunkSequenceNumber := 0
+// ChunkFile splits and hashes a local file using the active chunk size setting.
+func (syncAppHost *App) ChunkFile(inputFilePath string) ([]Chunk, error) {
+	return readFileChunks(context.Background(), inputFilePath, syncAppHost.effectiveChunkSize(), nil)
+}
+
+// effectiveChunkSize loads the configured block byte size or falls back to
+// defaultChunkSize when the receiver is nil or uninitialized.
+// Author: Rabindra Neupane
+func (syncAppHost *App) effectiveChunkSize() int {
+	if syncAppHost == nil {
+		return defaultChunkSize
+	}
+
+	// Read the atomic integer once to validate and return a consistent value.
+	storedBlockBytes := int(syncAppHost.configuredChunkBytes.Load())
+	if storedBlockBytes >= 1024 && storedBlockBytes <= 16<<20 {
+		return storedBlockBytes
+	}
+	return defaultChunkSize
+}
+
+// readFileChunks streams a file sequentially into fixed-size Chunk structs,
+// honoring context cancellation and invoking progressByteHook after each block.
+// Author: Rabindra Neupane
+func readFileChunks(callerCancelCtx context.Context, inputFilePath string, blockByteSize int, progressByteHook func(int64)) ([]Chunk, error) {
+	var chunkResultList []Chunk
+
+	// Open the source file for sequential reads; fail early if inaccessible.
+	diskFileReader, diskOpenErr := os.Open(inputFilePath)
+	if diskOpenErr != nil {
+		fmt.Print("File opening error: ", diskOpenErr)
+		return chunkResultList, diskOpenErr
+	}
+	defer diskFileReader.Close()
+
+	// Allocate a single reusable scratch buffer and track cumulative byte offsets.
+	reusableReadSlice := make([]byte, blockByteSize)
+	var writtenByteTotal int64
+	nextBlockOrdinal := 0
 
 	for {
-		// Check cancellation before every read so long chunking operations can
-		// stop promptly when the surrounding sync or application context ends.
-		if requestContextError := transferRequestContext.Err(); requestContextError != nil {
-			return nil, requestContextError
+		// Bail out immediately if the caller cancelled or timed out the operation.
+		if ctxAbortErr := callerCancelCtx.Err(); ctxAbortErr != nil {
+			return nil, ctxAbortErr
 		}
 
-		// Read at most one fixed-size block from the source file.
-		// The final block may be smaller when the file size is not an exact
-		// multiple of the configured chunk size.
-		currentItemCount, operationReadError := openedFileStream.Read(fileReadBuffer)
-		if currentItemCount > 0 {
-			// Copy the bytes into an independent slice because fileReadBuffer will be
-			// reused and overwritten during the next iteration.
-			currentRequestPayload := make([]byte, currentItemCount)
-			copy(currentRequestPayload, fileReadBuffer[:currentItemCount])
+		// Pull up to blockByteSize bytes from the file stream.
+		bytesReadCount, diskReadErr := diskFileReader.Read(reusableReadSlice)
+		if bytesReadCount > 0 {
+			// Copy into a dedicated slice so subsequent reads never mutate stored chunks.
+			copiedBlockBytes := make([]byte, bytesReadCount)
+			copy(copiedBlockBytes, reusableReadSlice[:bytesReadCount])
 
-			// Hash exactly the bytes belonging to this chunk.
-			// The digest becomes the block's content identity for later
-			// comparison and integrity checking.
-			computedChunkDigest := sha256.Sum256(currentRequestPayload)
-
-			// Store the numeric position, immutable chunk bytes, and SHA-256
-			// digest together so reconstruction can preserve order and verify data.
-			preparedFileBlocks = append(preparedFileBlocks, Chunk{
-				Index: chunkSequenceNumber,
-				Data:  currentRequestPayload,
-				Hash:  fmt.Sprintf("%x", computedChunkDigest),
+			// Compute the SHA-256 fingerprint for deduplication and integrity checks.
+			blockShaArray := sha256.Sum256(copiedBlockBytes)
+			chunkResultList = append(chunkResultList, Chunk{
+				Index: nextBlockOrdinal,
+				Data:  copiedBlockBytes,
+				Hash:  fmt.Sprintf("%x", blockShaArray),
 			})
 
-			// Update cumulative progress only after the current chunk has been
-			// successfully copied and hashed.
-			totalFileBytes += int64(currentItemCount)
-			if reportByteProgress != nil {
-				reportByteProgress(totalFileBytes)
+			// Advance byte progress and invoke the optional UI/telemetry callback.
+			writtenByteTotal += int64(bytesReadCount)
+			if progressByteHook != nil {
+				progressByteHook(writtenByteTotal)
 			}
-
-			// Advance the sequence number for the next fixed block.
-			chunkSequenceNumber++
+			nextBlockOrdinal++
 		}
 
+		// Terminate cleanly on EOF or propagate any non-EOF filesystem read error.
 		switch {
-		// EOF means every available byte has been converted into chunks.
-		// An empty file therefore produces an empty chunk slice rather than
-		// inventing a zero-length chunk.
-		case operationReadError == io.EOF:
-			fmt.Println("Total Chunks gotten:", len(preparedFileBlocks))
-			return preparedFileBlocks, transferRequestContext.Err()
-
-		// Any other read failure can leave the snapshot incomplete, so return
-		// the error instead of treating the partial chunk list as complete.
-		case operationReadError != nil:
-			fmt.Println("File reading error:", operationReadError)
-			return preparedFileBlocks, operationReadError
+		case diskReadErr == io.EOF:
+			fmt.Println("Total Chunks gotten:", len(chunkResultList))
+			return chunkResultList, callerCancelCtx.Err()
+		case diskReadErr != nil:
+			fmt.Println("File reading error:", diskReadErr)
+			return chunkResultList, diskReadErr
 		}
 	}
 }

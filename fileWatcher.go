@@ -1,7 +1,7 @@
 // Author: Nisham Karki
-
-// Filesystem events drive the local snapshot and archive workflows.
-// Debouncing lets editor saves settle before FileSync reads a changed file.
+//
+// Recursive fsnotify workspace monitoring with editor-temp filtering, 700ms
+// write debouncing, archive deletion hooks, and optional auto-sync dispatch.
 
 package main
 
@@ -16,287 +16,194 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// FileWatcher monitors the Synced Files directory tree for local edits and schedules sync work.
-//
-// fsnotify watches individual directories rather than an entire recursive tree,
-// so every existing directory is registered during startup. New directories are
-// added later by HandleFileEvent and watchAddedDirectory.
-func (fileSyncApplication *App) FileWatcher(syncFolderPath string) error {
-	// Create the shared fsnotify watcher that will remain active for the lifetime
-	// of the FileSync application.
-	newWatcherWatcher, newWatcherError := fsnotify.NewWatcher()
-	if newWatcherError != nil {
-		return newWatcherError
-	}
-	fileSyncApplication.workspaceChangeWatcher = newWatcherWatcher
+// isEditorTemporary reports whether fileBaseName matches common editor
+// scratch or swap file naming patterns that should not trigger versioning.
+func isEditorTemporary(fileBaseName string) bool {
+	lowerFileName := strings.ToLower(fileBaseName)
+	return strings.HasPrefix(fileBaseName, "~") ||
+		strings.HasSuffix(lowerFileName, ".~tmp") ||
+		filepath.Ext(lowerFileName) == ".tmp"
+}
 
-	// Register every directory already present under Synced Files.
-	// Errors for individual paths are ignored here so one inaccessible directory
-	// does not prevent the watcher from starting for the rest of the workspace.
-	_ = filepath.WalkDir(syncFolderPath, func(fileWatcherP string, fileWatcherD os.DirEntry, watcherWalkErr error) error {
-		if watcherWalkErr == nil && fileWatcherD.IsDir() {
-			_ = newWatcherWatcher.Add(fileWatcherP)
+// FileWatcher initializes an fsnotify watcher across syncRootFolder and
+// dispatches filesystem events to HandleFileEvent on a background goroutine.
+func (syncAppHost *App) FileWatcher(syncRootFolder string) error {
+	fsEventWatcher, watcherInitErr := fsnotify.NewWatcher()
+	if watcherInitErr != nil {
+		return watcherInitErr
+	}
+	syncAppHost.workspaceChangeWatcher = fsEventWatcher
+
+	// Register every existing directory under Synced Files individually.
+	_ = filepath.WalkDir(syncRootFolder, func(visitedDirPath string, visitedDirItem os.DirEntry, visitStepErr error) error {
+		if visitStepErr == nil && visitedDirItem.IsDir() {
+			_ = fsEventWatcher.Add(visitedDirPath)
 		}
 		return nil
 	})
 
-	fmt.Println("Watching Foldre in: ", syncFolderPath)
-
-	// Process filesystem events asynchronously so application startup can return
-	// while the watcher continues listening in the background.
+	fmt.Println("Watching Foldre in: ", syncRootFolder)
 	go func() {
-		for currentWatcherEvent := range newWatcherWatcher.Events {
-			fileSyncApplication.HandleFileEvent(currentWatcherEvent)
+		for incomingFsEvent := range fsEventWatcher.Events {
+			syncAppHost.HandleFileEvent(incomingFsEvent)
 		}
 	}()
-
 	return nil
 }
 
-// isEditorTemporary identifies temporary files that should not enter FileSync's normal processing flow.
-//
-// Many editors save by creating short-lived temporary files before replacing the
-// real document. Ignoring these names prevents unnecessary chunking, versioning,
-// reconstruction, and UI events for files that are not intended to be synchronized.
-func isEditorTemporary(watcherBaseName string) bool {
-	toLowerLower := strings.ToLower(watcherBaseName)
-
-	// Cover common temporary naming patterns such as "~document", ".~tmp",
-	// and files using the normal .tmp extension.
-	return strings.HasPrefix(watcherBaseName, "~") ||
-		strings.HasSuffix(toLowerLower, ".~tmp") ||
-		filepath.Ext(toLowerLower) == ".tmp"
-}
-
-// HandleFileEvent filters fsnotify events, updates directory watches, and queues debounced processing.
-//
-// Raw filesystem notifications can arrive rapidly and may represent changes
-// produced either locally or by an incoming synchronization. This handler
-// filters temporary and remote-generated events before scheduling local work.
-func (fileSyncApplication *App) HandleFileEvent(currentWatcherEvent fsnotify.Event) {
-	// Work with the final path component first because temporary editor files
-	// can be rejected before any more expensive processing occurs.
-	watcherBaseName := filepath.Base(currentWatcherEvent.Name)
-	if isEditorTemporary(watcherBaseName) {
-		fmt.Println("IGNORED temporary file:", watcherBaseName)
+// HandleFileEvent filters temporary and remote-applied events, registers new
+// subdirectories, and schedules debounced snapshots or archive checks.
+// Author: Nisham Karki / Santosh Tripathee
+func (syncAppHost *App) HandleFileEvent(incomingFsEvent fsnotify.Event) {
+	eventBaseName := filepath.Base(incomingFsEvent.Name)
+	if isEditorTemporary(eventBaseName) {
+		fmt.Println("IGNORED temporary file:", eventBaseName)
 		return
 	}
 
-	// Watcher implementation: Nisham Karki
-	// Serialize watcher decisions with other file-processing operations.
-	// This reduces races between local watcher events, incoming remote applies,
-	// archive actions, reconstruction, and manual workspace operations.
-	fileSyncApplication.fileProcessingMutex.Lock()
-	defer fileSyncApplication.fileProcessingMutex.Unlock()
+	// Serialize against remote applies, archive checks, and manual sync actions.
+	syncAppHost.fileProcessingMutex.Lock()
+	defer syncAppHost.fileProcessingMutex.Unlock()
 
-	// Ignore events caused by FileSync applying a remote file. Without this
-	// guard, an incoming synchronization could be detected as a new local edit
-	// and immediately sent back to the peer, creating a synchronization loop.
-	if fileSyncApplication.matchesRemoteFile(currentWatcherEvent.Name) {
+	// Suppress echo events caused by FileSync installing a remote update.
+	if syncAppHost.matchesRemoteFile(incomingFsEvent.Name) {
 		return
 	}
 
-	// Prefer a workspace-relative label for logs and frontend notifications.
-	// Falling back to the basename still provides a useful label when the path
-	// cannot safely be expressed relative to Synced Files.
-	watcherDisplayLabel := watcherBaseName
-	if fileSyncApplication.syncFolderPath != "" {
-		if relativeFilePath, operationRelError := filepath.Rel(fileSyncApplication.syncFolderPath, currentWatcherEvent.Name); operationRelError == nil && relativeFilePath != "." && !strings.HasPrefix(relativeFilePath, "..") {
-			watcherDisplayLabel = filepath.ToSlash(relativeFilePath)
+	// Compute a workspace-relative display label for logs and UI notifications.
+	eventDisplayLabel := eventBaseName
+	if syncAppHost.syncFolderPath != "" {
+		if relEventPath, relCalcErr := filepath.Rel(syncAppHost.syncFolderPath, incomingFsEvent.Name); relCalcErr == nil && relEventPath != "." && !strings.HasPrefix(relEventPath, "..") {
+			eventDisplayLabel = filepath.ToSlash(relEventPath)
 		}
 	}
 
-	// Creation can represent either a new directory or a regular file.
-	if currentWatcherEvent.Op&fsnotify.Create != 0 {
-		fmt.Println("CREATE:", watcherDisplayLabel)
-
-		// A newly created directory must be watched recursively because fsnotify
-		// does not automatically begin monitoring its descendants.
-		if fileEventInfo, operationStatError := os.Stat(currentWatcherEvent.Name); operationStatError == nil && fileEventInfo.IsDir() {
-			fileSyncApplication.watchAddedDirectory(currentWatcherEvent.Name)
-			runtime.EventsEmit(fileSyncApplication.wailsRuntimeContext, "file-change", "Created folder: "+watcherDisplayLabel)
+	// Handle Create events for newly created folders or regular files.
+	if incomingFsEvent.Op&fsnotify.Create != 0 {
+		fmt.Println("CREATE:", eventDisplayLabel)
+		if createdStatInfo, statCheckErr := os.Stat(incomingFsEvent.Name); statCheckErr == nil && createdStatInfo.IsDir() {
+			syncAppHost.watchAddedDirectory(incomingFsEvent.Name)
+			runtime.EventsEmit(syncAppHost.wailsRuntimeContext, "file-change", "Created folder: "+eventDisplayLabel)
 			return
 		}
 
-		// New files are not processed immediately. Scheduling allows editors and
-		// copy operations time to finish writing before FileSync reads the file.
-		fileSyncApplication.ScheduleFileProcessing(currentWatcherEvent.Name)
-
-		// Santosh Tripathee: a restored file already gets a "Restored" line
-		// Avoid emitting a second generic creation message when Archive restore
-		// has already produced its own user-facing event.
-		if !wasJustRestored(currentWatcherEvent.Name) {
-			runtime.EventsEmit(fileSyncApplication.wailsRuntimeContext, "file-change", "Created: "+watcherDisplayLabel)
+		syncAppHost.ScheduleFileProcessing(incomingFsEvent.Name)
+		// Skip duplicate "Created:" toast if archive restoration already notified UI.
+		if !wasJustRestored(incomingFsEvent.Name) {
+			runtime.EventsEmit(syncAppHost.wailsRuntimeContext, "file-change", "Created: "+eventDisplayLabel)
 		}
 	}
 
-	// Write events represent modifications to existing files, but directory
-	// metadata changes do not require chunking or version creation.
-	if currentWatcherEvent.Op&fsnotify.Write != 0 {
-		if watcherInfoValue, watcherStatErr := os.Stat(currentWatcherEvent.Name); watcherStatErr == nil && watcherInfoValue.IsDir() {
+	// Debounce file Write events while ignoring directory metadata notifications.
+	if incomingFsEvent.Op&fsnotify.Write != 0 {
+		if writtenStatInfo, statCheckErr := os.Stat(incomingFsEvent.Name); statCheckErr == nil && writtenStatInfo.IsDir() {
 			return
 		}
-
-		fmt.Println("WRITE:", watcherDisplayLabel)
-
-		// Debounce the modified file because one save action can produce several
-		// fsnotify write events in quick succession.
-		fileSyncApplication.ScheduleFileProcessing(currentWatcherEvent.Name)
-		runtime.EventsEmit(fileSyncApplication.wailsRuntimeContext, "file-change", "Modified: "+watcherDisplayLabel)
+		fmt.Println("WRITE:", eventDisplayLabel)
+		syncAppHost.ScheduleFileProcessing(incomingFsEvent.Name)
+		runtime.EventsEmit(syncAppHost.wailsRuntimeContext, "file-change", "Modified: "+eventDisplayLabel)
 	}
 
-	// Santosh Tripathee: renames/moves/deletes trigger a delayed archive check.
-	// Rename events may be produced by a move or by editors that save through
-	// replacement. Delay archive handling so FileSync can determine whether the
-	// original path truly disappeared.
-	if currentWatcherEvent.Op&fsnotify.Rename != 0 {
-		fmt.Println("RENAME:", watcherBaseName)
-		fileSyncApplication.scheduleArchiveCheck(currentWatcherEvent.Name, "renamed or moved")
+	// Schedule delayed archive checks on Rename or Remove events.
+	// Author: Santosh Tripathee
+	if incomingFsEvent.Op&fsnotify.Rename != 0 {
+		fmt.Println("RENAME:", eventBaseName)
+		syncAppHost.scheduleArchiveCheck(incomingFsEvent.Name, "renamed or moved")
 	}
-
-	// Removal is also delayed before archiving so intentional FileSync moves,
-	// restores, or other suppressed operations are not archived accidentally.
-	if currentWatcherEvent.Op&fsnotify.Remove != 0 {
-		fmt.Println("REMOVE:", watcherBaseName)
-		fileSyncApplication.scheduleArchiveCheck(currentWatcherEvent.Name, "deleted")
+	if incomingFsEvent.Op&fsnotify.Remove != 0 {
+		fmt.Println("REMOVE:", eventBaseName)
+		syncAppHost.scheduleArchiveCheck(incomingFsEvent.Name, "deleted")
 	}
 }
 
-// watchAddedDirectory registers a newly created directory tree with fsnotify
-// and schedules any regular files already present inside it for processing.
-//
-// This is important when an entire populated directory is copied into Synced Files:
-// fsnotify reports the directory creation, but its existing children still need
-// watcher registrations and normal FileSync processing.
-func (fileSyncApplication *App) watchAddedDirectory(watcherDirPath string) {
-	// Nothing can be registered until the application watcher has been created.
-	if fileSyncApplication.workspaceChangeWatcher == nil {
+// watchAddedDirectory adds fsnotify watches to addedTreeRoot and all nested
+// directories while scheduling any pre-populated regular files for processing.
+func (syncAppHost *App) watchAddedDirectory(addedTreeRoot string) {
+	if syncAppHost.workspaceChangeWatcher == nil {
 		return
 	}
 
-	// Walk the complete new subtree. Directories receive watcher registrations
-	// while regular files enter the standard debounced processing pipeline.
-	_ = filepath.WalkDir(watcherDirPath, func(addedDirectoryP string, addedDirectoryD os.DirEntry, watcherWalkErr error) error {
-		if watcherWalkErr != nil {
+	_ = filepath.WalkDir(addedTreeRoot, func(visitedSubPath string, visitedSubItem os.DirEntry, visitStepErr error) error {
+		if visitStepErr != nil {
 			return nil
 		}
-
 		switch {
-		case addedDirectoryD.IsDir():
-			_ = fileSyncApplication.workspaceChangeWatcher.Add(addedDirectoryP)
-
-		case addedDirectoryD.Type().IsRegular():
-			fileSyncApplication.ScheduleFileProcessing(addedDirectoryP)
+		case visitedSubItem.IsDir():
+			_ = syncAppHost.workspaceChangeWatcher.Add(visitedSubPath)
+		case visitedSubItem.Type().IsRegular():
+			syncAppHost.ScheduleFileProcessing(visitedSubPath)
 		}
-
 		return nil
 	})
 }
 
-// ScheduleFileProcessing debounces rapid save bursts by waiting 700ms before chunking and versioning.
-//
-// Editors commonly generate several create/write notifications for one logical
-// save. FileSync keeps one timer per path and resets it whenever another event
-// arrives, so processing begins only after activity has been quiet for 700 ms.
-func (fileSyncApplication *App) ScheduleFileProcessing(workspaceFilePath string) {
-	// Protect the shared timer map because watcher events and timer callbacks
-	// can run concurrently on different goroutines.
-	fileSyncApplication.fileTimerMutex.Lock()
-
-	// Lazily create the timer map when the first file event is scheduled.
-	if fileSyncApplication.pendingFileTimers == nil {
-		fileSyncApplication.pendingFileTimers = make(map[string]*time.Timer)
+// ScheduleFileProcessing resets a 700ms per-path debounce timer so rapid editor
+// write bursts settle before chunking and versioning run.
+func (syncAppHost *App) ScheduleFileProcessing(absFilePath string) {
+	syncAppHost.fileTimerMutex.Lock()
+	if syncAppHost.pendingFileTimers == nil {
+		syncAppHost.pendingFileTimers = make(map[string]*time.Timer)
 	}
 
-	// Stop any pending timer for this same file. The new event replaces it and
-	// restarts the debounce window from the latest observed write.
-	if fileTimersPrior, hasMatchingValue := fileSyncApplication.pendingFileTimers[workspaceFilePath]; hasMatchingValue {
-		fileTimersPrior.Stop()
+	// Cancel any existing debounce timer for this path before arming a fresh one.
+	if priorPathTimer, timerExists := syncAppHost.pendingFileTimers[absFilePath]; timerExists {
+		priorPathTimer.Stop()
 	}
 
-	// After 700 ms without another reset, remove the timer entry and perform the
-	// actual metadata, chunking, reconstruction, and optional sync work.
-	fileSyncApplication.pendingFileTimers[workspaceFilePath] = time.AfterFunc(700*time.Millisecond, func() {
-		fileSyncApplication.fileTimerMutex.Lock()
-		delete(fileSyncApplication.pendingFileTimers, workspaceFilePath)
-		fileSyncApplication.fileTimerMutex.Unlock()
+	syncAppHost.pendingFileTimers[absFilePath] = time.AfterFunc(700*time.Millisecond, func() {
+		syncAppHost.fileTimerMutex.Lock()
+		delete(syncAppHost.pendingFileTimers, absFilePath)
+		syncAppHost.fileTimerMutex.Unlock()
 
-		fileSyncApplication.processDebouncedFile(workspaceFilePath)
+		syncAppHost.processDebouncedFile(absFilePath)
 	})
-
-	fileSyncApplication.fileTimerMutex.Unlock()
+	syncAppHost.fileTimerMutex.Unlock()
 }
 
-// processDebouncedFile performs FileSync processing after a local file has remained stable
-// for the debounce period.
-//
-// The file is validated again because it may have been deleted, renamed, or
-// replaced while the timer was waiting. Valid files are prepared for sync,
-// reconstructed for integrity verification, and optionally auto-synchronized.
-func (fileSyncApplication *App) processDebouncedFile(workspaceFilePath string) {
-	// Serialize this processing pass with watcher, archive, and remote-apply work.
-	fileSyncApplication.fileProcessingMutex.Lock()
-	defer fileSyncApplication.fileProcessingMutex.Unlock()
+// processDebouncedFile validates absFilePath after the debounce window,
+// builds a local snapshot, reconstructs it for verification, and auto-syncs.
+func (syncAppHost *App) processDebouncedFile(absFilePath string) {
+	syncAppHost.fileProcessingMutex.Lock()
+	defer syncAppHost.fileProcessingMutex.Unlock()
 
-	// Recheck the remote-file suppression state because the event may have been
-	// scheduled before an incoming synchronization finished applying the file.
-	if fileSyncApplication.matchesRemoteFile(workspaceFilePath) {
+	// Re-check suppression in case a remote apply completed during debounce.
+	if syncAppHost.matchesRemoteFile(absFilePath) {
 		return
 	}
 
-	// The file may no longer exist after the debounce period because editors
-	// frequently rename or replace temporary save files.
-	debouncedFileInfo, operationStatError := os.Stat(workspaceFilePath)
-	if operationStatError != nil {
-		fmt.Println("File no longer exists:", filepath.Base(workspaceFilePath))
+	debouncedStatInfo, statCheckErr := os.Stat(absFilePath)
+	if statCheckErr != nil {
+		fmt.Println("File no longer exists:", filepath.Base(absFilePath))
+		return
+	}
+	if debouncedStatInfo.IsDir() {
 		return
 	}
 
-	// Directories are handled by watcher registration rather than file chunking.
-	if debouncedFileInfo.IsDir() {
+	fmt.Println("PROCESSING:", filepath.Base(absFilePath))
+	relFilePath, relCalcErr := filepath.Rel(syncAppHost.syncFolderPath, absFilePath)
+	if relCalcErr != nil {
+		return
+	}
+	safeRelPath, pathValidErr := validateWorkspacePath(filepath.ToSlash(relFilePath))
+	if pathValidErr != nil {
 		return
 	}
 
-	fmt.Println("PROCESSING:", filepath.Base(workspaceFilePath))
-
-	// Watcher: Nisham Karki.
-	// Convert the absolute watcher path back into FileSync's relative workspace
-	// identifier before updating metadata or chunk storage.
-	relativeFilePath, operationStatError := filepath.Rel(fileSyncApplication.syncFolderPath, workspaceFilePath)
-	if operationStatError != nil {
+	// Snapshot chunks into SQLite and clear any prior archived flag on recreate.
+	if _, _, snapBuildErr := syncAppHost.buildFileSnapshot(safeRelPath); snapBuildErr != nil {
+		fmt.Println("File processing error:", snapBuildErr)
 		return
 	}
+	// Author: Santosh Tripathee
+	syncAppHost.clearArchivedMark(safeRelPath)
 
-	// Validate the relative path again before using it as a FileSync file ID.
-	// This ensures a watcher event can never make processing escape Synced Files.
-	normalizedRelativePath, operationStatError := validateWorkspacePath(filepath.ToSlash(relativeFilePath))
-	if operationStatError != nil {
+	// Verify local chunk assembly before optionally triggering auto-sync.
+	if rebuildFileErr := syncAppHost.ReconstructFile(safeRelPath); rebuildFileErr != nil {
+		fmt.Println("File reconstruction error:", rebuildFileErr)
 		return
 	}
-
-	// Build the latest local snapshot for this file. prepareSyncFile handles
-	// version metadata, chunking, chunk hashes, and the data required by later
-	// synchronization operations.
-	if _, _, prepareSyncError := fileSyncApplication.buildFileSnapshot(normalizedRelativePath); prepareSyncError != nil {
-		fmt.Println("File processing error:", prepareSyncError)
-		return
-	}
-
-	// Santosh Tripathee: the file exists again, so its record is active.
-	// Clear a previous archive marker when a path that had been removed is now
-	// present again in the active workspace.
-	fileSyncApplication.clearArchivedMark(normalizedRelativePath)
-
-	// Reconstruct the freshly prepared chunks and verify integrity before allowing
-	// the change to continue into automatic synchronization.
-	if reconstructFileError := fileSyncApplication.ReconstructFile(normalizedRelativePath); reconstructFileError != nil {
-		fmt.Println("File reconstruction error:", reconstructFileError)
-		return
-	}
-
-	// Auto-sync runs asynchronously only after local processing and reconstruction
-	// succeeded. Manual mode leaves the verified change ready for explicit sync.
-	if fileSyncApplication.GetAutoSync() {
-		go fileSyncApplication.syncWatchedFile(normalizedRelativePath)
+	if syncAppHost.GetAutoSync() {
+		go syncAppHost.syncWatchedFile(safeRelPath)
 	}
 }

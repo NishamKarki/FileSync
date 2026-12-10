@@ -1,9 +1,9 @@
 //go:build windows
 
 // Author: Santosh Tripathee
-
-// Windows benchmark timing reads the process CPU counters.
-// Elapsed CPU time is reported separately from time spent waiting for a transfer.
+//
+// Windows builds inspect process kernel and user FILETIME counters to measure
+// actual CPU work separately from wall-clock network wait intervals.
 
 package main
 
@@ -12,48 +12,37 @@ import (
 	"time"
 )
 
-// processCPUTime returns the CPU time used by this process on Windows.
-//
-// Windows reports process CPU consumption through separate kernel-mode and
-// user-mode FILETIME counters. Adding both values gives the total processor
-// time consumed by FileSync up to the moment this function is called.
-func processCPUTime() time.Duration {
-	// Open a handle for the current FileSync process.
-	// The process handle is required before Windows can return timing
-	// information for this running application.
-	activeCurrentProcess, processHandleError := syscall.GetCurrentProcess()
-	if processHandleError != nil {
-		// CPU measurement is diagnostic only, so a failure here should not
-		// interrupt synchronization or performance logging.
-		return 0
-	}
-
-	// Read kernel and user CPU time from the process handle.
-	// activeCreationTime and activeExitTime are required by the Windows API call even
-	// though FileSync only needs the activeKernelTime and activeUserTime measurements.
-	var activeCreationTime, activeExitTime, activeKernelTime, activeUserTime syscall.Filetime
-	if processTimesError := syscall.GetProcessTimes(activeCurrentProcess, &activeCreationTime, &activeExitTime, &activeKernelTime, &activeUserTime); processTimesError != nil {
-		return 0
-	}
-
-	// Combine the two Windows FILETIME CPU counters.
-	// activeKernelTime represents CPU time spent in operating-system code on behalf
-	// of FileSync, while activeUserTime represents time spent executing application code.
-	activeTotalSteps := filetimeTickCount(activeKernelTime) + filetimeTickCount(activeUserTime)
-
-	// Convert the Windows counter from 100-nanosecond steps to a Go duration.
-	// time.Duration is measured in nanoseconds, so each FILETIME step is
-	// multiplied by 100 before returning the result.
-	return time.Duration(activeTotalSteps * 100)
+// combineWinTicks merges the split 32-bit high and low fields of a Windows
+// FILETIME structure into a single signed 64-bit 100-nanosecond tick count.
+func combineWinTicks(winFileTimeVal syscall.Filetime) int64 {
+	// Shift the high 32-bit word into the upper bits and OR the low word
+	// so the full 64-bit tick counter can be summed cleanly.
+	return int64(winFileTimeVal.HighDateTime)<<32 | int64(winFileTimeVal.LowDateTime)
 }
 
-// filetimeTickCount converts a Windows FILETIME value into 100-nanosecond steps.
+// processCPUTime queries Windows process timing counters and returns the
+// combined user-mode and kernel-mode processor duration for FileSync.
 //
-// FILETIME stores one 64-bit counter as separate high and low 32-bit fields.
-// Recombining them produces the full Windows timing value used above.
-func filetimeTickCount(activeFileTime syscall.Filetime) int64 {
-	// Join the high and low 32-bit FILETIME values.
-	// Shifting the high portion restores it to the upper half of the 64-bit
-	// counter before the low portion is combined with it.
-	return int64(activeFileTime.HighDateTime)<<32 | int64(activeFileTime.LowDateTime)
+// Any OS lookup failure yields zero duration so diagnostic instrumentation
+// never disrupts normal synchronization tasks.
+func processCPUTime() time.Duration {
+	// Acquire a pseudo-handle referencing the active FileSync process before
+	// requesting kernel-maintained timing statistics.
+	winProcHandle, procOpenErr := syscall.GetCurrentProcess()
+	if procOpenErr != nil {
+		return 0
+	}
+
+	// Declare the four FILETIME outputs required by GetProcessTimes; only
+	// kernel and user counters are retained after the call returns.
+	var procStartStamp, procExitStamp, kernelCpuStamp, userCpuStamp syscall.Filetime
+	if procTimesErr := syscall.GetProcessTimes(winProcHandle, &procStartStamp, &procExitStamp, &kernelCpuStamp, &userCpuStamp); procTimesErr != nil {
+		// Abort telemetry collection silently when Windows rejects the query.
+		return 0
+	}
+
+	// Aggregate kernel and user 100-nanosecond ticks and scale by 100 to
+	// produce a standard Go nanosecond duration.
+	summedCpuTicks := combineWinTicks(kernelCpuStamp) + combineWinTicks(userCpuStamp)
+	return time.Duration(summedCpuTicks * 100)
 }

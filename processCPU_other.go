@@ -1,9 +1,9 @@
 //go:build !windows
 
 // Author: Santosh Tripathee
-
-// The benchmark uses the fallback process CPU timing on non-Windows builds.
-// This implementation keeps the timing interface available across build targets.
+//
+// Non-Windows platforms query POSIX resource accounting counters so benchmark
+// telemetry still captures processor consumption without Windows APIs.
 
 package main
 
@@ -12,25 +12,22 @@ import (
 	"time"
 )
 
-// processCPUTime returns the CPU time used by this process on non-Windows systems.
+// processCPUTime samples cumulative user and kernel processor duration for
+// the running process on Unix-like operating systems.
 //
-// CPU time is different from elapsed time: it measures how long the operating
-// system actually scheduled FileSync on the processor. Both user-mode work and
-// operating-system work performed on behalf of the process are included.
+// When the platform refuses or fails the resource query, the helper returns
+// zero rather than aborting transfer or metric pipelines.
 func processCPUTime() time.Duration {
-	// Read the current process resource usage from the operating system.
-	// RUSAGE_SELF limits the measurement to this FileSync process rather than
-	// including unrelated applications running on the computer.
-	var resourceUsage syscall.Rusage
-	if resourceUsageError := syscall.Getrusage(syscall.RUSAGE_SELF, &resourceUsage); resourceUsageError != nil {
-		// Use zero when the operating system cannot report process CPU time.
-		// Performance logging should not interrupt synchronization just because
-		// an optional benchmark measurement is unavailable.
+	// Allocate a resource accounting struct scoped strictly to this process
+	// so sibling desktop applications never skew FileSync telemetry.
+	var procUsageStats syscall.Rusage
+	if usageReadErr := syscall.Getrusage(syscall.RUSAGE_SELF, &procUsageStats); usageReadErr != nil {
+		// Fall back to zero duration when kernel accounting is unavailable
+		// because CPU telemetry is purely diagnostic.
 		return 0
 	}
 
-	// Combine user-mode and system-mode CPU time.
-	// Utime measures time spent executing FileSync code, while Stime measures
-	// kernel work performed for this process such as filesystem and network operations.
-	return time.Duration(resourceUsage.Utime.Nano() + resourceUsage.Stime.Nano())
+	// Sum user-space execution nanoseconds with kernel-space system call time
+	// to reflect total processor effort spent on FileSync work.
+	return time.Duration(procUsageStats.Utime.Nano() + procUsageStats.Stime.Nano())
 }

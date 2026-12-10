@@ -1,87 +1,86 @@
+// Wails-exported workspace method aliases forwarding to core App operations
+// while preserving full Go-to-TypeScript binding compatibility.
+
 package main
 
 import "FileSyncWails/network"
 
-// The workspace command names added by the upstream frontend share their
-// implementations with the existing Wails methods. Both sets of bindings expose
-// the same behavior and return values.
-
-// ImportSelectedWorkspaceFiles prompts for files to copy into the workspace.
-func (fileSyncApplication *App) ImportSelectedWorkspaceFiles() (*FileImportResult, error) {
-	return fileSyncApplication.AddFiles()
+// ImportSelectedWorkspaceFiles opens a file picker to import files into Synced Files.
+func (syncAppHost *App) ImportSelectedWorkspaceFiles() (*FileImportResult, error) {
+	return syncAppHost.AddFiles()
 }
 
-// ImportSelectedWorkspaceFolder prompts for a folder to copy into the workspace.
-func (fileSyncApplication *App) ImportSelectedWorkspaceFolder() (*FileImportResult, error) {
-	return fileSyncApplication.AddFolder()
+// ImportSelectedWorkspaceFolder opens a folder picker to import a directory tree.
+func (syncAppHost *App) ImportSelectedWorkspaceFolder() (*FileImportResult, error) {
+	return syncAppHost.AddFolder()
 }
 
-// CheckArchiveCopyIntegrity verifies the copies retained in the archive.
-func (fileSyncApplication *App) CheckArchiveCopyIntegrity() (ArchiveCheckSummary, error) {
-	return fileSyncApplication.CheckArchive()
+// CheckArchiveCopyIntegrity verifies SHA-256 digests of retained archive files.
+func (syncAppHost *App) CheckArchiveCopyIntegrity() (ArchiveCheckSummary, error) {
+	return syncAppHost.CheckArchive()
 }
 
-// ChunkWorkspaceFileContents reads and hashes the blocks of a local file.
-func (fileSyncApplication *App) ChunkWorkspaceFileContents(sourceFilePath string) ([]Chunk, error) {
-	return fileSyncApplication.ChunkFile(sourceFilePath)
+// ChunkWorkspaceFileContents splits and hashes localSourcePath into indexed blocks.
+func (syncAppHost *App) ChunkWorkspaceFileContents(localSourcePath string) ([]Chunk, error) {
+	return syncAppHost.ChunkFile(localSourcePath)
 }
 
-// ConfigureCoordinatorConnection applies the device role and pairing settings.
-func (fileSyncApplication *App) ConfigureCoordinatorConnection(useCoordinatorRole bool, coordinatorNetworkAddress string, enteredPairingCode string) error {
-	return fileSyncApplication.ConfigureCoordinator(useCoordinatorRole, coordinatorNetworkAddress, enteredPairingCode)
+// ConfigureCoordinatorConnection applies role, address, and pairing credentials.
+func (syncAppHost *App) ConfigureCoordinatorConnection(enableCoordRole bool, coordNetAddr string, pairingCodeInput string) error {
+	return syncAppHost.ConfigureCoordinator(enableCoordRole, coordNetAddr, pairingCodeInput)
 }
 
-// DisconnectFromCoordinator pauses the connection while retaining registration.
-func (fileSyncApplication *App) DisconnectFromCoordinator() error {
-	return fileSyncApplication.DisconnectCoordinator()
+// DisconnectFromCoordinator pauses coordinator connectivity while keeping registration.
+func (syncAppHost *App) DisconnectFromCoordinator() error {
+	return syncAppHost.DisconnectCoordinator()
 }
 
-// DiscoverSyncPeerDevices returns devices discovered on the local network.
-func (fileSyncApplication *App) DiscoverSyncPeerDevices() []network.Device {
-	return fileSyncApplication.DiscoverDevices()
+// DiscoverSyncPeerDevices returns peer devices currently visible on the LAN.
+func (syncAppHost *App) DiscoverSyncPeerDevices() []network.Device {
+	return syncAppHost.DiscoverDevices()
 }
 
-// StartWorkspaceFileWatcher starts monitoring the supplied workspace folder.
-func (fileSyncApplication *App) StartWorkspaceFileWatcher(syncFolderPath string) error {
-	return fileSyncApplication.FileWatcher(syncFolderPath)
+// StartWorkspaceFileWatcher begins monitoring syncRootFolder for file changes.
+func (syncAppHost *App) StartWorkspaceFileWatcher(syncRootFolder string) error {
+	return syncAppHost.FileWatcher(syncRootFolder)
 }
 
-// GetOpenFileConflicts lists conflicts that still need resolution.
-func (fileSyncApplication *App) GetOpenFileConflicts() ([]ConflictRecord, error) {
-	return fileSyncApplication.GetConflicts()
+// GetOpenFileConflicts lists unresolved three-way conflicts from SQLite.
+func (syncAppHost *App) GetOpenFileConflicts() ([]ConflictRecord, error) {
+	return syncAppHost.GetConflicts()
 }
 
-// PullFileFromPeer retrieves a workspace file from the selected peer.
-func (fileSyncApplication *App) PullFileFromPeer(targetPeerAddress, workspaceFileName string) (*SyncResult, error) {
-	return fileSyncApplication.PullFile(targetPeerAddress, workspaceFileName)
+// PullFileFromPeer downloads targetRelPath from peerEndpointAddr.
+func (syncAppHost *App) PullFileFromPeer(peerEndpointAddr, targetRelPath string) (*SyncResult, error) {
+	return syncAppHost.PullFile(peerEndpointAddr, targetRelPath)
 }
 
-// ReconnectToCoordinator resumes the connection using saved registration.
-func (fileSyncApplication *App) ReconnectToCoordinator() error {
-	return fileSyncApplication.ReconnectCoordinator()
+// ReconnectToCoordinator re-establishes the coordinator session from saved state.
+func (syncAppHost *App) ReconnectToCoordinator() error {
+	return syncAppHost.ReconnectCoordinator()
 }
 
-// ReconstructStoredFileContents rebuilds and verifies a file from its chunks.
-func (fileSyncApplication *App) ReconstructStoredFileContents(workspaceFileName string) error {
-	return fileSyncApplication.ReconstructFile(workspaceFileName)
+// ReconstructStoredFileContents rebuilds and verifies targetRelPath from chunks.
+func (syncAppHost *App) ReconstructStoredFileContents(targetRelPath string) error {
+	return syncAppHost.ReconstructFile(targetRelPath)
 }
 
-// ResolveFileVersionConflict applies the selected resolution to a saved conflict.
-func (fileSyncApplication *App) ResolveFileVersionConflict(activeConflictID int64, selectedConflictResolution string) (ConflictResolution, error) {
-	return fileSyncApplication.ResolveConflict(activeConflictID, selectedConflictResolution)
+// ResolveFileVersionConflict applies chosenActionStr to conflict targetRowID.
+func (syncAppHost *App) ResolveFileVersionConflict(targetRowID int64, chosenActionStr string) (ConflictResolution, error) {
+	return syncAppHost.ResolveConflict(targetRowID, chosenActionStr)
 }
 
-// SendWholeFileToPeer sends the full file for transfer benchmarking.
-func (fileSyncApplication *App) SendWholeFileToPeer(targetPeerAddress, workspaceFileName string) (*SyncResult, error) {
-	return fileSyncApplication.SendFile(targetPeerAddress, workspaceFileName)
+// SendWholeFileToPeer transmits the entire file to peerEndpointAddr for benchmarking.
+func (syncAppHost *App) SendWholeFileToPeer(peerEndpointAddr, targetRelPath string) (*SyncResult, error) {
+	return syncAppHost.SendFile(peerEndpointAddr, targetRelPath)
 }
 
-// StopCoordinatorRegistry ends the active coordinator session on this device.
-func (fileSyncApplication *App) StopCoordinatorRegistry() error {
-	return fileSyncApplication.StopCoordinator()
+// StopCoordinatorRegistry shuts down the local coordinator service.
+func (syncAppHost *App) StopCoordinatorRegistry() error {
+	return syncAppHost.StopCoordinator()
 }
 
-// SyncFileWithPeer sends the chunks requested by the selected peer.
-func (fileSyncApplication *App) SyncFileWithPeer(targetPeerAddress, workspaceFileName string) (*SyncResult, error) {
-	return fileSyncApplication.SyncFile(targetPeerAddress, workspaceFileName)
+// SyncFileWithPeer pushes incremental chunks of targetRelPath to peerEndpointAddr.
+func (syncAppHost *App) SyncFileWithPeer(peerEndpointAddr, targetRelPath string) (*SyncResult, error) {
+	return syncAppHost.SyncFile(peerEndpointAddr, targetRelPath)
 }

@@ -1,7 +1,7 @@
 // Author: Rabindra Neupane
-
-// FileSync buttons and navigation share one set of Lucide SVG defaults.
-// Callers can override the icon dimensions or accessible label where needed.
+//
+// Shared Lucide SVG icon registry and DOM helper builders used across all
+// FileSync desktop views.
 
 import {
     Activity,
@@ -39,11 +39,6 @@ import {
     type IconNode,
 } from 'lucide';
 
-
-/*
- * Re-export the Lucide icons used throughout FileSync so other frontend
- * modules can import them from one shared location.
- */
 export {
     Activity,
     AlertTriangle,
@@ -75,70 +70,49 @@ export {
     SlidersHorizontal,
     Terminal,
     Trash2,
-    X
+    X,
 };
 
-
-/*
- * This icon helper was implemented by Rabindra Neupane.
- *
- * Build an inline SVG element from a Lucide icon definition while applying
- * FileSync's shared default size, stroke width, CSS class, and accessibility
- * settings.
+/**
+ * Renders a decorative Lucide SVG element with FileSync's default 16px box,
+ * 1.75 stroke weight, and shared `lucide-icon` styling class.
  */
 export function createLucideIcon(
-    activeIconNode: IconNode,
-    lucideIconOptions: { size?: number; strokeWidth?: number; className?: string } = {},
+    iconDefNode: IconNode,
+    renderSpecOpts: { size?: number; strokeWidth?: number; className?: string } = {},
 ): SVGElement {
-
-    // Use FileSync's standard 16px icon size unless the caller overrides it.
-    const renderedIconSize = lucideIconOptions.size ?? 16;
-
-    // Use the normal Lucide stroke weight unless a different weight is requested.
-    const renderedIconStrokeWidth = lucideIconOptions.strokeWidth ?? 1.75;
-
-    // Always retain the shared lucide-icon class when custom styling is added.
-    const renderedIconClassName = lucideIconOptions.className
-        ? `lucide-icon ${lucideIconOptions.className}`
+    const svgBoxSize = renderSpecOpts.size ?? 16;
+    const svgStrokeWidth = renderSpecOpts.strokeWidth ?? 1.75;
+    const svgCssClass = renderSpecOpts.className
+        ? `lucide-icon ${renderSpecOpts.className}`
         : 'lucide-icon';
 
-    /*
-     * The SVG is decorative because the surrounding button or control already
-     * provides its accessible label.
-     */
-    return createElement(activeIconNode, {
-        width: renderedIconSize,
-        height: renderedIconSize,
-        // Pass the separately chosen stroke weight to Lucide.
-        'stroke-width': renderedIconStrokeWidth,
-        class: renderedIconClassName,
+    // Mark icon decorative since surrounding buttons carry accessible text.
+    return createElement(iconDefNode, {
+        width: svgBoxSize,
+        height: svgBoxSize,
+        'stroke-width': svgStrokeWidth,
+        class: svgCssClass,
         'aria-hidden': 'true',
     });
 }
 
-
-/*
- * This icon mounting helper was implemented by Rabindra Neupane.
- *
- * Replace the contents of a target element with a generated Lucide icon.
- * The target may be provided directly or located through a CSS selector.
+/**
+ * Replaces the child content of targetRef (element or CSS selector) with a
+ * freshly created Lucide SVG icon, silently skipping missing optional slots.
  */
 export function mountIcon(
-    selectorOrElement: string | Element | null,
-    activeIconNode: IconNode,
-    mountIconOptions: { size?: number; strokeWidth?: number; className?: string } = {},
+    targetRef: string | Element | null,
+    iconDefNode: IconNode,
+    renderSpecOpts: { size?: number; strokeWidth?: number; className?: string } = {},
 ): void {
+    const resolvedSlotEl = typeof targetRef === 'string'
+        ? document.querySelector(targetRef)
+        : targetRef;
+    if (!resolvedSlotEl) {
+        return;
+    }
 
-    // Resolve either a CSS selector or an already available DOM element.
-    const iconMountElement = typeof selectorOrElement === 'string'
-        ? document.querySelector(selectorOrElement)
-        : selectorOrElement;
-
-    // Some controls are optional, so silently skip mounting when none exists.
-    if (!iconMountElement) return;
-
-    // Replace any previous contents so each icon slot contains only one icon.
-    iconMountElement.replaceChildren(
-        createLucideIcon(activeIconNode, mountIconOptions),
-    );
+    // Clear prior icon nodes so repeated mounts stay idempotent.
+    resolvedSlotEl.replaceChildren(createLucideIcon(iconDefNode, renderSpecOpts));
 }

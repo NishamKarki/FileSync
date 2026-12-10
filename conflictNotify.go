@@ -1,7 +1,7 @@
 // Author: Santosh Tripathee
-
-// A conflict detected while applying a revision becomes a frontend notification.
-// The receiver records it before the workspace offers the user a resolution.
+//
+// Conflict notification bridge that persists detected SyncConflictError details
+// into SQLite and broadcasts a "conflict-detected" event to the Wails UI.
 
 package main
 
@@ -13,42 +13,32 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// recordDetectedConflict logs a preserved conflict copy in SQLite and notifies the Wails UI.
-//
-// The transfer layer returns SyncConflictError only after the incoming version
-// has been preserved safely. This helper extracts that conflict information,
-// records the local/incoming/base hashes for later resolution, and then tells
-// the frontend that a new unresolved conflict is available.
-func (fileSyncApplication *App) recordDetectedConflict(detectedConflictMeta network.FileMetadata, activeLocalDigest string, activeApplyErr error) {
-	// Ignore ordinary transfer failures. Only SyncConflictError carries the
-	// preserved conflict-copy path needed to create a conflict record.
-	var activeConflictErr *network.SyncConflictError
-	if !errors.As(activeApplyErr, &activeConflictErr) {
+// recordDetectedConflict extracts conflict-copy metadata from applyOutcomeErr,
+// saves the conflict record to SQLite, and notifies the desktop UI on success.
+func (syncAppHost *App) recordDetectedConflict(inboundFileMeta network.FileMetadata, localHexDigest string, applyOutcomeErr error) {
+	// Only handle SyncConflictError; other transfer errors do not create conflicts.
+	var typedConflictErr *network.SyncConflictError
+	if !errors.As(applyOutcomeErr, &typedConflictErr) {
 		return
 	}
 
-	// Save enough information to reproduce the three-way conflict decision later.
-	// LocalHash is the receiver's current version, IncomingHash is the peer's
-	// version, and BaseHash is the last digest both sides previously agreed on.
-	recordConflictError := RecordConflict(fileSyncApplication.localMetadataDatabase, ConflictRecord{
-		FileID:         detectedConflictMeta.FileID,
-		LocalHash:      activeLocalDigest,
-		IncomingHash:   detectedConflictMeta.FileHash,
-		BaseHash:       detectedConflictMeta.BaseHash,
-		SenderDeviceID: detectedConflictMeta.DeviceID,
-		ConflictCopy:   activeConflictErr.ConflictFile,
+	// Persist all three comparison hashes and the staged conflict-copy location.
+	persistRowErr := RecordConflict(syncAppHost.localMetadataDatabase, ConflictRecord{
+		FileID:         inboundFileMeta.FileID,
+		LocalHash:      localHexDigest,
+		IncomingHash:   inboundFileMeta.FileHash,
+		BaseHash:       inboundFileMeta.BaseHash,
+		SenderDeviceID: inboundFileMeta.DeviceID,
+		ConflictCopy:   typedConflictErr.ConflictFile,
 	})
-	if recordConflictError != nil {
-		// Do not notify the UI when persistence failed, because the conflict
-		// panel would have nothing reliable to load from SQLite.
-		fmt.Println("Failed to record conflict:", recordConflictError)
+	if persistRowErr != nil {
+		// Suppress UI notification if SQLite persistence failed.
+		fmt.Println("Failed to record conflict:", persistRowErr)
 		return
 	}
 
-	// Notify the desktop UI only when a Wails runtime context is available.
-	// The frontend can then refresh its open-conflict list and show the user
-	// that manual resolution is required.
-	if fileSyncApplication.wailsRuntimeContext != nil && fileSyncApplication.wailsRuntimeContext.Value("events") != nil {
-		runtime.EventsEmit(fileSyncApplication.wailsRuntimeContext, "conflict-detected", detectedConflictMeta.FileName)
+	// Emit the UI notification when the Wails event runtime is active.
+	if syncAppHost.wailsRuntimeContext != nil && syncAppHost.wailsRuntimeContext.Value("events") != nil {
+		runtime.EventsEmit(syncAppHost.wailsRuntimeContext, "conflict-detected", inboundFileMeta.FileName)
 	}
 }
