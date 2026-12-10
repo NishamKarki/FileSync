@@ -4,8 +4,8 @@
 
 // Go functions from app.go that Wails makes available to the frontend
 import {
-    AddFiles,
-    AddFolder,
+    ImportSelectedWorkspaceFiles,
+    ImportSelectedWorkspaceFolder,
     AddDroppedFilesToFolder,
     ArchiveSyncedFile,
     CancelActiveTransfer,
@@ -17,26 +17,26 @@ import {
     OpenSyncedFilesFolder,
     RenameSyncedEntry,
     SaveSyncedFileToComputer,
-    DiscoverDevices,
-    SendFile,
-    SyncFile,
-    PullFile,
-    ReconstructFile,
+    DiscoverSyncPeerDevices,
+    SendWholeFileToPeer,
+    SyncFileWithPeer,
+    PullFileFromPeer,
+    ReconstructStoredFileContents,
     GetChunkSize,
     SetChunkSize,
     GetAutoSync,
     SetAutoSync,
     SetTransferPaused,
     GetFileSyncStatuses,
-    ConfigureCoordinator,
+    ConfigureCoordinatorConnection,
     SwitchToClientMode,
-    DisconnectCoordinator,
+    DisconnectFromCoordinator,
     ForgetCoordinatorRegistration,
-    ReconnectCoordinator,
+    ReconnectToCoordinator,
     GetRegistrationStatus,
     GetRegisteredDevices,
     StartCoordinatorPairing,
-    StopCoordinator,
+    StopCoordinatorRegistry,
     StopCoordinatorPairing,
     GetCoordinatorPairingStatus,
     SetCoordinatorOptions,
@@ -661,7 +661,7 @@ async function findCoordinator() {
     if (triggerBtn) triggerBtn.disabled = true;
 
     try {
-        const peers = await DiscoverDevices();
+        const peers = await DiscoverSyncPeerDevices();
         if (showingDiscovery) {
             renderDevices((peers || []).filter(item => item.coordinator));
         }
@@ -1859,7 +1859,7 @@ document.getElementById('disconnect-coordinator-button')?.addEventListener('clic
     const btn = document.querySelector<HTMLButtonElement>('#disconnect-coordinator-button');
     if (btn) btn.disabled = true;
     try {
-        await DisconnectCoordinator();
+        await DisconnectFromCoordinator();
         registrationSettingsEdited = false;
         await refreshRegistration();
     } catch (disconnectError) {
@@ -1872,7 +1872,7 @@ document.getElementById('reconnect-coordinator-button')?.addEventListener('click
     const btn = document.querySelector<HTMLButtonElement>('#reconnect-coordinator-button');
     if (btn) btn.disabled = true;
     try {
-        await ReconnectCoordinator();
+        await ReconnectToCoordinator();
         registrationSettingsEdited = false;
         await refreshRegistration();
     } catch (reconnectError) {
@@ -1950,7 +1950,7 @@ document.getElementById('stop-coordinator-button')?.addEventListener('click', as
     const stopCoordBtn = document.querySelector<HTMLButtonElement>('#stop-coordinator-button');
     if (stopCoordBtn) stopCoordBtn.disabled = true;
     try {
-        await StopCoordinator();
+        await StopCoordinatorRegistry();
         registrationSettingsEdited = false;
         if (nodeRoleSelect) nodeRoleSelect.value = 'coordinator';
         await refreshRegistration();
@@ -1996,7 +1996,7 @@ saveCoordinatorButton?.addEventListener('click', async () => {
             if (customNameEl) delete customNameEl.dataset.userEdited;
             if (discoverableEl) delete discoverableEl.dataset.userEdited;
         }
-        await ConfigureCoordinator(wantsCoordinator, coordinatorAddressInput?.value ?? '', pairingCodeInput?.value ?? '');
+        await ConfigureCoordinatorConnection(wantsCoordinator, coordinatorAddressInput?.value ?? '', pairingCodeInput?.value ?? '');
         if (wantsCoordinator && document.querySelector<HTMLInputElement>('#coordinator-auto-pair')?.checked) {
             await StartCoordinatorPairing().catch(() => undefined);
         }
@@ -2542,7 +2542,7 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
                 if (cancelTransferButton) cancelTransferButton.disabled = true;
                 try {
                     // Call the chosen transfer mode for the current file and peer.
-                    const syncResult = wholeFileMode ? await SendFile(targetPeer.address, fileName) : await SyncFile(targetPeer.address, fileName);
+                    const syncResult = wholeFileMode ? await SendWholeFileToPeer(targetPeer.address, fileName) : await SyncFileWithPeer(targetPeer.address, fileName);
                     if (syncResult.keepLocal) {
                         transferOutcomes.push(`${peerPrefix}${fileName}: receiver kept its newer version. Use "Pull Selected from Peer" to fetch it.`);
                     } else if (syncResult.conflictFile) {
@@ -2654,7 +2654,7 @@ pullFileButton?.addEventListener('click', async () => {
         for (const fileName of filesToPull) {
             try {
                 // Ask the selected peer for this file and read the verified result.
-                const pullResult = await PullFile(selectedDeviceAddress, fileName);
+                const pullResult = await PullFileFromPeer(selectedDeviceAddress, fileName);
                 if (pullResult.keepLocal) pullOutcomes.push(`Pull ${fileName}: local version is already newer.`);
                 else if (pullResult.conflictFile) pullOutcomes.push(`Pull ${fileName}: conflict preserved at ${pullResult.conflictFile}.`);
                 else pullOutcomes.push(`Pulled ${fileName}: fetched ${pullResult.chunksSent}/${pullResult.totalChunks} chunks (${pullResult.chunkBytesSent} bytes).`);
@@ -2688,7 +2688,7 @@ reconstructFileButton?.addEventListener('click', async () => {
         // Rebuild each selected file from its cached chunks.
         for (const fileName of filesToReconstruct) {
             try {
-                await ReconstructFile(fileName);
+                await ReconstructStoredFileContents(fileName);
                 reconstructOutcomes.push(`Reconstructed and verified ${fileName} in Reconstructed Files.`);
             } catch (reconstructError) {
                 reconstructOutcomes.push(`Reconstruct ${fileName} failed: ${reconstructError}`);
@@ -3149,7 +3149,7 @@ async function pullSingleFile(fileName: string) {
     setTransferBusy(true);
     try {
         // Fetch the file and read the resulting verification or conflict status.
-        const pullResult = await PullFile(selectedDeviceAddress, fileName);
+        const pullResult = await PullFileFromPeer(selectedDeviceAddress, fileName);
         if (recentFileActivity) {
             recentFileActivity.textContent = pullResult.keepLocal
                 ? `${fileName}: this device already has the newer version.`
@@ -3169,7 +3169,7 @@ async function pullSingleFile(fileName: string) {
 async function reconstructSingleFile(fileName: string) {
     setTransferBusy(true);
     try {
-        await ReconstructFile(fileName);
+        await ReconstructStoredFileContents(fileName);
         if (recentFileActivity) recentFileActivity.textContent = `${fileName}: reconstructed and SHA-256 verified in Reconstructed Files.`;
     } catch (reconstructionError) {
         if (recentFileActivity) recentFileActivity.textContent = `Could not verify ${fileName}: ${reconstructionError}`;
@@ -3944,7 +3944,7 @@ async function addFilesToWorkspace(clickedButton = selectFileButton) {
     if (buttonLabelSpan) buttonLabelSpan.textContent = 'Adding...';
     try {
         // Ask the native picker for files and read the import result.
-        const addResult = await AddFiles();
+        const addResult = await ImportSelectedWorkspaceFiles();
         await refreshSyncedFiles();
         if (addResult.names.length) {
             selectedFileNames.clear();
@@ -4022,7 +4022,7 @@ document.getElementById('add-folder-button')?.addEventListener('click', async ()
     if (labelSpan) labelSpan.textContent = 'Adding...';
     try {
         // Ask the native picker for a folder and read the import result.
-        const addResult = await AddFolder();
+        const addResult = await ImportSelectedWorkspaceFolder();
         fileListSignature = '';
         await refreshSyncedFiles();
         if (addResult.names.length) {

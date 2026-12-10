@@ -1,14 +1,7 @@
 //////// Author: Santosh Tripathee
 //
-// Local file versioning and metadata persistence for FileSync.
-//
-// This file records new local revisions in SQLite after chunking has completed.
-// Existing versions are deduplicated by comparing their ordered chunk hashes,
-// while genuinely changed content receives a new local version number together
-// with complete-file and per-chunk SHA-256 metadata.
-//
-// All database changes for one revision are performed inside a transaction so
-// the files, file_versions, and chunks tables cannot be left partially updated.
+// Local version tracking records changes under a stable file identity. It compares whole-file
+// digests and writes the resulting version and chunk metadata together.
 
 package main
 
@@ -24,13 +17,14 @@ import (
 )
 
 // Rabindra Neupane
-// RecordFileVersion records a file's chunks and metadata as a new revision when its content changes.
+// RecordFileVersion stores a file's chunks and metadata as a new revision when its content
+// changes.
 // Version management: Santosh Tripathee.
 //
 // This convenience wrapper uses a background context for callers that do not
 // need cancellation while the file is checked and its version is recorded.
-func RecordFileVersion(db *sql.DB, syncFolderPath, filePath, deviceID string, chunks []Chunk) error {
-	return recordFileVersionContext(context.Background(), db, syncFolderPath, filePath, deviceID, chunks)
+func RecordFileVersion(metadataDatabaseHandle *sql.DB, syncFolderPath, targetFilePath, registeredDeviceID string, orderedFileChunks []Chunk) error {
+	return recordFileVersionContext(context.Background(), metadataDatabaseHandle, syncFolderPath, targetFilePath, registeredDeviceID, orderedFileChunks)
 }
 
 // Rabindra Neupane
@@ -44,142 +38,146 @@ func RecordFileVersion(db *sql.DB, syncFolderPath, filePath, deviceID string, ch
 // If the active version already contains the same ordered chunk hashes, no new
 // version number is created. Otherwise, the files row, version-history row, and
 // all chunk hashes are committed together in one SQLite transaction.
-func recordFileVersionContext(ctx context.Context, db *sql.DB, syncFolderPath, filePath, deviceID string, chunks []Chunk) error {
-	// Wait briefly for external editors or applications to release temporary
-	// file locks before beginning metadata work.
-	if err := waitForFileReadyContext(ctx, filePath); err != nil {
-		return err
+func recordFileVersionContext(operationRequestContext context.Context, metadataDatabaseHandle *sql.DB, syncFolderPath, targetFilePath, registeredDeviceID string, orderedFileChunks []Chunk) error {
+	// Pause briefly for external editors or applications to release temporary file locks before
+	// beginning metadata work.
+	if currentOperationError := waitForFileReadyContext(operationRequestContext, targetFilePath); currentOperationError != nil {
+		return currentOperationError
 	}
 
-	// Convert the absolute filesystem path into FileSync's workspace-relative
-	// file ID so database records remain portable across machines.
-	rel, err := filepath.Rel(syncFolderPath, filePath)
-	if err != nil {
-		return err
+	// Translate the absolute filesystem path into FileSync's workspace-relative file ID so
+	// database records remain portable across machines.
+	relativeEntryPath, relativePathError := filepath.Rel(syncFolderPath, targetFilePath)
+	if relativePathError != nil {
+		return relativePathError
 	}
-	relSlash := filepath.ToSlash(rel)
+	slashRelativePath := filepath.ToSlash(relativeEntryPath)
 
 	// Read the current file metadata after the readiness check. The stored size
 	// belongs to the version being recorded in this transaction.
-	stat, err := os.Stat(filePath)
-	if err != nil {
-		return err
+	currentFileInfo, relativePathError := os.Stat(targetFilePath)
+	if relativePathError != nil {
+		return relativePathError
 	}
 
 	// Reconstruct the whole-file SHA-256 by hashing the chunk bytes in order.
 	// This gives the version a complete content fingerprint in addition to the
 	// individual chunk hashes stored later.
-	wholeDigest, err := hashChunksWithContext(ctx, chunks)
-	if err != nil {
-		return err
+	wholeFileHasher, relativePathError := hashChunksWithContext(operationRequestContext, orderedFileChunks)
+	if relativePathError != nil {
+		return relativePathError
 	}
 
 	// Begin one cancelable transaction for every database change associated with
 	// this version. Any failure before Commit causes the deferred rollback.
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+	metadataWriteTransaction, relativePathError := metadataDatabaseHandle.BeginTx(operationRequestContext, nil)
+	if relativePathError != nil {
+		return relativePathError
 	}
-	defer tx.Rollback()
+	// An early return leaves this transaction uncommitted, so release it and discard any pending
+	// changes.
+	defer metadataWriteTransaction.Rollback()
 
-	// Determine whether FileSync already tracks this file and, if so, which
-	// local version is currently active.
-	var activeVer int
-	verErr := tx.QueryRowContext(ctx, "SELECT current_version FROM files WHERE id = ?", relSlash).Scan(&activeVer)
-	if verErr != nil && verErr != sql.ErrNoRows {
-		return verErr
+	// Identify whether FileSync already tracks this file and, if so, which local version is
+	// currently active.
+	var activeVersionNumber int
+	versionLookupError := metadataWriteTransaction.QueryRowContext(operationRequestContext, "SELECT current_version FROM files WHERE id = ?", slashRelativePath).Scan(&activeVersionNumber)
+	if versionLookupError != nil && versionLookupError != sql.ErrNoRows {
+		return versionLookupError
 	}
 
-	exists := verErr == nil
+	// A successful lookup gives this revision an existing file history. The following checks
+	// distinguish a new file from a query failure.
+	doesRecordExist := versionLookupError == nil
 
-	if exists {
-		// Resolve the database row belonging to the active version so its chunk
-		// identities can be compared with the newly generated snapshot.
+	if doesRecordExist {
+		// Determine the database row belonging to the active version so its chunk identities can
+		// be compared with the newly generated snapshot.
 		var verRowID int64
-		if err := tx.QueryRowContext(ctx, "SELECT id FROM file_versions WHERE file_id = ? AND version_number = ? ORDER BY id DESC LIMIT 1", relSlash, activeVer).Scan(&verRowID); err != nil {
-			return err
+		if currentOperationError := metadataWriteTransaction.QueryRowContext(operationRequestContext, "SELECT id FROM file_versions WHERE file_id = ? AND version_number = ? ORDER BY id DESC LIMIT 1", slashRelativePath, activeVersionNumber).Scan(&verRowID); currentOperationError != nil {
+			return currentOperationError
 		}
 
 		// compareRecordedChunks requires exact equality of chunk count, numeric
 		// positions, and SHA-256 hashes.
-		cmpErr := compareRecordedChunks(tx, verRowID, chunks)
+		fileComparisonError := compareRecordedChunks(metadataWriteTransaction, verRowID, orderedFileChunks)
 
-		// Identical chunks mean the file contents have not changed enough to
-		// justify another logical version. Refresh the complete-file digest and
-		// commit without inserting duplicate version/chunk rows.
-		if cmpErr == nil {
-			if _, err := tx.ExecContext(ctx, "UPDATE file_versions SET content_hash=? WHERE id=?", wholeDigest, verRowID); err != nil {
-				return err
+		// Identical chunks mean the file bytes have not changed enough to justify another logical
+		// version. Refresh the complete-file digest and commit without inserting duplicate
+		// version/chunk rows.
+		if fileComparisonError == nil {
+			if _, currentOperationError := metadataWriteTransaction.ExecContext(operationRequestContext, "UPDATE file_versions SET content_hash=? WHERE id=?", wholeFileHasher, verRowID); currentOperationError != nil {
+				return currentOperationError
 			}
-			return tx.Commit()
+			return metadataWriteTransaction.Commit()
 		}
 
 		// A normal chunk mismatch means a new version should be created.
 		// Other errors indicate an actual database or query problem and must stop.
-		if !errors.Is(cmpErr, errVersionChunksDiffer) {
-			return cmpErr
+		if !errors.Is(fileComparisonError, errVersionChunksDiffer) {
+			return fileComparisonError
 		}
 	}
 
 	// Query the largest version number ever used for this file. This prevents
 	// version-number reuse if current_version points behind historical records.
-	var maxVer sql.NullInt64
-	if err := tx.QueryRowContext(ctx, "SELECT MAX(version_number) FROM file_versions WHERE file_id = ?", relSlash).Scan(&maxVer); err != nil {
-		return err
+	var maximumVersionNumber sql.NullInt64
+	if currentOperationError := metadataWriteTransaction.QueryRowContext(operationRequestContext, "SELECT MAX(version_number) FROM file_versions WHERE file_id = ?", slashRelativePath).Scan(&maximumVersionNumber); currentOperationError != nil {
+		return currentOperationError
 	}
 
 	// Normally increment the active version by one.
-	nextVer := activeVer + 1
+	nextVersionNumber := activeVersionNumber + 1
 
 	// If historical rows already contain that number or a larger one, advance
 	// beyond the maximum so version identifiers remain monotonically increasing.
-	if maxVer.Valid && int64(nextVer) <= maxVer.Int64 {
-		nextVer = int(maxVer.Int64) + 1
+	if maximumVersionNumber.Valid && int64(nextVersionNumber) <= maximumVersionNumber.Int64 {
+		nextVersionNumber = int(maximumVersionNumber.Int64) + 1
 	}
 
 	// Insert a new file record or advance the existing file to the new version.
 	// updated_at is refreshed automatically when an existing row is updated.
-	if _, err := tx.ExecContext(ctx, `INSERT INTO files (id,path,name,current_version,size,modified_by)
+	if _, currentOperationError := metadataWriteTransaction.ExecContext(operationRequestContext, `INSERT INTO files (id,path,name,current_version,size,modified_by)
         VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
         current_version=excluded.current_version,size=excluded.size,
         modified_by=excluded.modified_by,updated_at=CURRENT_TIMESTAMP`,
-		relSlash, relSlash, filepath.Base(filePath), nextVer, stat.Size(), deviceID); err != nil {
-		return err
+		slashRelativePath, slashRelativePath, filepath.Base(targetFilePath), nextVersionNumber, currentFileInfo.Size(), registeredDeviceID); currentOperationError != nil {
+		return currentOperationError
 	}
 
-	// Record which previous local version the new revision is based on.
-	// A newly tracked file has no predecessor, so based_on_version remains NULL.
-	var basedOn interface{}
-	if exists {
-		basedOn = activeVer
+	// Log which previous local version the new revision is based on. A newly tracked file has no
+	// predecessor, so based_on_version remains NULL.
+	var baseVersionDigest interface{}
+	if doesRecordExist {
+		baseVersionDigest = activeVersionNumber
 	}
 
-	// Create the version-history row with the complete-file SHA-256 and the
-	// device responsible for producing this local revision.
-	res, err := tx.ExecContext(ctx, "INSERT INTO file_versions (file_id, version_number, based_on_version, device_id, content_hash) VALUES (?,?,?,?,?)",
-		relSlash, nextVer, basedOn, deviceID, wholeDigest)
-	if err != nil {
-		return err
+	// Set up the version-history row with the complete-file SHA-256 and the device responsible for
+	// producing this local revision.
+	databaseExecutionResult, relativePathError := metadataWriteTransaction.ExecContext(operationRequestContext, "INSERT INTO file_versions (file_id, version_number, based_on_version, device_id, content_hash) VALUES (?,?,?,?,?)",
+		slashRelativePath, nextVersionNumber, baseVersionDigest, registeredDeviceID, wholeFileHasher)
+	if relativePathError != nil {
+		return relativePathError
 	}
 
-	// Capture the generated version-row ID so every chunk hash can be linked to
-	// this exact revision.
-	newVerID, err := res.LastInsertId()
-	if err != nil {
-		return err
+	// Capture the generated version-row ID so each chunk hash can be linked to this exact
+	// revision.
+	newVerID, relativePathError := databaseExecutionResult.LastInsertId()
+	if relativePathError != nil {
+		return relativePathError
 	}
 
-	// Store the ordered chunk identities for later deduplication, reconstruction,
-	// transfer planning, integrity verification, and damaged-chunk recovery.
-	for _, blk := range chunks {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO chunks (file_version_id, chunk_index, chunk_hash) VALUES (?,?,?)", newVerID, blk.Index, blk.Hash); err != nil {
-			return err
+	// Record the ordered chunk identities for later deduplication, reconstruction, transfer
+	// planning, integrity verification, and damaged-chunk recovery.
+	for _, currentFileChunk := range orderedFileChunks {
+		if _, currentOperationError := metadataWriteTransaction.ExecContext(operationRequestContext, "INSERT INTO chunks (file_version_id, chunk_index, chunk_hash) VALUES (?,?,?)", newVerID, currentFileChunk.FileChunkIndex, currentFileChunk.FileChunkDigest); currentOperationError != nil {
+			return currentOperationError
 		}
 	}
 
 	// Commit only after the file row, version row, and all chunk rows have been
 	// written successfully.
-	return tx.Commit()
+	return metadataWriteTransaction.Commit()
 }
 
 // hashChunksWithContext calculates the complete-file SHA-256 from ordered chunk data.
@@ -187,24 +185,24 @@ func recordFileVersionContext(ctx context.Context, db *sql.DB, syncFolderPath, f
 // Because the chunks contain the file's original sequential bytes, hashing each
 // block into one continuous SHA-256 state produces the same digest as hashing
 // the complete file directly, provided the chunk order is correct.
-func hashChunksWithContext(ctx context.Context, chunks []Chunk) (string, error) {
-	// Create one SHA-256 state for the entire reconstructed byte stream.
-	digest := sha256.New()
+func hashChunksWithContext(operationRequestContext context.Context, orderedFileChunks []Chunk) (string, error) {
+	// Set up one SHA-256 state for the entire reconstructed byte stream.
+	computedContentDigest := sha256.New()
 
-	for _, blk := range chunks {
-		// Check cancellation between chunks so hashing a large file can stop
-		// promptly when the surrounding operation is cancelled.
-		if err := ctx.Err(); err != nil {
-			return "", err
+	for _, currentFileChunk := range orderedFileChunks {
+		// Inspect cancellation between chunks so hashing a large file can stop promptly when the
+		// surrounding operation is cancelled.
+		if contextCancellationError := operationRequestContext.Err(); contextCancellationError != nil {
+			return "", contextCancellationError
 		}
 
 		// Feed each chunk into the same digest in sequence. No separator is added,
 		// because the goal is to reproduce the exact original file byte stream.
-		digest.Write(blk.Data)
+		computedContentDigest.Write(currentFileChunk.FileChunkBytes)
 	}
 
 	// Return the complete-file digest in the hexadecimal format used throughout FileSync.
-	return fmt.Sprintf("%x", digest.Sum(nil)), nil
+	return fmt.Sprintf("%x", computedContentDigest.Sum(nil)), nil
 }
 
 // Rabindra Neupane
@@ -213,36 +211,36 @@ func hashChunksWithContext(ctx context.Context, chunks []Chunk) (string, error) 
 // Some applications temporarily hold exclusive locks while saving. Rather than
 // failing version processing immediately, FileSync makes a small number of
 // attempts while still honoring context cancellation.
-func waitForFileReadyContext(ctx context.Context, filePath string) error {
+func waitForFileReadyContext(operationRequestContext context.Context, targetFilePath string) error {
 	var lastOpenErr error
 
 	// Try up to five times before returning the most recent open error.
-	for try := 0; try < 5; try++ {
+	for currentRetryAttempt := 0; currentRetryAttempt < 5; currentRetryAttempt++ {
 		// Cancellation takes priority over another filesystem attempt.
-		if err := ctx.Err(); err != nil {
-			return err
+		if contextCancellationError := operationRequestContext.Err(); contextCancellationError != nil {
+			return contextCancellationError
 		}
 
 		// A successful open is enough to show that FileSync can currently access
 		// the file for the versioning operation.
-		handle, err := os.Open(filePath)
-		if err == nil {
-			handle.Close()
+		openedInputFile, inputOpenError := os.Open(targetFilePath)
+		if inputOpenError == nil {
+			openedInputFile.Close()
 			return nil
 		}
 
-		lastOpenErr = err
+		lastOpenErr = inputOpenError
 
-		// Wait briefly before retrying, but allow the caller to cancel during
-		// the delay rather than blocking for the entire retry period.
+		// Pause briefly before retrying, but allow the caller to cancel during the delay rather
+		// than blocking for the entire retry period.
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-operationRequestContext.Done():
+			return operationRequestContext.Err()
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
 
-	// After all retries fail, return the last filesystem error so the caller
-	// receives the most relevant reason the file could not become ready.
+	// Once all retries fail, return the last filesystem error so the caller receives the most
+	// relevant reason the file could not become ready.
 	return lastOpenErr
 }

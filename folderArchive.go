@@ -1,14 +1,7 @@
 // Author: Rabindra Neupane
 //
-// Folder-level Archive support for FileSync.
-//
-// This file packages deleted workspace directories into ZIP archives, records
-// those archives in SQLite, verifies them with SHA-256, and restores them
-// through a confined staging directory before making them visible in Synced Files.
-//
-// Folder restoration is designed to fail safely: archive fingerprints are checked
-// before and after extraction, ZIP paths are confined to a temporary root, and
-// existing workspace folders are never overwritten automatically.
+// Folder removal retains a ZIP snapshot and records its digest. Restore verifies the snapshot and
+// extracts it into staging before moving the recovered tree into Synced Files.
 
 package main
 
@@ -31,34 +24,34 @@ const folderArchiveReason = "folder deleted"
 // Each path component is inspected with Lstat before the final path is returned.
 // This prevents a workspace directory path from unexpectedly traversing through
 // a non-directory filesystem object while archive operations are resolving it.
-func archiveWorkspacePath(workspacePath, relativePath string) (string, error) {
-	// Convert the slash-separated relative path into a form valid for the host OS.
-	// Invalid or non-local path syntax is rejected before filesystem traversal begins.
-	if _, err := filepath.Localize(relativePath); err != nil {
-		return "", fmt.Errorf("invalid workspace directory: %w", err)
+func archiveWorkspacePath(managedWorkspacePath, relativeWorkspacePath string) (string, error) {
+	// Translate the slash-separated relative path into a form valid for the host OS. Invalid or
+	// non-local path syntax is rejected before filesystem traversal begins.
+	if _, pathLocalizationError := filepath.Localize(relativeWorkspacePath); pathLocalizationError != nil {
+		return "", fmt.Errorf("invalid workspace directory: %w", pathLocalizationError)
 	}
 
-	// Start from the trusted workspace root and resolve one component at a time.
-	cur := workspacePath
-	for _, seg := range strings.Split(relativePath, "/") {
-		cur = filepath.Join(cur, seg)
+	// Begin from the trusted workspace root and resolve one component at a time.
+	currentPathValue := managedWorkspacePath
+	for _, currentPathSegment := range strings.Split(relativeWorkspacePath, "/") {
+		currentPathValue = filepath.Join(currentPathValue, currentPathSegment)
 
 		// Use Lstat so path components themselves are inspected rather than
 		// automatically following their final target.
-		stat, err := os.Lstat(cur)
+		currentFileInfo, fileStatusError := os.Lstat(currentPathValue)
 		switch {
 		// Propagate filesystem errors other than a missing component.
-		case err != nil && !os.IsNotExist(err):
-			return "", err
+		case fileStatusError != nil && !os.IsNotExist(fileStatusError):
+			return "", fileStatusError
 
 		// Existing components must be directories because the path is being used
 		// as part of a managed workspace directory hierarchy.
-		case err == nil && !stat.IsDir():
-			return "", fmt.Errorf("%s is not a regular directory", cur)
+		case fileStatusError == nil && !currentFileInfo.IsDir():
+			return "", fmt.Errorf("%s is not a regular directory", currentPathValue)
 		}
 	}
 
-	return cur, nil
+	return currentPathValue, nil
 }
 
 // saveFolderArchive packages a workspace directory into a read-only SHA-256 ZIP and logs it in SQLite.
@@ -66,248 +59,253 @@ func archiveWorkspacePath(workspacePath, relativePath string) (string, error) {
 // The ZIP is fully written and fingerprinted before the database record is
 // committed. If any step fails before commit, the newly created archive file
 // is removed so the filesystem and archive database do not disagree.
-func (app *App) saveFolderArchive(relativePath, sourcePath string) error {
+func (fileSyncApp *App) saveFolderArchive(relativeWorkspacePath, sourceInputPath string) error {
 	// Folder archives require SQLite because retention, status, fingerprint,
 	// and audit information are stored alongside the physical ZIP.
-	if app.db == nil {
+	if fileSyncApp.syncMetadataDatabase == nil {
 		return fmt.Errorf("database is not ready")
 	}
 
-	// Ensure the Archive directory exists before creating the ZIP.
-	archiveDir := app.archiveFolderPath()
-	if err := os.MkdirAll(archiveDir, 0755); err != nil {
-		return err
+	// Make sure the Archive directory exists before creating the ZIP.
+	archiveFolderPath := fileSyncApp.archiveFolderPath()
+	if directoryCreationError := os.MkdirAll(archiveFolderPath, 0755); directoryCreationError != nil {
+		return directoryCreationError
 	}
 
 	// Use a timestamp plus the original folder name for a recognizable archive
-	// filename. uniquePath prevents two archives from colliding on disk.
-	nowUTC := time.Now().UTC()
-	dirBase := filepath.Base(sourcePath)
-	zipPath := uniquePath(archiveDir, nowUTC.Local().Format("2006-01-02 15-04-05")+" "+dirBase+".zip")
+	// filename. chooseAvailableFilePath prevents two archives from colliding on disk.
+	currentUTCTime := time.Now().UTC()
+	directoryBaseName := filepath.Base(sourceInputPath)
+	archiveZIPPath := chooseAvailableFilePath(archiveFolderPath, currentUTCTime.Local().Format("2006-01-02 15-04-05")+" "+directoryBaseName+".zip")
 
 	// Strict ZIP mode requires every supported source entry to be captured and
 	// detects files that change while the archive is being written.
-	if err := writeFolderZipToComputer(sourcePath, zipPath, true); err != nil {
-		return err
+	if currentOperationError := writeFolderZipToComputer(sourceInputPath, archiveZIPPath, true); currentOperationError != nil {
+		return currentOperationError
 	}
 
 	// Until the database transaction commits successfully, treat the ZIP as
 	// temporary. Any later failure removes it to avoid leaving an untracked archive.
-	committed := false
+	wasTransactionCommitted := false
 	defer func() {
-		if !committed {
-			_ = os.Chmod(zipPath, 0644)
-			_ = os.Remove(zipPath)
+		if !wasTransactionCommitted {
+			_ = os.Chmod(archiveZIPPath, 0644)
+			_ = os.Remove(archiveZIPPath)
 		}
 	}()
 
-	// Calculate a whole-ZIP SHA-256 digest after the archive has been finalized.
-	// This fingerprint is later used to detect corruption or modification.
-	digest, err := hashStoredFile(zipPath)
-	if err != nil {
-		return err
+	// Compute a whole-ZIP SHA-256 digest after the archive has been finalized. This fingerprint is
+	// later used to detect corruption or modification.
+	computedContentDigest, currentOperationError := hashStoredFile(archiveZIPPath)
+	if currentOperationError != nil {
+		return currentOperationError
 	}
 
 	// Capture the final archive size for UI display and archive metadata.
-	zipStat, err := os.Stat(zipPath)
-	if err != nil {
-		return err
+	archiveZIPInfo, currentOperationError := os.Stat(archiveZIPPath)
+	if currentOperationError != nil {
+		return currentOperationError
 	}
 
 	// Make the stored ZIP read-only after hashing so accidental local changes are
 	// less likely while the archive remains retained.
-	if err := os.Chmod(zipPath, 0444); err != nil {
-		return err
+	if filePermissionError := os.Chmod(archiveZIPPath, 0444); filePermissionError != nil {
+		return filePermissionError
 	}
 
-	// Determine the user-selected retention period, but always respect the
-	// minimum archive lock so recently archived data cannot disappear too soon.
-	retentionDays := archiveAutoDeleteChoices[app.getAppSetting(archiveAutoDeleteSettingKey, archiveAutoDeleteDefault)]
-	lockUntil := nowUTC.AddDate(0, 0, max(retentionDays, minimumArchiveLockDays))
-	devID := app.localDeviceID()
-	ctx := context.Background()
+	// Identify the user-selected retention period, but always respect the minimum archive lock so
+	// recently archived data cannot disappear too soon.
+	archiveRetentionDays := archiveAutoDeleteChoices[fileSyncApp.getAppSetting(archiveAutoDeleteSettingKey, archiveAutoDeleteDefault)]
+	archiveLockDeadline := currentUTCTime.AddDate(0, 0, max(archiveRetentionDays, minimumArchiveLockDays))
+	localDeviceIdentifier := fileSyncApp.localDeviceID()
+	operationRequestContext := context.Background()
 
-	// Store the archive row and its corresponding audit event atomically.
-	tx, err := app.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+	// Record the archive row and its corresponding audit event atomically.
+	metadataWriteTransaction, currentOperationError := fileSyncApp.syncMetadataDatabase.BeginTx(operationRequestContext, nil)
+	if currentOperationError != nil {
+		return currentOperationError
 	}
-	defer tx.Rollback()
+	// An early return leaves this transaction uncommitted, so release it and discard any pending
+	// changes.
+	defer metadataWriteTransaction.Rollback()
 
-	// Record the physical path, SHA-256 fingerprint, size, source device,
-	// retention deadline, status, and automatic-delete policy.
-	res, err := tx.ExecContext(ctx, `INSERT INTO archived_files
+	// Log the physical path, SHA-256 fingerprint, size, source device, retention deadline, status,
+	// and automatic-delete policy.
+	databaseExecutionResult, currentOperationError := metadataWriteTransaction.ExecContext(operationRequestContext, `INSERT INTO archived_files
 		(file_id, file_name, archive_path, size, content_hash, reason, device_id, archived_at, retain_until, status, auto_delete)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		relativePath, dirBase, zipPath, zipStat.Size(), digest,
-		folderArchiveReason, devID, nowUTC.Format(time.RFC3339), lockUntil.Format(time.RFC3339),
-		archiveStatusOK, boolToInt(retentionDays > 0),
+		relativeWorkspacePath, directoryBaseName, archiveZIPPath, archiveZIPInfo.Size(), computedContentDigest,
+		folderArchiveReason, localDeviceIdentifier, currentUTCTime.Format(time.RFC3339), archiveLockDeadline.Format(time.RFC3339),
+		archiveStatusOK, boolToInt(archiveRetentionDays > 0),
 	)
-	if err != nil {
-		return err
+	if currentOperationError != nil {
+		return currentOperationError
 	}
 
 	// Capture the new archive ID so the audit event references the same row.
-	rowID, err := res.LastInsertId()
-	if err != nil {
-		return err
+	databaseRowID, currentOperationError := databaseExecutionResult.LastInsertId()
+	if currentOperationError != nil {
+		return currentOperationError
 	}
 
-	// Add the initial archive-history event inside the same transaction.
-	if err := logArchiveEvent(tx, rowID, "archived", "Saved folder tree as a SHA-256 fingerprinted ZIP", devID); err != nil {
-		return err
+	// Include the initial archive-history event inside the same transaction.
+	if currentOperationError := logArchiveEvent(metadataWriteTransaction, databaseRowID, "archived", "Saved folder tree as a SHA-256 fingerprinted ZIP", localDeviceIdentifier); currentOperationError != nil {
+		return currentOperationError
 	}
 
 	// Commit metadata only after the ZIP, hash, permissions, and log entry are valid.
-	if err := tx.Commit(); err != nil {
-		return err
+	if transactionCommitError := metadataWriteTransaction.Commit(); transactionCommitError != nil {
+		return transactionCommitError
 	}
 
-	// Mark success so the deferred cleanup keeps the committed archive file.
-	committed = true
+	// Flag success so the deferred cleanup keeps the committed archive file.
+	wasTransactionCommitted = true
 	return nil
 }
 
-// restoreFolderArchive validates an archived folder ZIP and extracts it back to Synced Files.
+// restoreFolderArchive checks an archived folder ZIP and extracts it back to Synced Files.
 //
 // Restoration is serialized with other file-processing work, verifies the stored
 // SHA-256 before and after extraction, stages the folder outside Synced Files,
 // and then publishes it with a single rename into a non-colliding destination.
-func (app *App) restoreFolderArchive(archiveID int64, archivePath, relativePath, storedHash string) (string, error) {
+func (fileSyncApp *App) restoreFolderArchive(archiveRecordID int64, retainedArchivePath, relativeWorkspacePath, storedContentDigest string) (string, error) {
 	// Prevent concurrent watcher/file-processing operations from changing the
 	// target workspace while restoration is underway.
-	app.fileProcessingMutex.Lock()
-	defer app.fileProcessingMutex.Unlock()
+	fileSyncApp.fileProcessingMutex.Lock()
+	defer fileSyncApp.fileProcessingMutex.Unlock()
 
 	// Reload the archive record instead of trusting stale UI state.
 	// Only an archive still marked healthy can be restored.
-	_, _, _, _, status, _, err := app.loadArchiveRow(archiveID)
-	if err != nil {
-		return "", err
+	_, _, _, _, currentRecordStatus, _, currentOperationError := fileSyncApp.loadArchiveRow(archiveRecordID)
+	if currentOperationError != nil {
+		return "", currentOperationError
 	}
-	if status != archiveStatusOK {
-		return "", fmt.Errorf("this folder copy is %s, so it cannot be restored", status)
-	}
-
-	// Normalize the stored workspace-relative folder path before resolving where
-	// the restored directory should return.
-	cleanRel, err := validateSyncedRelativePath(relativePath)
-	if err != nil {
-		return "", err
+	if currentRecordStatus != archiveStatusOK {
+		return "", fmt.Errorf("this folder copy is %s, so it cannot be restored", currentRecordStatus)
 	}
 
-	// Resolve the parent directory separately because the archived folder itself
-	// may no longer exist inside Synced Files.
-	parentRel := filepath.ToSlash(filepath.Dir(cleanRel))
-	parentDir, err := archiveWorkspacePath(app.syncFolderPath, parentRel)
-	if err != nil {
-		return "", err
+	// Standardize the stored workspace-relative folder path before resolving where the restored
+	// directory should return.
+	normalizedRelativePath, currentOperationError := validateSyncedRelativePath(relativeWorkspacePath)
+	if currentOperationError != nil {
+		return "", currentOperationError
+	}
+
+	// Determine the parent directory separately because the archived folder itself may no longer
+	// exist inside Synced Files.
+	parentRelativePath := filepath.ToSlash(filepath.Dir(normalizedRelativePath))
+	destinationParentDirectory, currentOperationError := archiveWorkspacePath(fileSyncApp.syncFolderPath, parentRelativePath)
+	if currentOperationError != nil {
+		return "", currentOperationError
 	}
 
 	// Verify the archive against its database fingerprint before reading any ZIP
 	// entries. A modified or damaged archive is never extracted.
-	diskDigest, err := hashStoredFile(archivePath)
-	if err != nil || diskDigest != storedHash {
+	onDiskFileDigest, currentOperationError := hashStoredFile(retainedArchivePath)
+	if currentOperationError != nil || onDiskFileDigest != storedContentDigest {
 		return "", fmt.Errorf("the archived folder no longer matches its fingerprint")
 	}
 
-	// Extract into a temporary directory under Archive first. Nothing becomes
-	// visible in Synced Files until all archive entries have been validated.
-	stageDir, err := os.MkdirTemp(app.archiveFolderPath(), "restoring-folder-*")
-	if err != nil {
-		return "", err
+	// Pull out into a temporary directory under Archive first. Nothing becomes visible in Synced
+	// Files until all archive entries have been validated.
+	transferStagingDirectory, currentOperationError := os.MkdirTemp(fileSyncApp.archiveFolderPath(), "restoring-folder-*")
+	if currentOperationError != nil {
+		return "", currentOperationError
 	}
-	defer os.RemoveAll(stageDir)
+	// Register cleanup for the staging path so an early return discards the temporary output.
+	defer os.RemoveAll(transferStagingDirectory)
 
 	// The ZIP is expected to contain one top-level folder matching the original name.
-	dirName := filepath.Base(cleanRel)
-	if err := extractArchivedFolder(archivePath, stageDir, dirName); err != nil {
-		return "", err
+	currentDirectoryName := filepath.Base(normalizedRelativePath)
+	if currentOperationError := extractArchivedFolder(retainedArchivePath, transferStagingDirectory, currentDirectoryName); currentOperationError != nil {
+		return "", currentOperationError
 	}
 
 	// Re-hash the ZIP after extraction. This catches a file that was modified
 	// concurrently while FileSync was reading it.
-	diskDigest, err = hashStoredFile(archivePath)
-	if err != nil || diskDigest != storedHash {
+	onDiskFileDigest, currentOperationError = hashStoredFile(retainedArchivePath)
+	if currentOperationError != nil || onDiskFileDigest != storedContentDigest {
 		return "", fmt.Errorf("the archived folder changed during restore")
 	}
 
-	// Ensure the original parent hierarchy exists before selecting the destination.
-	if err := os.MkdirAll(parentDir, 0755); err != nil {
-		return "", err
+	// Make sure the original parent hierarchy exists before selecting the destination.
+	if directoryCreationError := os.MkdirAll(destinationParentDirectory, 0755); directoryCreationError != nil {
+		return "", directoryCreationError
 	}
 
 	// Avoid overwriting an existing folder by selecting "restored" name variants
 	// when the original location is already occupied.
-	destDir, err := pickAvailableRestoreDir(parentDir, dirName)
-	if err != nil {
-		return "", err
+	destinationFolderPath, currentOperationError := pickAvailableRestoreDir(destinationParentDirectory, currentDirectoryName)
+	if currentOperationError != nil {
+		return "", currentOperationError
 	}
 
-	// Convert the final destination into FileSync's workspace-relative format
-	// before committing archive metadata.
-	restoredRel, err := filepath.Rel(app.syncFolderPath, destDir)
-	if err != nil {
-		return "", err
+	// Translate the final destination into FileSync's workspace-relative format before committing
+	// archive metadata.
+	restoredRelativePath, currentOperationError := filepath.Rel(fileSyncApp.syncFolderPath, destinationFolderPath)
+	if currentOperationError != nil {
+		return "", currentOperationError
 	}
-	restoredRel = filepath.ToSlash(restoredRel)
+	restoredRelativePath = filepath.ToSlash(restoredRelativePath)
 
-	// Publish the fully extracted staging directory into Synced Files only after
-	// all ZIP validation and destination checks have succeeded.
-	if err := os.Rename(stageDir, destDir); err != nil {
-		return "", err
+	// Publish the fully extracted staging directory into Synced Files only once all ZIP validation
+	// and destination checks have succeeded.
+	if fileRenameError := os.Rename(transferStagingDirectory, destinationFolderPath); fileRenameError != nil {
+		return "", fileRenameError
 	}
 
-	// Mark the archive restored and remember the actual final workspace name.
-	// If this metadata update fails, the restored directory is left in place and
-	// the error clearly reports that only the record update failed.
-	if _, err := app.db.ExecContext(context.Background(),
+	// Flag the archive restored and remember the actual final workspace name. If this metadata
+	// update fails, the restored directory is left in place and the error clearly reports that
+	// only the record update failed.
+	if _, currentOperationError := fileSyncApp.syncMetadataDatabase.ExecContext(context.Background(),
 		"UPDATE archived_files SET status = ?, restored_as = ?, finished_at = ? WHERE id = ?",
-		archiveStatusRestored, restoredRel, time.Now().UTC().Format(time.RFC3339), archiveID,
-	); err != nil {
-		return "", fmt.Errorf("folder restored to %s but the archive record could not be updated: %w", restoredRel, err)
+		archiveStatusRestored, restoredRelativePath, time.Now().UTC().Format(time.RFC3339), archiveRecordID,
+	); currentOperationError != nil {
+		return "", fmt.Errorf("folder restored to %s but the archive record could not be updated: %w", restoredRelativePath, currentOperationError)
 	}
 
 	// Once the folder has been restored successfully, the retained ZIP is no
 	// longer needed. Make it writable again before deleting it.
-	_ = os.Chmod(archivePath, 0644)
-	_ = os.Remove(archivePath)
+	_ = os.Chmod(retainedArchivePath, 0644)
+	_ = os.Remove(retainedArchivePath)
 
-	// Record the restoration in archive history, refresh the UI, and add a
-	// system-log entry describing where the folder returned.
-	app.logArchiveEventNow(archiveID, "restored", "Restored folder as "+restoredRel)
-	app.notifyArchiveChange("Restored folder: " + restoredRel)
-	app.emitSystemLog("info", "Archive", "Restored folder "+restoredRel+" to Synced Files")
+	// Log the restoration in archive history, refresh the UI, and add a system-log entry
+	// describing where the folder returned.
+	fileSyncApp.logArchiveEventNow(archiveRecordID, "restored", "Restored folder as "+restoredRelativePath)
+	fileSyncApp.notifyArchiveChange("Restored folder: " + restoredRelativePath)
+	fileSyncApp.emitSystemLog("info", "Archive", "Restored folder "+restoredRelativePath+" to Synced Files")
 
-	return restoredRel, nil
+	return restoredRelativePath, nil
 }
 
-// pickAvailableRestoreDir returns an unused directory path for a restored folder.
+// pickAvailableRestoreDir reports an unused directory path for a restored folder.
 //
-// The original name is preferred. If that location already exists, FileSync
-// tries "(restored)", "(restored 2)", and subsequent numbered variants rather
-// than overwriting an existing workspace directory.
-func pickAvailableRestoreDir(parentDir, baseName string) (string, error) {
-	// Start with the exact original folder name.
-	candidate := filepath.Join(parentDir, baseName)
+// The original name is preferred. If that location is already present, FileSync tries
+// "(restored)", "(restored 2)", and subsequent numbered variants rather than overwriting an
+// existing workspace directory.
+func pickAvailableRestoreDir(destinationParentDirectory, entryBaseName string) (string, error) {
+	// Begin with the exact original folder name.
+	candidateOutputPath := filepath.Join(destinationParentDirectory, entryBaseName)
 
-	for attempt := 1; ; attempt++ {
+	for currentAttemptNumber := 1; ; currentAttemptNumber++ {
 		// Lstat checks whether anything already occupies the destination path.
-		_, err := os.Lstat(candidate)
-		if os.IsNotExist(err) {
-			return candidate, nil
+		_, fileStatusError := os.Lstat(candidateOutputPath)
+		if os.IsNotExist(fileStatusError) {
+			return candidateOutputPath, nil
 		}
-		if err != nil {
-			return "", err
+		if fileStatusError != nil {
+			return "", fileStatusError
 		}
 
 		// The first collision uses "(restored)"; later collisions receive numbers.
-		tag := " (restored)"
-		if attempt > 1 {
-			tag = fmt.Sprintf(" (restored %d)", attempt)
+		entryNameSuffix := " (restored)"
+		if currentAttemptNumber > 1 {
+			entryNameSuffix = fmt.Sprintf(" (restored %d)", currentAttemptNumber)
 		}
 
-		candidate = filepath.Join(parentDir, baseName+tag)
+		// Append the restore suffix to the original folder name and try it under the same parent
+		// directory.
+		candidateOutputPath = filepath.Join(destinationParentDirectory, entryBaseName+entryNameSuffix)
 	}
 }
 
@@ -316,62 +314,62 @@ func pickAvailableRestoreDir(parentDir, baseName string) (string, error) {
 // os.Root confines filesystem operations to the temporary restore directory.
 // Every ZIP entry is additionally required to remain beneath the expected
 // top-level folder and must represent either a directory or regular file.
-func extractArchivedFolder(archivePath, stagingPath, folderName string) error {
+func extractArchivedFolder(retainedArchivePath, localStagingPath, workspaceFolderName string) error {
 	// Open the ZIP structure without extracting anything yet.
-	zr, err := zip.OpenReader(archivePath)
-	if err != nil {
-		return err
+	archiveZIPReader, currentOperationError := zip.OpenReader(retainedArchivePath)
+	if currentOperationError != nil {
+		return currentOperationError
 	}
-	defer zr.Close()
+	defer archiveZIPReader.Close()
 
 	// Open a confined filesystem root so created paths cannot escape stagingPath.
-	confinedRoot, err := os.OpenRoot(stagingPath)
-	if err != nil {
-		return err
+	confinedExtractionRoot, currentOperationError := os.OpenRoot(localStagingPath)
+	if currentOperationError != nil {
+		return currentOperationError
 	}
-	defer confinedRoot.Close()
+	defer confinedExtractionRoot.Close()
 
-	// Validate and extract every ZIP entry independently.
-	for _, f := range zr.File {
+	// Check and extract every ZIP entry independently.
+	for _, openedFileHandle := range archiveZIPReader.File {
 		// Strip a directory's trailing slash before checking its logical path.
-		trimmed := strings.TrimSuffix(f.Name, "/")
+		trimmedInputText := strings.TrimSuffix(openedFileHandle.Name, "/")
 
 		// The ZIP's top-level directory corresponds to the staging root itself,
 		// so no nested directory needs to be created for that entry.
-		if trimmed == folderName && f.FileInfo().IsDir() {
+		if trimmedInputText == workspaceFolderName && openedFileHandle.FileInfo().IsDir() {
 			continue
 		}
 
 		// Every remaining entry must begin with the expected folder name.
 		// Remove that prefix and localize the remainder for safe OS access.
-		rel, ok := strings.CutPrefix(trimmed, folderName+"/")
-		localRel, locErr := filepath.Localize(rel)
-		if !ok || locErr != nil || localRel == "." {
-			return fmt.Errorf("invalid archived folder entry %q", f.Name)
+		relativeEntryPath, wasOperationSuccessful := strings.CutPrefix(trimmedInputText, workspaceFolderName+"/")
+		platformRelativePath, chunkLocationError := filepath.Localize(relativeEntryPath)
+		if !wasOperationSuccessful || chunkLocationError != nil || platformRelativePath == "." {
+			return fmt.Errorf("invalid archived folder entry %q", openedFileHandle.Name)
 		}
 
 		// Recreate directory entries inside the confined staging root.
-		if f.FileInfo().IsDir() {
-			if err := confinedRoot.MkdirAll(localRel, 0755); err != nil {
-				return err
+		if openedFileHandle.FileInfo().IsDir() {
+			if directoryCreationError := confinedExtractionRoot.MkdirAll(platformRelativePath, 0755); directoryCreationError != nil {
+				return directoryCreationError
 			}
 			continue
 		}
 
-		// Reject symlinks or other special ZIP entries. Folder archives are
-		// restored only as normal directories and regular files.
-		if !f.Mode().IsRegular() {
-			return fmt.Errorf("unsupported archived folder entry %q", f.Name)
+		// Refuse symlinks or other special ZIP entries. Folder archives are restored only as
+		// normal directories and regular files.
+		if !openedFileHandle.Mode().IsRegular() {
+			return fmt.Errorf("unsupported archived folder entry %q", openedFileHandle.Name)
 		}
 
-		// Ensure the parent hierarchy exists before creating the file.
-		if err := confinedRoot.MkdirAll(filepath.Dir(localRel), 0755); err != nil {
-			return err
+		// Make sure the parent hierarchy exists before creating the file.
+		if directoryCreationError := confinedExtractionRoot.MkdirAll(filepath.Dir(platformRelativePath), 0755); directoryCreationError != nil {
+			return directoryCreationError
 		}
 
-		// Copy the ZIP entry into a newly created file under the confined root.
-		if err := copyZipEntryToRoot(confinedRoot, localRel, f); err != nil {
-			return err
+		// Duplicate the ZIP entry into a newly created file under the confined root.
+		if currentOperationError := copyZipEntryToRoot(confinedExtractionRoot, platformRelativePath, openedFileHandle); currentOperationError != nil {
+			return currentOperationError
 		}
 	}
 
@@ -382,23 +380,23 @@ func extractArchivedFolder(archivePath, stagingPath, folderName string) error {
 //
 // O_EXCL prevents extraction from silently replacing another staged file with
 // the same path, and errors from copying or closing either handle are combined.
-func copyZipEntryToRoot(root *os.Root, relPath string, entry *zip.File) error {
+func copyZipEntryToRoot(confinedDirectoryRoot *os.Root, workspaceRelativePath string, currentArchiveEntry *zip.File) error {
 	// Open the compressed ZIP entry for reading.
-	src, err := entry.Open()
-	if err != nil {
-		return err
+	sourceInputFile, inputOpenError := currentArchiveEntry.Open()
+	if inputOpenError != nil {
+		return inputOpenError
 	}
 
-	// Create a brand-new file inside the confined restore root.
-	// O_EXCL ensures duplicate ZIP entries cannot overwrite one another.
-	dst, err := root.OpenFile(relPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
-	if err != nil {
-		src.Close()
-		return err
+	// Set up a brand-new file inside the confined restore root. O_EXCL ensures duplicate ZIP
+	// entries cannot overwrite one another.
+	destinationFileHandle, inputOpenError := confinedDirectoryRoot.OpenFile(workspaceRelativePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if inputOpenError != nil {
+		sourceInputFile.Close()
+		return inputOpenError
 	}
 
 	// Stream the contents and return any copy or close failures together so no
 	// extraction error is accidentally hidden by cleanup.
-	_, copyErr := io.Copy(dst, src)
-	return errors.Join(copyErr, dst.Close(), src.Close())
+	_, fileCopyError := io.Copy(destinationFileHandle, sourceInputFile)
+	return errors.Join(fileCopyError, destinationFileHandle.Close(), sourceInputFile.Close())
 }

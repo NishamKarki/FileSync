@@ -1,10 +1,7 @@
 // Author: Santosh Tripathee
-// Sync Insights reads this device's outgoing transfers, verified receipts, and conflict checks.
 //
-// This file converts FileSync's CSV performance logs into structured records
-// that the desktop Insights page can consume. The reader is intentionally
-// tolerant of older or partially damaged log rows so one bad entry does not
-// make the entire history unavailable.
+// The Insights view reads performance CSVs and maps named columns to records consumed by the
+// frontend.
 
 package main
 
@@ -30,38 +27,38 @@ const insightsRowLimit = 500
 // data was prepared and transferred, how long the different phases took, and
 // how much chunk storage was involved.
 type SyncMetricRecord struct {
-	Time              string  `json:"time"`
-	File              string  `json:"file"`
-	Mode              string  `json:"mode"`
-	FileSizeBytes     int64   `json:"fileSizeBytes"`
-	ChunkSizeBytes    int64   `json:"chunkSizeBytes"`
-	TotalChunks       int64   `json:"totalChunks"`
-	ChunksSent        int64   `json:"chunksSent"`
-	ChunkBytesSent    int64   `json:"chunkBytesSent"`
-	MetadataBytes     int64   `json:"metadataBytes"`
-	TotalBytesSent    int64   `json:"totalBytesSent"`
-	PrepareMs         float64 `json:"prepareMs"`
-	TransferMs        float64 `json:"transferMs"`
-	TotalMs           float64 `json:"totalMs"`
-	CPUMs             float64 `json:"cpuMs"`
-	ChunkStorageBytes int64   `json:"chunkStorageBytes"`
-	Outcome           string  `json:"outcome"`
+	MetricRecordTimestamp string  `json:"time"`
+	SyncedFileName        string  `json:"file"`
+	OutgoingTransferMode  string  `json:"mode"`
+	FileSizeBytes         int64   `json:"fileSizeBytes"`
+	ChunkSizeBytes        int64   `json:"chunkSizeBytes"`
+	TotalFileChunks       int64   `json:"totalChunks"`
+	SentChunkCount        int64   `json:"chunksSent"`
+	ChunkBytesSent        int64   `json:"chunkBytesSent"`
+	SentMetadataBytes     int64   `json:"metadataBytes"`
+	TotalBytesSent        int64   `json:"totalBytesSent"`
+	TransferPreparationMs float64 `json:"prepareMs"`
+	NetworkTransferMs     float64 `json:"transferMs"`
+	TotalOperationMs      float64 `json:"totalMs"`
+	ProcessCPUTimeMs      float64 `json:"cpuMs"`
+	ChunkStorageBytes     int64   `json:"chunkStorageBytes"`
+	SyncOperationOutcome  string  `json:"outcome"`
 }
 
 // Rabindra Neupane
-// ReceiveMetricRecord describes one verified incoming file.
+// ReceiveMetricRecord represents one verified received file.
 //
 // Receive metrics complement the outgoing sync log by recording what this
 // device actually accepted from another FileSync peer.
 type ReceiveMetricRecord struct {
-	Time           string `json:"time"`
-	File           string `json:"file"`
-	Mode           string `json:"mode"`
-	FileSizeBytes  int64  `json:"fileSizeBytes"`
-	ChunkSizeBytes int64  `json:"chunkSizeBytes"`
-	TotalChunks    int64  `json:"totalChunks"`
-	ChunksReceived int64  `json:"chunksReceived"`
-	BytesReceived  int64  `json:"bytesReceived"`
+	MetricRecordTimestamp string `json:"time"`
+	ReceivedFileName      string `json:"file"`
+	IncomingTransferMode  string `json:"mode"`
+	FileSizeBytes         int64  `json:"fileSizeBytes"`
+	ChunkSizeBytes        int64  `json:"chunkSizeBytes"`
+	TotalFileChunks       int64  `json:"totalChunks"`
+	ReceivedChunkCount    int64  `json:"chunksReceived"`
+	ReceivedChunkBytes    int64  `json:"bytesReceived"`
 }
 
 // ConflictMetricRecord is one row of conflict_metrics.csv.
@@ -69,122 +66,122 @@ type ReceiveMetricRecord struct {
 // The record captures how FileSync classified a potential conflict and how long
 // the conflict-detection step took for that file.
 type ConflictMetricRecord struct {
-	Time          string  `json:"time"`
-	File          string  `json:"file"`
-	FileSizeBytes int64   `json:"fileSizeBytes"`
-	Decision      string  `json:"decision"`
-	DetectionMs   float64 `json:"detectionMs"`
+	MetricRecordTimestamp      string  `json:"time"`
+	ConflictingFileName        string  `json:"file"`
+	FileSizeBytes              int64   `json:"fileSizeBytes"`
+	ConflictResolutionDecision string  `json:"decision"`
+	ConflictDetectionMs        float64 `json:"detectionMs"`
 }
 
-// GetSyncMetrics returns the newest rows of this device's sync log, oldest first.
+// GetSyncMetrics reports the newest rows of this device's sync log, oldest first.
 //
 // CSV values are read as strings first and converted into the numeric types
 // expected by the frontend. Invalid or missing numeric cells become zero so an
 // older row does not prevent the remaining history from being displayed.
-func (app *App) GetSyncMetrics() ([]SyncMetricRecord, error) {
+func (fileSyncApp *App) GetSyncMetrics() ([]SyncMetricRecord, error) {
 	// Read the bounded set of raw CSV rows using the shared performance-log parser.
-	logRows, readError := app.readPerformanceLog("sync_metrics.csv")
-	if readError != nil {
-		return nil, readError
+	performanceLogRows, fileReadError := fileSyncApp.readPerformanceLog("sync_metrics.csv")
+	if fileReadError != nil {
+		return nil, fileReadError
 	}
 
-	// Convert each header-keyed row into the typed structure exposed through Wails.
-	records := make([]SyncMetricRecord, 0, len(logRows))
-	for _, logRow := range logRows {
-		records = append(records, SyncMetricRecord{
-			Time:              logRow["time"],
-			File:              logRow["file"],
-			Mode:              logRow["mode"],
-			FileSizeBytes:     parseLogInteger(logRow["file_size_bytes"]),
-			ChunkSizeBytes:    parseLogInteger(logRow["chunk_size_bytes"]),
-			TotalChunks:       parseLogInteger(logRow["total_chunks"]),
-			ChunksSent:        parseLogInteger(logRow["chunks_sent"]),
-			ChunkBytesSent:    parseLogInteger(logRow["chunk_bytes_sent"]),
-			MetadataBytes:     parseLogInteger(logRow["metadata_bytes"]),
-			TotalBytesSent:    parseLogInteger(logRow["total_bytes_sent"]),
-			PrepareMs:         parseLogNumber(logRow["prepare_ms"]),
-			TransferMs:        parseLogNumber(logRow["transfer_ms"]),
-			TotalMs:           parseLogNumber(logRow["total_ms"]),
-			CPUMs:             parseLogNumber(logRow["cpu_ms"]),
-			ChunkStorageBytes: parseLogInteger(logRow["chunk_storage_bytes"]),
-			Outcome:           logRow["outcome"],
+	// Translate each header-keyed row into the typed structure exposed through Wails.
+	metricRecordList := make([]SyncMetricRecord, 0, len(performanceLogRows))
+	for _, performanceLogRow := range performanceLogRows {
+		metricRecordList = append(metricRecordList, SyncMetricRecord{
+			MetricRecordTimestamp: performanceLogRow["time"],
+			SyncedFileName:        performanceLogRow["file"],
+			OutgoingTransferMode:  performanceLogRow["mode"],
+			FileSizeBytes:         parseLogInteger(performanceLogRow["file_size_bytes"]),
+			ChunkSizeBytes:        parseLogInteger(performanceLogRow["chunk_size_bytes"]),
+			TotalFileChunks:       parseLogInteger(performanceLogRow["total_chunks"]),
+			SentChunkCount:        parseLogInteger(performanceLogRow["chunks_sent"]),
+			ChunkBytesSent:        parseLogInteger(performanceLogRow["chunk_bytes_sent"]),
+			SentMetadataBytes:     parseLogInteger(performanceLogRow["metadata_bytes"]),
+			TotalBytesSent:        parseLogInteger(performanceLogRow["total_bytes_sent"]),
+			TransferPreparationMs: parseLogNumber(performanceLogRow["prepare_ms"]),
+			NetworkTransferMs:     parseLogNumber(performanceLogRow["transfer_ms"]),
+			TotalOperationMs:      parseLogNumber(performanceLogRow["total_ms"]),
+			ProcessCPUTimeMs:      parseLogNumber(performanceLogRow["cpu_ms"]),
+			ChunkStorageBytes:     parseLogInteger(performanceLogRow["chunk_storage_bytes"]),
+			SyncOperationOutcome:  performanceLogRow["outcome"],
 		})
 	}
 
-	return records, nil
+	return metricRecordList, nil
 }
 
 // Rabindra Neupane
-// GetReceiveMetrics returns the newest verified receipts, oldest first.
+// GetReceiveMetrics reports the newest verified receipts, oldest first.
 //
 // The receive log shows the amount of data this device actually obtained from
 // peers after transfer verification completed.
-func (app *App) GetReceiveMetrics() ([]ReceiveMetricRecord, error) {
+func (fileSyncApp *App) GetReceiveMetrics() ([]ReceiveMetricRecord, error) {
 	// Read the local receipt log and report errors to Sync Insights.
-	logRows, readError := app.readPerformanceLog(receiveMetricsFilename)
-	if readError != nil {
-		return nil, readError
+	performanceLogRows, fileReadError := fileSyncApp.readPerformanceLog(receiveMetricsFilename)
+	if fileReadError != nil {
+		return nil, fileReadError
 	}
 
-	// Convert each CSV row to the types used by the desktop.
-	// Numeric parsing is tolerant of missing historical columns.
-	records := make([]ReceiveMetricRecord, 0, len(logRows))
-	for _, logRow := range logRows {
-		records = append(records, ReceiveMetricRecord{
-			Time:           logRow["time"],
-			File:           logRow["file"],
-			Mode:           logRow["mode"],
-			FileSizeBytes:  parseLogInteger(logRow["file_size_bytes"]),
-			ChunkSizeBytes: parseLogInteger(logRow["chunk_size_bytes"]),
-			TotalChunks:    parseLogInteger(logRow["total_chunks"]),
-			ChunksReceived: parseLogInteger(logRow["chunks_received"]),
-			BytesReceived:  parseLogInteger(logRow["bytes_received"]),
+	// Translate each CSV row to the types used by the desktop. Numeric parsing is tolerant of
+	// missing historical columns.
+	metricRecordList := make([]ReceiveMetricRecord, 0, len(performanceLogRows))
+	for _, performanceLogRow := range performanceLogRows {
+		metricRecordList = append(metricRecordList, ReceiveMetricRecord{
+			MetricRecordTimestamp: performanceLogRow["time"],
+			ReceivedFileName:      performanceLogRow["file"],
+			IncomingTransferMode:  performanceLogRow["mode"],
+			FileSizeBytes:         parseLogInteger(performanceLogRow["file_size_bytes"]),
+			ChunkSizeBytes:        parseLogInteger(performanceLogRow["chunk_size_bytes"]),
+			TotalFileChunks:       parseLogInteger(performanceLogRow["total_chunks"]),
+			ReceivedChunkCount:    parseLogInteger(performanceLogRow["chunks_received"]),
+			ReceivedChunkBytes:    parseLogInteger(performanceLogRow["bytes_received"]),
 		})
 	}
 
-	return records, nil
+	return metricRecordList, nil
 }
 
-// GetConflictMetrics returns the newest rows of this device's conflict log, oldest first.
+// GetConflictMetrics reports the newest rows of this device's conflict log, oldest first.
 //
-// Conflict metrics are kept separate from transfer metrics because they measure
+// PreserveConflictingRevisions metrics are kept separate from transfer metrics because they measure
 // decision latency and classification rather than network throughput.
-func (app *App) GetConflictMetrics() ([]ConflictMetricRecord, error) {
+func (fileSyncApp *App) GetConflictMetrics() ([]ConflictMetricRecord, error) {
 	// Read the same bounded CSV representation used by the other Insights logs.
-	logRows, readError := app.readPerformanceLog("conflict_metrics.csv")
-	if readError != nil {
-		return nil, readError
+	performanceLogRows, fileReadError := fileSyncApp.readPerformanceLog("conflict_metrics.csv")
+	if fileReadError != nil {
+		return nil, fileReadError
 	}
 
-	// Convert the raw string cells into the conflict-specific frontend model.
-	records := make([]ConflictMetricRecord, 0, len(logRows))
-	for _, logRow := range logRows {
-		records = append(records, ConflictMetricRecord{
-			Time:          logRow["time"],
-			File:          logRow["file"],
-			FileSizeBytes: parseLogInteger(logRow["file_size_bytes"]),
-			Decision:      logRow["decision"],
-			DetectionMs:   parseLogNumber(logRow["detection_ms"]),
+	// Translate the raw string cells into the conflict-specific frontend model.
+	metricRecordList := make([]ConflictMetricRecord, 0, len(performanceLogRows))
+	for _, performanceLogRow := range performanceLogRows {
+		metricRecordList = append(metricRecordList, ConflictMetricRecord{
+			MetricRecordTimestamp:      performanceLogRow["time"],
+			ConflictingFileName:        performanceLogRow["file"],
+			FileSizeBytes:              parseLogInteger(performanceLogRow["file_size_bytes"]),
+			ConflictResolutionDecision: performanceLogRow["decision"],
+			ConflictDetectionMs:        parseLogNumber(performanceLogRow["detection_ms"]),
 		})
 	}
 
-	return records, nil
+	return metricRecordList, nil
 }
 
-// readPerformanceLog reads one CSV log into rows keyed by the header names.
-// A log that doesn't exist yet just means nothing was synced, so it returns no rows.
+// readPerformanceLog loads one CSV log into rows keyed by the header names. A log that is missing
+// yet just means nothing was synced, so it returns no rows.
 //
 // The reader accepts rows with fewer columns than the current schema so older
 // metric files remain usable after new fields are introduced. Damaged individual
 // rows are skipped rather than causing the entire Insights history to fail.
-func (app *App) readPerformanceLog(logFileName string) ([]map[string]string, error) {
+func (fileSyncApp *App) readPerformanceLog(logFileName string) ([]map[string]string, error) {
 	// Without the workspace path there is no resolved Performance Logs directory yet.
-	if app.syncFolderPath == "" {
+	if fileSyncApp.syncFolderPath == "" {
 		return []map[string]string{}, nil
 	}
 
 	// Performance logs are stored in FileSync's managed logging directory.
-	logFilePath := filepath.Join(app.performanceLogFolder(), logFileName)
+	logFilePath := filepath.Join(fileSyncApp.performanceLogFolder(), logFileName)
 
 	// same lock the writers use, so we never read half a row
 	// Sharing this mutex with the CSV writers prevents the reader from observing
@@ -194,96 +191,98 @@ func (app *App) readPerformanceLog(logFileName string) ([]map[string]string, err
 
 	// A missing log is a valid initial state: it simply means this type of event
 	// has not been recorded on the device yet.
-	logFile, openError := os.Open(logFilePath)
-	if errors.Is(openError, os.ErrNotExist) {
+	performanceLogFile, inputOpenError := os.Open(logFilePath)
+	if errors.Is(inputOpenError, os.ErrNotExist) {
 		return []map[string]string{}, nil
 	}
-	if openError != nil {
-		return nil, openError
+	if inputOpenError != nil {
+		return nil, inputOpenError
 	}
-	defer logFile.Close()
+	defer performanceLogFile.Close()
 
-	// Parse the CSV using the first row as the field-name source.
-	csvReader := csv.NewReader(logFile)
+	// Decode the CSV using the first row as the field-name source.
+	metricCSVReader := csv.NewReader(performanceLogFile)
 
 	// older rows may have fewer columns, so don't fail on that
 	// Setting FieldsPerRecord to -1 permits schema evolution between older and
 	// newer FileSync log rows.
-	csvReader.FieldsPerRecord = -1
+	metricCSVReader.FieldsPerRecord = -1
 
 	// The header controls the map keys used for every following row.
-	headerRow, headerError := csvReader.Read()
-	if errors.Is(headerError, io.EOF) {
+	csvHeaderRow, csvHeaderError := metricCSVReader.Read()
+	if errors.Is(csvHeaderError, io.EOF) {
 		return []map[string]string{}, nil
 	}
-	if headerError != nil {
-		return nil, headerError
+	if csvHeaderError != nil {
+		return nil, csvHeaderError
 	}
 
-	logRows := []map[string]string{}
+	performanceLogRows := []map[string]string{}
 
 	// Read until EOF, converting every valid row into a header-keyed map.
 	for {
-		csvRow, rowError := csvReader.Read()
-		if errors.Is(rowError, io.EOF) {
+		metricCSVRow, csvRowError := metricCSVReader.Read()
+		if errors.Is(csvRowError, io.EOF) {
 			break
 		}
 
-		if rowError != nil {
+		if csvRowError != nil {
 			// skip a damaged line instead of hiding the whole log
 			// Metrics are diagnostic data, so preserving the remaining readable
 			// history is more useful than failing the complete Insights page.
 			continue
 		}
 
-		// Map only columns that are actually present in this row. Missing fields
-		// remain absent and later numeric parsing safely interprets them as zero.
-		logRow := make(map[string]string, len(headerRow))
-		for columnIndex, columnName := range headerRow {
-			if columnIndex < len(csvRow) {
+		// Translate only columns that are actually present in this row. Missing fields remain
+		// absent and later numeric parsing safely interprets them as zero.
+		performanceLogRow := make(map[string]string, len(csvHeaderRow))
+		for csvColumnIndex, csvColumnName := range csvHeaderRow {
+			if csvColumnIndex < len(metricCSVRow) {
 				// Trim CSV whitespace so header changes or manually inspected logs
 				// do not introduce accidental spaces into frontend values.
-				logRow[strings.TrimSpace(columnName)] = strings.TrimSpace(csvRow[columnIndex])
+				performanceLogRow[strings.TrimSpace(csvColumnName)] = strings.TrimSpace(metricCSVRow[csvColumnIndex])
 			}
 		}
 
-		logRows = append(logRows, logRow)
+		// Keep each decoded CSV row as a column-name map so callers can look up the fields they
+		// need.
+		performanceLogRows = append(performanceLogRows, performanceLogRow)
 	}
 
 	// keep only the newest rows
 	// Slice from the end because rows remain in chronological file order. The
 	// returned subset therefore still runs oldest-to-newest within the retained window.
-	if len(logRows) > insightsRowLimit {
-		logRows = logRows[len(logRows)-insightsRowLimit:]
+	if len(performanceLogRows) > insightsRowLimit {
+		performanceLogRows = performanceLogRows[len(performanceLogRows)-insightsRowLimit:]
 	}
 
-	return logRows, nil
+	return performanceLogRows, nil
 }
 
-// parseLogInteger reads a whole number from a log cell; an empty or bad cell counts as 0.
+// parseLogInteger loads a whole number from a log cell; an empty or bad cell counts as 0.
 //
 // Returning zero keeps older or partially populated CSV schemas compatible with
 // the typed metric records without spreading parsing error handling throughout
 // every Get*Metrics function.
-func parseLogInteger(cellText string) int64 {
+func parseLogInteger(metricCellText string) int64 {
 	// Base 10 and 64-bit width cover byte counts, chunk counts, and related metrics.
-	parsedValue, parseError := strconv.ParseInt(cellText, 10, 64)
-	if parseError != nil {
+	parsedColumnValue, valueParsingError := strconv.ParseInt(metricCellText, 10, 64)
+	if valueParsingError != nil {
 		return 0
 	}
 
-	return parsedValue
+	return parsedColumnValue
 }
 
-// parseLogNumber reads a decimal number from a log cell; an empty or bad cell counts as 0.
+// parseLogNumber loads a decimal number from a log cell; an empty or bad cell counts as 0.
 //
 // Floating-point parsing is used for timing and CPU measurements because these
 // values may include fractional milliseconds.
-func parseLogNumber(cellText string) float64 {
-	parsedValue, parseError := strconv.ParseFloat(cellText, 64)
-	if parseError != nil {
+func parseLogNumber(metricCellText string) float64 {
+	parsedColumnValue, valueParsingError := strconv.ParseFloat(metricCellText, 64)
+	if valueParsingError != nil {
 		return 0
 	}
 
-	return parsedValue
+	return parsedColumnValue
 }

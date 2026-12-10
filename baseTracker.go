@@ -1,4 +1,7 @@
 // Author: Santosh Tripathee
+//
+// The synchronization base is the most recent whole-file digest the peers agreed on. Conflict
+// detection compares this stored digest with the current local and incoming revisions.
 
 package main
 
@@ -8,43 +11,47 @@ import (
 )
 
 // Rabindra Neupane
-// HashFileOnDisk computes the SHA-256 hex digest of a file on disk,
-// returning "" without error when the path does not exist.
-func HashFileOnDisk(path string) (string, error) {
-	// Reuse the shared stored-file hashing helper for consistent SHA-256 output.
-	digest, err := hashStoredFile(path)
-	if os.IsNotExist(err) {
+// HashFileOnDisk returns a hexadecimal SHA-256 digest for a local path. A missing file yields an
+// empty digest, which the reconciliation logic uses to represent the absence of a local copy.
+func HashFileOnDisk(currentFilePath string) (string, error) {
+	// Hash through the same helper used for stored versions so all comparisons use the same digest
+	// representation.
+	computedContentDigest, currentOperationError := hashStoredFile(currentFilePath)
+	if os.IsNotExist(currentOperationError) {
 		return "", nil
 	}
-	return digest, err
+	return computedContentDigest, currentOperationError
 }
 
 // Rabindra Neupane
-// GetBaseHash reads the last_synced_hash shared between peers, or "" if untracked.
-func GetBaseHash(db *sql.DB, fileID string) (string, error) {
-	var stored sql.NullString
-	err := db.QueryRow(
-		"SELECT last_synced_hash FROM files WHERE id = ?", fileID,
-	).Scan(&stored)
+// GetBaseHash retrieves the last digest the peers agreed on from the file's SQLite row. An empty
+// result means there is no recorded synchronization base.
+func GetBaseHash(metadataDatabaseHandle *sql.DB, trackedFileID string) (string, error) {
+	var storedDatabaseValue sql.NullString
+	currentOperationError := metadataDatabaseHandle.QueryRow(
+		"SELECT last_synced_hash FROM files WHERE id = ?", trackedFileID,
+	).Scan(&storedDatabaseValue)
 
-	// Treat an untracked file as having no established synchronization base.
+	// A missing row and a row with a NULL digest both represent a file without an agreed base.
+	// Other query errors still reach the caller.
 	switch {
-	case err == sql.ErrNoRows:
+	case currentOperationError == sql.ErrNoRows:
 		return "", nil
-	case err != nil:
-		return "", err
+	case currentOperationError != nil:
+		return "", currentOperationError
 	default:
-		return stored.String, nil
+		return storedDatabaseValue.String, nil
 	}
 }
 
 // Rabindra Neupane
-// SetBaseHash updates the agreed last_synced_hash for a file after a completed sync.
-func SetBaseHash(db *sql.DB, fileID string, agreedHash string) error {
-	// Save the whole-file digest that both peers most recently agreed on.
-	_, err := db.Exec(
+// SetBaseHash records the digest agreed upon during synchronization so the next transfer can
+// compare both revisions against it.
+func SetBaseHash(metadataDatabaseHandle *sql.DB, trackedFileID string, agreedFileDigest string) error {
+	// Store the digest of the complete file that both peers most recently agreed on.
+	_, statementExecutionError := metadataDatabaseHandle.Exec(
 		"UPDATE files SET last_synced_hash = ? WHERE id = ?",
-		agreedHash, fileID,
+		agreedFileDigest, trackedFileID,
 	)
-	return err
+	return statementExecutionError
 }
