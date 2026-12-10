@@ -52,7 +52,7 @@ export interface ToastOptions {
 
 
 /* Only one modal dialog is kept active at a time. */
-let dialogActiveDialog: HTMLDialogElement | null = null;
+let activeModalElement: HTMLDialogElement | null = null;
 
 
 /* Toasts share one container mounted into the document body. */
@@ -71,6 +71,7 @@ function ensureToastContainer(): HTMLDivElement {
         return dialogToastContainer;
     }
 
+    // Build the view before inserting it into the page.
     const currentViewContainer = document.createElement('div');
     currentViewContainer.className = 'fs-toast-container';
 
@@ -92,10 +93,10 @@ function ensureToastContainer(): HTMLDivElement {
 export function showToast(showToastOptions: ToastOptions): void {
     const currentViewContainer = ensureToastContainer();
 
-    const createElementToast = document.createElement('div');
-    createElementToast.className =
+    const notificationToastElement = document.createElement('div');
+    notificationToastElement.className =
         `fs-toast fs-toast-${showToastOptions.variant ?? 'info'}`;
-    createElementToast.setAttribute('role', 'status');
+    notificationToastElement.setAttribute('role', 'status');
 
 
     // Build the optional title and required notification message.
@@ -103,27 +104,32 @@ export function showToast(showToastOptions: ToastOptions): void {
     createElementBody.className = 'fs-toast-copy';
 
     if (showToastOptions.title) {
+        // Build the heading before inserting it into the page.
         const createElementHeading = document.createElement('strong');
         createElementHeading.className = 'fs-toast-title';
         createElementHeading.textContent = showToastOptions.title;
+        // Place the heading inside the body.
         createElementBody.appendChild(createElementHeading);
     }
 
-    const createElementMsg = document.createElement('span');
-    createElementMsg.className = 'fs-toast-message';
-    createElementMsg.textContent = showToastOptions.message;
-    createElementBody.appendChild(createElementMsg);
+    const notificationMessageElement = document.createElement('span');
+    notificationMessageElement.className = 'fs-toast-message';
+    // Display the new notification message text without interpreting it as markup.
+    notificationMessageElement.textContent = showToastOptions.message;
+    createElementBody.appendChild(notificationMessageElement);
 
 
     // Every toast includes a manual close control.
-    const dialogCloseBtn = document.createElement('button');
-    dialogCloseBtn.type = 'button';
-    dialogCloseBtn.className = 'fs-toast-close';
-    dialogCloseBtn.setAttribute(
+    const toastDismissButton = document.createElement('button');
+    toastDismissButton.type = 'button';
+    toastDismissButton.className = 'fs-toast-close';
+    // Set the aria label attribute needed by the toast dismiss button.
+    toastDismissButton.setAttribute(
         'aria-label',
         'Dismiss notification',
     );
-    dialogCloseBtn.textContent = '×';
+    // Display the new toast dismiss button text without interpreting it as markup.
+    toastDismissButton.textContent = '×';
 
 
     /*
@@ -131,19 +137,20 @@ export function showToast(showToastOptions: ToastOptions): void {
      * the dismissal instead of making the toast disappear instantly.
      */
     const showToastDismiss = () => {
-        createElementToast.classList.add('is-leaving');
+        notificationToastElement.classList.add('is-leaving');
 
         window.setTimeout(
-            () => createElementToast.remove(),
+            () => notificationToastElement.remove(),
             160,
         );
     };
 
-    dialogCloseBtn.addEventListener('click', showToastDismiss);
+    // Handle click events from the toast dismiss button.
+    toastDismissButton.addEventListener('click', showToastDismiss);
 
 
-    createElementToast.append(createElementBody, dialogCloseBtn);
-    currentViewContainer.appendChild(createElementToast);
+    notificationToastElement.append(createElementBody, toastDismissButton);
+    currentViewContainer.appendChild(notificationToastElement);
 
 
     /*
@@ -155,6 +162,7 @@ export function showToast(showToastOptions: ToastOptions): void {
         showToastOptions.durationMs ?? 4500;
 
     if (showToastDuration > 0) {
+        // Schedule the view update using the configured delay.
         window.setTimeout(
             showToastDismiss,
             showToastDuration,
@@ -181,16 +189,17 @@ function createDialogShell(
      * FileSync only allows one shared modal at a time. Remove an existing
      * dialog before constructing the next one.
      */
-    if (dialogActiveDialog) {
-        dialogActiveDialog.close();
-        dialogActiveDialog.remove();
-        dialogActiveDialog = null;
+    if (activeModalElement) {
+        activeModalElement.close();
+        activeModalElement.remove();
+        activeModalElement = null;
     }
 
 
-    const createElementDialog = document.createElement('dialog');
-    createElementDialog.className = 'fs-modal-dialog';
-    createElementDialog.setAttribute('aria-modal', 'true');
+    // Build the native dialog before inserting it into the page.
+    const nativeDialogElement = document.createElement('dialog');
+    nativeDialogElement.className = 'fs-modal-dialog';
+    nativeDialogElement.setAttribute('aria-modal', 'true');
 
 
     // Header contains a variant-specific icon and the supplied dialog title.
@@ -222,16 +231,18 @@ function createDialogShell(
                     { size: 18 },
                 );
 
+    // Place the dialog icon node inside the dialog icon wrap.
     dialogIconWrap.appendChild(dialogIconNode);
 
 
-    const dialogTitleEl = document.createElement('h3');
-    dialogTitleEl.className = 'fs-modal-title';
-    dialogTitleEl.textContent = dialogShellTitle;
+    const modalHeadingElement = document.createElement('h3');
+    modalHeadingElement.className = 'fs-modal-title';
+    // Display the new modal heading text without interpreting it as markup.
+    modalHeadingElement.textContent = dialogShellTitle;
 
     createElementHeader.append(
         dialogIconWrap,
-        dialogTitleEl,
+        modalHeadingElement,
     );
 
 
@@ -240,11 +251,13 @@ function createDialogShell(
     createElementBody.className = 'fs-modal-body';
 
     if (currentStatusMessage) {
-        const dialogMessageEl = document.createElement('p');
-        dialogMessageEl.className = 'fs-modal-message';
-        dialogMessageEl.textContent = currentStatusMessage;
+        // Build the modal message before inserting it into the page.
+        const modalMessageElement = document.createElement('p');
+        modalMessageElement.className = 'fs-modal-message';
+        modalMessageElement.textContent = currentStatusMessage;
 
-        createElementBody.appendChild(dialogMessageEl);
+        // Place the modal message inside the body.
+        createElementBody.appendChild(modalMessageElement);
     }
 
 
@@ -253,18 +266,19 @@ function createDialogShell(
     createElementFooter.className = 'fs-modal-footer';
 
 
-    createElementDialog.append(
+    nativeDialogElement.append(
         createElementHeader,
         createElementBody,
         createElementFooter,
     );
 
-    document.body.appendChild(createElementDialog);
+    // Place the native dialog inside the body.
+    document.body.appendChild(nativeDialogElement);
 
-    dialogActiveDialog = createElementDialog;
+    activeModalElement = nativeDialogElement;
 
     return {
-        dialog: createElementDialog,
+        dialog: nativeDialogElement,
         body: createElementBody,
         footer: createElementFooter,
     };
@@ -279,13 +293,13 @@ function createDialogShell(
 export function showConfirmDialog(
     confirmDialogOptions: ConfirmDialogOptions,
 ): Promise<boolean> {
-    const dialogPreviousFocus =
+    const previouslyFocusedElement =
         document.activeElement as HTMLElement | null;
 
     const confirmDialogVariant =
         confirmDialogOptions.variant ?? 'primary';
 
-    const { dialog: confirmDialogDialog, footer: confirmDialogFooter } =
+    const { dialog: confirmationModalElement, footer: confirmDialogFooter } =
         createDialogShell(
             confirmDialogOptions.title,
             confirmDialogOptions.message,
@@ -306,14 +320,15 @@ export function showConfirmDialog(
 
             confirmDialogSettled = true;
 
-            confirmDialogDialog.close();
-            confirmDialogDialog.remove();
+            confirmationModalElement.close();
+            confirmationModalElement.remove();
 
-            if (dialogActiveDialog === confirmDialogDialog) {
-                dialogActiveDialog = null;
+            if (activeModalElement === confirmationModalElement) {
+                activeModalElement = null;
             }
 
-            dialogPreviousFocus?.focus?.();
+            // Move keyboard focus to the previously focused.
+            previouslyFocusedElement?.focus?.();
 
             confirmDialogResolve(currentOperationResult);
         };
@@ -327,6 +342,7 @@ export function showConfirmDialog(
         dialogCancelBtn.className =
             'fs-modal-btn fs-modal-btn-cancel';
 
+        // Display the new dialog cancel button text without interpreting it as markup.
         dialogCancelBtn.textContent =
             confirmDialogOptions.cancelLabel ?? 'Cancel';
 
@@ -357,6 +373,7 @@ export function showConfirmDialog(
         );
 
 
+        // Place the dialog cancel button inside the confirm dialog footer.
         confirmDialogFooter.append(
             dialogCancelBtn,
             dialogConfirmBtn,
@@ -364,9 +381,10 @@ export function showConfirmDialog(
 
 
         // Escape behaves the same as selecting Cancel.
-        confirmDialogDialog.addEventListener(
+        confirmationModalElement.addEventListener(
             'cancel',
             currentBrowserEvent => {
+                // Handle this interaction in the workspace before the browser applies its default action.
                 currentBrowserEvent.preventDefault();
                 confirmDialogFinish(false);
             },
@@ -374,17 +392,17 @@ export function showConfirmDialog(
 
 
         // Clicking the native dialog backdrop also cancels the action.
-        confirmDialogDialog.addEventListener(
+        confirmationModalElement.addEventListener(
             'click',
             confirmDialogEvent => {
-                if (confirmDialogEvent.target === confirmDialogDialog) {
+                if (confirmDialogEvent.target === confirmationModalElement) {
                     confirmDialogFinish(false);
                 }
             },
         );
 
 
-        confirmDialogDialog.showModal();
+        confirmationModalElement.showModal();
 
 
         /*
@@ -394,6 +412,7 @@ export function showConfirmDialog(
         if (confirmDialogVariant === 'danger') {
             dialogCancelBtn.focus();
         } else {
+            // Move keyboard focus to the dialog confirm button.
             dialogConfirmBtn.focus();
         }
     });
@@ -407,10 +426,10 @@ export function showConfirmDialog(
 export function showAlertDialog(
     alertDialogOptions: AlertDialogOptions,
 ): Promise<void> {
-    const dialogPreviousFocus =
+    const previouslyFocusedElement =
         document.activeElement as HTMLElement | null;
 
-    const { dialog: alertDialogDialog, footer: alertDialogFooter } =
+    const { dialog: alertModalElement, footer: alertDialogFooter } =
         createDialogShell(
             alertDialogOptions.title,
             alertDialogOptions.message,
@@ -428,14 +447,15 @@ export function showAlertDialog(
 
             alertDialogSettled = true;
 
-            alertDialogDialog.close();
-            alertDialogDialog.remove();
+            alertModalElement.close();
+            alertModalElement.remove();
 
-            if (dialogActiveDialog === alertDialogDialog) {
-                dialogActiveDialog = null;
+            if (activeModalElement === alertModalElement) {
+                activeModalElement = null;
             }
 
-            dialogPreviousFocus?.focus?.();
+            // Move keyboard focus to the previously focused.
+            previouslyFocusedElement?.focus?.();
 
             alertDialogResolve();
         };
@@ -448,6 +468,7 @@ export function showAlertDialog(
         dialogOkBtn.className =
             'fs-modal-btn fs-modal-btn-primary';
 
+        // Display the new dialog ok button text without interpreting it as markup.
         dialogOkBtn.textContent =
             alertDialogOptions.buttonLabel ?? 'OK';
 
@@ -457,29 +478,32 @@ export function showAlertDialog(
         );
 
 
+        // Place the dialog ok button inside the alert dialog footer.
         alertDialogFooter.append(dialogOkBtn);
 
 
         // Escape and backdrop clicks both dismiss informational alerts.
-        alertDialogDialog.addEventListener(
+        alertModalElement.addEventListener(
             'cancel',
             currentBrowserEvent => {
+                // Handle this interaction in the workspace before the browser applies its default action.
                 currentBrowserEvent.preventDefault();
                 alertDialogFinish();
             },
         );
 
-        alertDialogDialog.addEventListener(
+        alertModalElement.addEventListener(
             'click',
             alertDialogEvent => {
-                if (alertDialogEvent.target === alertDialogDialog) {
+                if (alertDialogEvent.target === alertModalElement) {
                     alertDialogFinish();
                 }
             },
         );
 
 
-        alertDialogDialog.showModal();
+        alertModalElement.showModal();
+        // Move keyboard focus to the dialog ok button.
         dialogOkBtn.focus();
     });
 }
@@ -492,10 +516,10 @@ export function showAlertDialog(
 export function showPromptDialog(
     promptDialogOptions: PromptDialogOptions,
 ): Promise<string | null> {
-    const dialogPreviousFocus =
+    const previouslyFocusedElement =
         document.activeElement as HTMLElement | null;
 
-    const { dialog: promptDialogDialog, body: promptDialogBody, footer: promptDialogFooter } =
+    const { dialog: promptModalElement, body: promptDialogBody, footer: promptDialogFooter } =
         createDialogShell(
             promptDialogOptions.title,
             promptDialogOptions.message ?? '',
@@ -518,6 +542,7 @@ export function showPromptDialog(
 
     currentFormInput.autocomplete = 'off';
 
+    // Place the form input inside the prompt dialog body.
     promptDialogBody.appendChild(currentFormInput);
 
 
@@ -536,14 +561,15 @@ export function showPromptDialog(
 
             promptDialogSettled = true;
 
-            promptDialogDialog.close();
-            promptDialogDialog.remove();
+            promptModalElement.close();
+            promptModalElement.remove();
 
-            if (dialogActiveDialog === promptDialogDialog) {
-                dialogActiveDialog = null;
+            if (activeModalElement === promptModalElement) {
+                activeModalElement = null;
             }
 
-            dialogPreviousFocus?.focus?.();
+            // Move keyboard focus to the previously focused.
+            previouslyFocusedElement?.focus?.();
 
             promptDialogResolve(currentFieldValue);
         };
@@ -556,6 +582,7 @@ export function showPromptDialog(
         dialogCancelBtn.className =
             'fs-modal-btn fs-modal-btn-cancel';
 
+        // Display the new dialog cancel button text without interpreting it as markup.
         dialogCancelBtn.textContent =
             promptDialogOptions.cancelLabel ?? 'Cancel';
 
@@ -565,6 +592,7 @@ export function showPromptDialog(
         );
 
 
+        // Build the dialog confirm button before inserting it into the page.
         const dialogConfirmBtn =
             document.createElement('button');
 
@@ -572,6 +600,7 @@ export function showPromptDialog(
         dialogConfirmBtn.className =
             'fs-modal-btn fs-modal-btn-primary';
 
+        // Display the new dialog confirm button text without interpreting it as markup.
         dialogConfirmBtn.textContent =
             promptDialogOptions.confirmLabel ?? 'Save';
 
@@ -586,6 +615,7 @@ export function showPromptDialog(
             'keydown',
             currentBrowserEvent => {
                 if (currentBrowserEvent.key === 'Enter') {
+                    // Handle this interaction in the workspace before the browser applies its default action.
                     currentBrowserEvent.preventDefault();
                     promptDialogFinish(currentFormInput.value);
                 }
@@ -600,7 +630,7 @@ export function showPromptDialog(
 
 
         // Escape and backdrop clicks are treated as prompt cancellation.
-        promptDialogDialog.addEventListener(
+        promptModalElement.addEventListener(
             'cancel',
             promptDialogEvent => {
                 promptDialogEvent.preventDefault();
@@ -608,17 +638,18 @@ export function showPromptDialog(
             },
         );
 
-        promptDialogDialog.addEventListener(
+        // Handle click events from the prompt modal.
+        promptModalElement.addEventListener(
             'click',
             dialogEventValue => {
-                if (dialogEventValue.target === promptDialogDialog) {
+                if (dialogEventValue.target === promptModalElement) {
                     promptDialogFinish(null);
                 }
             },
         );
 
 
-        promptDialogDialog.showModal();
+        promptModalElement.showModal();
 
 
         // Focus and select the existing value so it can be replaced quickly.

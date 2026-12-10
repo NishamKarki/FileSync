@@ -550,15 +550,16 @@ const dashboardTabConfig: Record<DashboardTab, { tabID: string; panelID: string;
 // Switches between the Sync Workspace and Connections panels and updates tab accessibility state.
 function showDashboardTab(workspaceSelectedTab: DashboardTab) {
     // Update the visible panel and its corresponding tab together.
-    for (const [workspaceTabKey, workspaceConfigValue] of Object.entries(dashboardTabConfig) as [DashboardTab, typeof dashboardTabConfig[DashboardTab]][]) {
+    for (const [workspaceTabKey, workspaceTabConfiguration] of Object.entries(dashboardTabConfig) as [DashboardTab, typeof dashboardTabConfig[DashboardTab]][]) {
         // Check whether this tab is the one the user selected.
         const workspaceIsActive = workspaceTabKey === workspaceSelectedTab;
         // Find the navigation button to update its selected state.
-        const workspaceTabButton = document.getElementById(workspaceConfigValue.tabID);
+        const workspaceTabButton = document.getElementById(workspaceTabConfiguration.tabID);
         // Find the panel controlled by the navigation button.
-        const currentWorkspacePanel = document.getElementById(workspaceConfigValue.panelID);
+        const currentWorkspacePanel = document.getElementById(workspaceTabConfiguration.panelID);
         if (currentWorkspacePanel) currentWorkspacePanel.hidden = !workspaceIsActive;
         if (workspaceTabButton) {
+            // Reflect the tab state in the control’s styling.
             workspaceTabButton.classList.toggle('active-tab', workspaceIsActive);
             workspaceTabButton.setAttribute('aria-selected', String(workspaceIsActive));
         }
@@ -581,17 +582,20 @@ document.getElementById('open-connections-button')?.addEventListener('click', ()
 function openNodeSettings() {
     // Show the Connections view before locating its role selector.
     showDashboardTab('connections');
-    const workspaceRoleSelect = document.querySelector<HTMLSelectElement>('#node-role-select');
-    const workspaceRoleBar = workspaceRoleSelect?.closest<HTMLElement>('.role-selector-bar');
+    const nodeRoleSelectElement = document.querySelector<HTMLSelectElement>('#node-role-select');
+    const nodeRoleSelectorBar = nodeRoleSelectElement?.closest<HTMLElement>('.role-selector-bar');
+    // Schedule this update for the next browser frame.
     window.requestAnimationFrame(() => {
-        workspaceRoleBar?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        workspaceRoleBar?.classList.add('role-card-target');
-        workspaceRoleSelect?.focus({ preventScroll: true });
-        window.setTimeout(() => workspaceRoleBar?.classList.remove('role-card-target'), 1400);
+        nodeRoleSelectorBar?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        nodeRoleSelectorBar?.classList.add('role-card-target');
+        // Move keyboard focus to the node role select.
+        nodeRoleSelectElement?.focus({ preventScroll: true });
+        window.setTimeout(() => nodeRoleSelectorBar?.classList.remove('role-card-target'), 1400);
     });
 }
 
 localNodeCard?.addEventListener('click', openNodeSettings);
+// Handle keydown events from the local node card.
 localNodeCard?.addEventListener('keydown', (workspaceKeyEvent: KeyboardEvent) => {
     // Support keyboard activation for the shortcut card.
     if (workspaceKeyEvent.key !== 'Enter' && workspaceKeyEvent.key !== ' ') return;
@@ -625,15 +629,17 @@ sidebarResizeHandle?.addEventListener('pointerdown', workspacePointerEvent => {
     sidebarResizeHandle.setPointerCapture(workspacePointerEvent.pointerId);
     document.body.classList.add('is-resizing-sidebar');
     // Use the pointer position to update the sidebar width during the drag.
-    const workspaceResizeSidebar = (workspaceMoveEvent: PointerEvent) => setSidebarWidth(workspaceMoveEvent.clientX);
+    const handleSidebarPointerMove = (sidebarPointerMoveEvent: PointerEvent) => setSidebarWidth(sidebarPointerMoveEvent.clientX);
     // Release the resize listeners when the drag ends.
     const stopResizingSidebar = () => {
         document.body.classList.remove('is-resizing-sidebar');
-        sidebarResizeHandle.removeEventListener('pointermove', workspaceResizeSidebar);
+        sidebarResizeHandle.removeEventListener('pointermove', handleSidebarPointerMove);
+        // Release the pointerup listener on the sidebar resize handle.
         sidebarResizeHandle.removeEventListener('pointerup', stopResizingSidebar);
         sidebarResizeHandle.removeEventListener('pointercancel', stopResizingSidebar);
     };
-    sidebarResizeHandle.addEventListener('pointermove', workspaceResizeSidebar);
+    sidebarResizeHandle.addEventListener('pointermove', handleSidebarPointerMove);
+    // Handle pointerup events from the sidebar resize handle.
     sidebarResizeHandle.addEventListener('pointerup', stopResizingSidebar);
     sidebarResizeHandle.addEventListener('pointercancel', stopResizingSidebar);
 });
@@ -650,44 +656,54 @@ sidebarResizeHandle?.addEventListener('keydown', (workspaceKeyEvent: KeyboardEve
 // Rabindra Neupane
 // Scans the local network for a coordinator when the user clicks Find Coordinator.
 async function discoverLANCoordinator() {
+    // Prevent duplicate discovery requests while a LAN scan is already running.
     if (coordinatorSearchRunning) return;
     coordinatorSearchRunning = true;
     showsDiscoveryResults = true;
     selectedDeviceAddress = null;
 
-    const workspaceResultsEl = document.getElementById('coordinator-search-results');
-    if (workspaceResultsEl) workspaceResultsEl.textContent = 'Searching for coordinators...';
+    // Replace any previous coordinator results with a searching status.
+    const coordinatorSearchResultsElement = document.getElementById('coordinator-search-results');
+    if (coordinatorSearchResultsElement) coordinatorSearchResultsElement.textContent = 'Searching for coordinators...';
 
-    const workspaceTriggerBtn = document.querySelector<HTMLButtonElement>('#find-coordinator-button');
-    if (workspaceTriggerBtn) workspaceTriggerBtn.disabled = true;
+    const coordinatorDiscoveryButton = document.querySelector<HTMLButtonElement>('#find-coordinator-button');
+    if (coordinatorDiscoveryButton) coordinatorDiscoveryButton.disabled = true;
 
+    // Only apply scan results while the discovery view is active.
     try {
         const lanCoordinatorPeers = await DiscoverDevices();
         if (showsDiscoveryResults) {
+            // Clients can pair with coordinators from this result list.
             renderRegisteredDevices((lanCoordinatorPeers || []).filter(currentListItem => currentListItem.coordinator));
         }
     } catch (currentOperationError) {
-        if (showsDiscoveryResults && workspaceResultsEl) {
-            workspaceResultsEl.textContent = `Coordinator search failed: ${currentOperationError}`;
+        // Avoid sending an error to the discovery panel after the user leaves it.
+        if (showsDiscoveryResults && coordinatorSearchResultsElement) {
+            coordinatorSearchResultsElement.textContent = `Coordinator search failed: ${currentOperationError}`;
         }
     } finally {
+        // Let the user start a fresh scan after success or failure.
         coordinatorSearchRunning = false;
-        if (workspaceTriggerBtn) workspaceTriggerBtn.disabled = false;
+        if (coordinatorDiscoveryButton) coordinatorDiscoveryButton.disabled = false;
     }
 }
 document.getElementById('find-coordinator-button')?.addEventListener('click', () => { void discoverLANCoordinator(); });
 
+// Keep the selected destination separate from the local node’s registration.
 let selectedDeviceAddress: string | null = null;
 let selectedDeviceID: string | null = null;
 let showsDiscoveryResults = false;
 let coordinatorSearchRunning = false;
+// Guard overlapping status refreshes and track edits to the registration form.
 let registrationRefreshRunning = false;
 let registrationSettingsLoaded = false;
 let registrationSettingsEdited = false;
-let ownDeviceID = '';
-let ownDeviceName = '';
-let ownDeviceAddress = '';
+// Store the local node details independently of any peer selected for a transfer.
+let localNodeDeviceID = '';
+let localNodeDisplayName = '';
+let localNodeNetworkAddress = '';
 let isLocalCoordinator = false;
+// Keep the displayed pairing code and retry countdown tied to their expiry times.
 let pairingExpiresAt = 0;
 let activePairingCode = '';
 let pairingBlockedUntil = 0;
@@ -718,7 +734,7 @@ function selectSyncDestination(workspaceSelectedValue: string) {
     const destinationStatusElement = document.getElementById('sync-destination-status');
     if (workspaceSelectedValue === '__all__') {
         // Count all reachable peers except this device.
-        const onlinePeerCount = latestRegisteredDevices.filter(registeredPeerDevice => registeredPeerDevice.online && registeredPeerDevice.id !== ownDeviceID).length;
+        const onlinePeerCount = latestRegisteredDevices.filter(registeredPeerDevice => registeredPeerDevice.online && registeredPeerDevice.id !== localNodeDeviceID).length;
         selectedDeviceID = '__all__';
         selectedDeviceAddress = '__all__';
         if (destinationStatusElement) {
@@ -735,6 +751,7 @@ function selectSyncDestination(workspaceSelectedValue: string) {
     selectedDeviceAddress = workspaceSelectedDevice ? listedDeviceAddress(workspaceSelectedDevice) : null;
 
     if (destinationStatusElement) {
+        // Display the new destination status text without interpreting it as markup.
         destinationStatusElement.textContent = workspaceSelectedDevice
             ? `Selected: ${workspaceSelectedDevice.name || 'Unknown device'} (${selectedDeviceAddress})`
             : 'Choose an online destination.';
@@ -753,7 +770,7 @@ function renderSyncDestinations(syncDestinationsDevices: ListedDevice[]) {
     if (!destinationStatusElement) return;
 
     // Offer only reachable peers other than this device.
-    const workspaceOnlinePeers = syncDestinationsDevices.filter(registeredPeerDevice => registeredPeerDevice.online && registeredPeerDevice.id !== ownDeviceID);
+    const workspaceOnlinePeers = syncDestinationsDevices.filter(registeredPeerDevice => registeredPeerDevice.online && registeredPeerDevice.id !== localNodeDeviceID);
     // Keep the broadcast selection while at least one peer is online.
     if (selectedDeviceID === '__all__' && workspaceOnlinePeers.length > 0) {
         selectedDeviceAddress = '__all__';
@@ -778,6 +795,7 @@ function renderSyncDestinations(syncDestinationsDevices: ListedDevice[]) {
     destinationStatusElement.textContent = workspaceOnlinePeers.length > 0
         ? 'No destination selected.'
         : 'No other online devices are available.';
+    // Rebuild the destination choices from the current peer list.
     renderPeerPicker(syncDestinationsDevices);
     updateTransferActions();
 }
@@ -805,7 +823,7 @@ function renderPeerPicker(peerPickerDevices: ListedDevice[]) {
     if (!workspacePickerTrigger || !workspacePeerPopover) return;
 
     // Limit the picker to online destinations other than this device.
-    const workspaceOnlinePeers = peerPickerDevices.filter(registeredPeerDevice => registeredPeerDevice.online && registeredPeerDevice.id !== ownDeviceID);
+    const workspaceOnlinePeers = peerPickerDevices.filter(registeredPeerDevice => registeredPeerDevice.online && registeredPeerDevice.id !== localNodeDeviceID);
     // Match the selected ID to a peer that can still receive files.
     const workspaceChosenDevice = workspaceOnlinePeers.find(peerPickerDevice => peerPickerDevice.id === selectedDeviceID);
     // Describe the current target or prompt the user to pick one.
@@ -823,6 +841,7 @@ function renderPeerPicker(peerPickerDevices: ListedDevice[]) {
     const workspaceChevronSlot = document.createElement('span');
     workspaceChevronSlot.className = 'icon-slot-16 peer-picker-chevron';
     workspaceChevronSlot.appendChild(createLucideIcon(ChevronDown, { size: 15 }));
+    // Replace the previous workspace picker trigger contents as a single update.
     workspacePickerTrigger.replaceChildren(workspaceLabelSpan, workspaceChevronSlot);
     workspacePeerPopover.replaceChildren();
 
@@ -831,6 +850,7 @@ function renderPeerPicker(peerPickerDevices: ListedDevice[]) {
         const workspaceEmptyNotice = document.createElement('p');
         workspaceEmptyNotice.className = 'muted-text';
         workspaceEmptyNotice.textContent = 'No online peers are available.';
+        // Place the workspace empty notice inside the workspace peer popover.
         workspacePeerPopover.appendChild(workspaceEmptyNotice);
         return;
     }
@@ -840,6 +860,7 @@ function renderPeerPicker(peerPickerDevices: ListedDevice[]) {
         const allPeersOption = document.createElement('button');
         allPeersOption.type = 'button';
         allPeersOption.className = 'peer-option';
+        // Reflect the is selected state in the control’s styling.
         allPeersOption.classList.toggle('is-selected', selectedDeviceID === '__all__');
         allPeersOption.setAttribute('role', 'option');
         allPeersOption.setAttribute('aria-selected', String(selectedDeviceID === '__all__'));
@@ -855,11 +876,13 @@ function renderPeerPicker(peerPickerDevices: ListedDevice[]) {
         const workspaceOptionDescription = document.createElement('small');
         workspaceOptionDescription.textContent = 'Sync selected files to every connected device';
         workspaceOptionCopy.append(workspaceOptionTitle, workspaceOptionDescription);
+        // Place the workspace status dot inside the all peers option.
         allPeersOption.append(workspaceStatusDot, workspaceOptionCopy);
         allPeersOption.addEventListener('click', () => {
             selectSyncDestination(selectedDeviceID === '__all__' ? '' : '__all__');
             closePeerPopover();
         });
+        // Place the all peers option inside the workspace peer popover.
         workspacePeerPopover.appendChild(allPeersOption);
     }
 
@@ -869,6 +892,7 @@ function renderPeerPicker(peerPickerDevices: ListedDevice[]) {
         const workspacePeerOption = document.createElement('button');
         workspacePeerOption.type = 'button';
         workspacePeerOption.className = 'peer-option';
+        // Reflect the is selected state in the control’s styling.
         workspacePeerOption.classList.toggle('is-selected', workspacePeerDevice.id === selectedDeviceID);
         workspacePeerOption.setAttribute('role', 'option');
         workspacePeerOption.setAttribute('aria-selected', String(workspacePeerDevice.id === selectedDeviceID));
@@ -889,6 +913,7 @@ function renderPeerPicker(peerPickerDevices: ListedDevice[]) {
             selectSyncDestination(workspacePeerDevice.id === selectedDeviceID ? '' : workspacePeerDevice.id);
             closePeerPopover();
         });
+        // Place the workspace peer option inside the workspace peer popover.
         workspacePeerPopover.appendChild(workspacePeerOption);
     }
 }
@@ -967,10 +992,11 @@ function renderRegisteredDevices(registeredDevicesDevices: ListedDevice[]) {
     workspaceDevicesContainer.replaceChildren();
     // Hide this device and list online peers before offline ones.
     const workspacePeerDevices = registeredDevicesDevices
-        .filter(registeredPeerDevice => !ownDeviceID || registeredPeerDevice.id !== ownDeviceID)
+        .filter(registeredPeerDevice => !localNodeDeviceID || registeredPeerDevice.id !== localNodeDeviceID)
         .sort((workspaceFirstDevice, workspaceSecondDevice) => Number(workspaceSecondDevice.online) - Number(workspaceFirstDevice.online));
     if (workspacePeerDevices.length === 0) {
         if (!showsDiscoveryResults) renderSyncDestinations([]);
+        // Display the new workspace devices text without interpreting it as markup.
         workspaceDevicesContainer.textContent = showsDiscoveryResults ? 'No coordinator found. Start one on another computer or enter its address manually.' : 'No other registered devices yet.';
         if (!showsDiscoveryResults) observeDeviceList();
         return;
@@ -985,6 +1011,7 @@ function renderRegisteredDevices(registeredDevicesDevices: ListedDevice[]) {
             const workspaceDeviceButton = document.createElement('button');
             workspaceDeviceButton.type = 'button';
             workspaceDeviceButton.className = 'device';
+            // Update whether the workspace device button can accept input.
             workspaceDeviceButton.disabled = !workspacePeerDevice.online;
             if (registeredDevicesTooltip) workspaceDeviceButton.title = registeredDevicesTooltip;
             appendDetailRows(workspaceDeviceButton, [
@@ -992,16 +1019,19 @@ function renderRegisteredDevices(registeredDevicesDevices: ListedDevice[]) {
                 ['Address', workspaceDeviceAddress],
                 ['Status', 'Available — click to select']
             ]);
+            // Handle click events from the workspace device button.
             workspaceDeviceButton.addEventListener('click', () => {
-                const workspaceRoleSelect = document.querySelector<HTMLSelectElement>('#node-role-select');
+                const nodeRoleSelectElement = document.querySelector<HTMLSelectElement>('#node-role-select');
                 // Find the address field to fill with this discovery result.
                 const coordinatorAddressInput = document.querySelector<HTMLInputElement>('#coordinator-address');
-                if (!workspaceRoleSelect || !coordinatorAddressInput) return;
-                workspaceRoleSelect.value = 'client';
+                if (!nodeRoleSelectElement || !coordinatorAddressInput) return;
+                nodeRoleSelectElement.value = 'client';
+                // Update whether the coordinator address input can accept input.
                 coordinatorAddressInput.disabled = false;
                 coordinatorAddressInput.value = workspaceDeviceAddress;
                 clientFieldsOpen = true;
                 registrationSettingsEdited = true;
+                // Show the pairing actions available to the current device role.
                 updatePairingControls(false);
                 const pairingCodeField = document.querySelector<HTMLInputElement>('#pairing-code');
                 pairingCodeField?.focus();
@@ -1035,6 +1065,7 @@ function renderRegisteredDevices(registeredDevicesDevices: ListedDevice[]) {
             workspaceRemoveButton.type = 'button';
             workspaceRemoveButton.className = 'remove-device-button';
             workspaceRemoveButton.append(createLucideIcon(Trash2, { size: 13 }), document.createTextNode('Remove device'));
+            // Handle click events from the workspace remove button.
             workspaceRemoveButton.addEventListener('click', async () => {
                 const registeredDevicesConfirmed = await showConfirmDialog({
                     title: 'Remove Registered Device?',
@@ -1043,6 +1074,7 @@ function renderRegisteredDevices(registeredDevicesDevices: ListedDevice[]) {
                     variant: 'danger',
                 });
                 if (!registeredDevicesConfirmed) return;
+                // Update whether the workspace remove button can accept input.
                 workspaceRemoveButton.disabled = true;
                 try {
                     await RemoveRegisteredDevice(workspacePeerDevice.id);
@@ -1050,9 +1082,11 @@ function renderRegisteredDevices(registeredDevicesDevices: ListedDevice[]) {
                         selectedDeviceID = null;
                         selectedDeviceAddress = null;
                     }
+                    // Reload status from the backend so the view reflects the current connection.
                     await refreshRegistrationStatus();
                 } catch (workspaceRemovalError) {
                     showToast({ title: 'Cannot remove device', message: String(workspaceRemovalError), variant: 'error' });
+                    // Update whether the workspace remove button can accept input.
                     workspaceRemoveButton.disabled = false;
                 }
             });
@@ -1073,6 +1107,7 @@ function renderRegisteredDevices(registeredDevicesDevices: ListedDevice[]) {
 function appendDetailRows(currentViewContainer: HTMLElement, detailRowsPairs: string[][]) {
     currentViewContainer.replaceChildren();
     for (const [currentLookupKey, detailRowsVal] of detailRowsPairs) {
+        // Build the line before inserting it into the page.
         const createElementLine = document.createElement('div');
         createElementLine.className = 'registration-detail-row';
 
@@ -1084,6 +1119,7 @@ function appendDetailRows(currentViewContainer: HTMLElement, detailRowsPairs: st
         workspaceValEl.className = 'registration-detail-value';
         workspaceValEl.textContent = detailRowsVal;
 
+        // Place the workspace key inside the line.
         createElementLine.append(workspaceKeyEl, workspaceValEl);
         currentViewContainer.appendChild(createElementLine);
     }
@@ -1165,6 +1201,7 @@ function updateConnectionNavigation(workspaceRegistrationStatus: Awaited<ReturnT
     }
 
     if (!registrationTabInitialized) {
+        // Switch to the workspace panel that owns the next interaction.
         showDashboardTab(workspaceRegistrationStatus.registered ? 'sync' : 'connections');
         registrationTabInitialized = true;
     }
@@ -1176,6 +1213,7 @@ function renderRegistrationStatus(
     workspaceRegistrationContainer: HTMLElement,
     workspaceRegistrationStatus: Awaited<ReturnType<typeof GetRegistrationStatus>>
 ) {
+    // Reflect the current registration state in the Connections tab.
     updateConnectionNavigation(workspaceRegistrationStatus);
 
     // Track pairing attempts and retry deadlines from the backend response.
@@ -1186,6 +1224,7 @@ function renderRegistrationStatus(
     registrationRetryUntil = !workspaceRegistrationStatus.registered && workspaceRegistrationStatus.retryInSeconds > 0
         ? Date.now() + workspaceRegistrationStatus.retryInSeconds * 1000
         : 0;
+    // Keep the remaining lockout visible while pairing is unavailable.
     renderPairingLockout();
 
     // Map registration states to readable status messages.
@@ -1257,6 +1296,7 @@ function renderRegistrationStatus(
             const workspaceTechnicalError = document.createElement('pre');
             workspaceTechnicalError.textContent = workspaceRegistrationStatus.lastError;
             workspaceTechnicalDetails.append(workspaceSummaryLabel, workspaceTechnicalError);
+            // Place the workspace retry message inside the connection help.
             connectionHelpContainer.append(workspaceRetryMessage, workspaceTechnicalDetails);
             renderRetryCountdown();
         }
@@ -1296,6 +1336,7 @@ async function refreshRegistrationStatus() {
         const fileListStatus = document.getElementById('file-list-status');
         if (fileListStatus) fileListStatus.textContent = '0 files in Synced Files';
         renderPeerPicker([]);
+        // Recalculate the available transfer actions from the current state.
         updateTransferActions();
         return;
     }
@@ -1306,9 +1347,9 @@ async function refreshRegistrationStatus() {
     try {
         // Read the device role, identity, and registration from Go.
         const workspaceRegistrationStatus = await GetRegistrationStatus();
-        ownDeviceID = workspaceRegistrationStatus.deviceId;
-        ownDeviceName = workspaceRegistrationStatus.deviceName;
-        ownDeviceAddress = workspaceRegistrationStatus.localAddress;
+        localNodeDeviceID = workspaceRegistrationStatus.deviceId;
+        localNodeDisplayName = workspaceRegistrationStatus.deviceName;
+        localNodeNetworkAddress = workspaceRegistrationStatus.localAddress;
         isLocalCoordinator = workspaceRegistrationStatus.coordinator;
         isRegistryReady = workspaceRegistrationStatus.registered;
         latestRegistrationState = workspaceRegistrationStatus.state || 'not-configured';
@@ -1347,32 +1388,36 @@ async function refreshRegistrationStatus() {
         if (sidebarDeviceAddress) sidebarDeviceAddress.textContent = workspaceRegistrationStatus.localAddress || 'Address unavailable';
         if (sidebarRoleBadge) sidebarRoleBadge.textContent = workspaceRegistrationStatus.coordinator ? 'Coordinator' : 'Client';
         if (workspaceConnectionDot) {
+            // Reflect the status online state in the control’s styling.
             workspaceConnectionDot.classList.toggle('status-online', workspaceRegistrationStatus.registered);
             workspaceConnectionDot.classList.toggle('status-attention', !workspaceRegistrationStatus.registered && workspaceRegistrationStatus.configured);
         }
 
-        const workspaceRoleSelect = document.querySelector<HTMLSelectElement>('#node-role-select');
+        const nodeRoleSelectElement = document.querySelector<HTMLSelectElement>('#node-role-select');
         // Find the address field used for the client role.
         const coordinatorAddressInput = document.querySelector<HTMLInputElement>('#coordinator-address');
-        if (!registrationSettingsLoaded && !registrationSettingsEdited && workspaceRoleSelect && coordinatorAddressInput) {
+        if (!registrationSettingsLoaded && !registrationSettingsEdited && nodeRoleSelectElement && coordinatorAddressInput) {
             const hasOrRole = workspaceRegistrationStatus.coordinator
                 || workspaceRegistrationStatus.configured
                 || workspaceRegistrationStatus.registered
                 || (workspaceRegistrationStatus.state && workspaceRegistrationStatus.state !== 'not-configured');
-            workspaceRoleSelect.value = hasOrRole
+            nodeRoleSelectElement.value = hasOrRole
                 ? (workspaceRegistrationStatus.coordinator ? 'coordinator' : 'client')
                 : '';
             coordinatorAddressInput.value = '';
+            // Update whether the coordinator address input can accept input.
             coordinatorAddressInput.disabled = workspaceRegistrationStatus.coordinator;
         }
         // Keep the pending role visible while the user edits connection settings.
-        const selectedRoleValue = workspaceRoleSelect?.value || '';
+        const selectedRoleValue = nodeRoleSelectElement?.value || '';
         const displayedCoordinatorMode = registrationSettingsEdited
             ? (selectedRoleValue === 'coordinator')
             : (selectedRoleValue === 'coordinator' || workspaceRegistrationStatus.coordinator);
+        // Show the pairing actions available to the current device role.
         updatePairingControls(displayedCoordinatorMode);
         registrationSettingsLoaded = true;
         if (registrationStatusLabel) {
+            // Render the registration status using the current state.
             renderRegistrationStatus(registrationStatusLabel, workspaceRegistrationStatus);
             showPendingRole(displayedCoordinatorMode);
         }
@@ -1411,6 +1456,7 @@ async function refreshRegistrationStatus() {
                 observeDeviceList();
             }
         }
+        // Recalculate the available transfer actions from the current state.
         updateTransferActions();
     } finally {
         registrationRefreshRunning = false;
@@ -1445,6 +1491,7 @@ function renderPairingLockout() {
 
     if (pairingCodeInput) pairingCodeInput.disabled = workspacePairingBlocked;
     if (saveCoordinatorButton) saveCoordinatorButton.disabled = workspacePairingBlocked;
+    // Update the visibility of the workspace lockout banner for the current view.
     workspaceLockoutBanner.hidden = !workspacePairingBlocked;
 
     if (workspacePairingBlocked) {
@@ -1464,6 +1511,7 @@ function renderPairingLockout() {
     }
 
     if (pairingBlockedUntil > 0 && workspaceRemainingSeconds === 0) pairingBlockedUntil = 0;
+    // Replace the previous workspace lockout banner contents as a single update.
     workspaceLockoutBanner.replaceChildren();
 }
 
@@ -1497,6 +1545,7 @@ function showConnectionHelp(workspaceConnectionError: unknown) {
     const workspaceTechnicalError = document.createElement('pre');
     workspaceTechnicalError.textContent = String(workspaceConnectionError ?? 'No additional details.');
     workspaceTechnicalDetails.append(workspaceSummaryLabel, workspaceTechnicalError);
+    // Place the workspace technical details inside the connection help.
     connectionHelpContainer.append(workspaceTechnicalDetails);
 }
 
@@ -1509,14 +1558,15 @@ function showPendingRole(workspaceIsCoordinator: boolean) {
         if (registrationStatusContainer) {
             appendDetailRows(registrationStatusContainer, [
                 ['Role', 'Not selected'],
-                ['Device name', ownDeviceName || 'Unknown device'],
+                ['Device name', localNodeDisplayName || 'Unknown device'],
                 ['Coordinator', 'Not selected'],
                 ['Status', 'Select a role to continue'],
-                ['Device ID', ownDeviceID || 'Not assigned']
+                ['Device ID', localNodeDeviceID || 'Not assigned']
             ]);
         }
         return;
     }
+    // Keep the saved settings when the form has no edits.
     if (!registrationSettingsEdited) return;
     if (!registrationStatusContainer) return;
 
@@ -1528,10 +1578,10 @@ function showPendingRole(workspaceIsCoordinator: boolean) {
         : 'Not connected — enter the pairing code and click Connect';
     appendDetailRows(registrationStatusContainer, [
         ['Role', workspaceSelectedRole],
-        ['Device name', ownDeviceName || 'Unknown device'],
-        ['Coordinator', workspaceIsCoordinator ? (ownDeviceAddress || 'Not started') : (coordinatorAddressInput?.value.trim() || 'Not selected')],
+        ['Device name', localNodeDisplayName || 'Unknown device'],
+        ['Coordinator', workspaceIsCoordinator ? (localNodeNetworkAddress || 'Not started') : (coordinatorAddressInput?.value.trim() || 'Not selected')],
         ['Status', workspacePendingStatus],
-        ['Device ID', ownDeviceID || 'Not assigned']
+        ['Device ID', localNodeDeviceID || 'Not assigned']
     ]);
 }
 
@@ -1542,21 +1592,25 @@ function updatePairingControls(workspaceIsCoordinator: boolean) {
     const workspaceSelectedRole = nodeRoleSelect?.value ?? '';
     const workspaceRoleChosen = workspaceSelectedRole === 'client' || workspaceSelectedRole === 'coordinator';
     const workspaceClientControls = document.getElementById('client-connection-controls');
+    // Resolve the client pairing fields before updating its view.
     const clientPairingFields = document.getElementById('client-pairing-fields');
     const toggleManualButton = document.getElementById('toggle-manual-coordinator-button');
     const returnFindButton = document.getElementById('change-coordinator-button');
+    // Resolve the client connected panel before updating its view.
     const clientConnectedPanel = document.getElementById('client-connected-panel');
     const clientConnectedTitle = document.getElementById('client-connected-title');
     const clientConnectedSubtitle = document.getElementById('client-connected-subtitle');
+    // Resolve the client connected details before updating its view.
     const clientConnectedDetails = document.getElementById('client-connected-details');
     const workspaceDisconnectButton = document.querySelector<HTMLButtonElement>('#disconnect-coordinator-button');
     const workspaceReconnectButton = document.querySelector<HTMLButtonElement>('#reconnect-coordinator-button');
+    // Resolve the coordinator start card before updating its view.
     const coordinatorStartCard = document.getElementById('coordinator-start-card');
     // Find the controls for pairing clients with this coordinator.
     const workspaceCoordinatorControls = document.getElementById('coordinator-pairing-controls');
     // Show pairing controls only when the coordinator role is already running.
     const workspaceCoordinatorStarted = workspaceRoleChosen && workspaceIsCoordinator && isLocalCoordinator && !registrationSettingsEdited;
-    const clientSavedIdentity = Boolean(ownDeviceID) && Boolean(latestCoordinatorAddress);
+    const clientSavedIdentity = Boolean(localNodeDeviceID) && Boolean(latestCoordinatorAddress);
     const clientConnectedView = workspaceRoleChosen && !workspaceIsCoordinator && !registrationSettingsEdited && (
         latestRegistrationState === 'registered'
         || latestRegistrationState === 'disconnected'
@@ -1572,6 +1626,7 @@ function updatePairingControls(workspaceIsCoordinator: boolean) {
         || ['pairing-required', 'registering', 'reconnecting'].includes(latestRegistrationState)
     );
 
+    // Resolve the workspace setup column before updating its view.
     const workspaceSetupColumn = document.querySelector<HTMLElement>('.setup-column');
     const workspaceConnectionSummary = document.querySelector<HTMLElement>('.connection-summary');
     const registeredDevicesSection = document.querySelector<HTMLElement>('.registered-devices-section');
@@ -1579,6 +1634,7 @@ function updatePairingControls(workspaceIsCoordinator: boolean) {
     if (workspaceConnectionSummary) workspaceConnectionSummary.hidden = !workspaceRoleChosen;
     if (registeredDevicesSection) registeredDevicesSection.hidden = !workspaceRoleChosen;
     if (workspaceClientControls) workspaceClientControls.hidden = !workspaceRoleChosen || workspaceIsCoordinator || clientConnectedView;
+    // Resolve the find coordinator button before updating its view.
     const findCoordinatorButton = document.getElementById('find-coordinator-button');
     const coordinatorSearchResults = document.getElementById('coordinator-search-results');
     if (findCoordinatorButton) findCoordinatorButton.hidden = showPairingFields;
@@ -1589,12 +1645,14 @@ function updatePairingControls(workspaceIsCoordinator: boolean) {
     if (clientConnectedPanel) clientConnectedPanel.hidden = !clientConnectedView;
     if (coordinatorStartCard) coordinatorStartCard.hidden = !workspaceRoleChosen || !workspaceIsCoordinator || workspaceCoordinatorStarted;
     if (workspaceCoordinatorControls) workspaceCoordinatorControls.hidden = !workspaceCoordinatorStarted;
+    // Resolve the start address preview before updating its view.
     const startAddrPreview = document.getElementById('coordinator-address-preview');
-    if (startAddrPreview) startAddrPreview.textContent = ownDeviceAddress || 'Detecting...';
+    if (startAddrPreview) startAddrPreview.textContent = localNodeNetworkAddress || 'Detecting...';
     const customNameInput = document.querySelector<HTMLInputElement>('#coordinator-custom-name');
     if (customNameInput && document.activeElement !== customNameInput && !customNameInput.dataset.userEdited) {
-        customNameInput.value = ownDeviceName || '';
+        customNameInput.value = localNodeDisplayName || '';
     }
+    // Resolve the workspace start discoverable before updating its view.
     const workspaceStartDiscoverable = document.querySelector<HTMLInputElement>('#coordinator-discoverable');
     if (workspaceStartDiscoverable && !workspaceStartDiscoverable.dataset.userEdited) workspaceStartDiscoverable.checked = workspaceLatestDiscoverable;
     const clientLockedCoordinator = !isLocalCoordinator && (isRegistryReady || latestRegistrationState === 'registered');
@@ -1602,6 +1660,7 @@ function updatePairingControls(workspaceIsCoordinator: boolean) {
     const workspaceRoleLocked = clientLockedCoordinator || coordinatorLockedSession;
     if (nodeRoleSelect) {
         nodeRoleSelect.value = workspaceRoleChosen ? (workspaceIsCoordinator ? 'coordinator' : 'client') : '';
+        // Update whether the node role select can accept input.
         nodeRoleSelect.disabled = workspaceRoleLocked;
         const workspaceCoordOpt = nodeRoleSelect.querySelector<HTMLOptionElement>('option[value="coordinator"]');
         if (workspaceCoordOpt) workspaceCoordOpt.disabled = clientLockedCoordinator;
@@ -1611,6 +1670,7 @@ function updatePairingControls(workspaceIsCoordinator: boolean) {
                 ? 'End Coordinator Session before switching roles.'
                 : '';
     }
+    // Resolve the workspace role hint before updating its view.
     const workspaceRoleHint = document.getElementById('node-role-hint');
     if (workspaceRoleHint) {
         workspaceRoleHint.textContent = !workspaceRoleChosen
@@ -1623,14 +1683,17 @@ function updatePairingControls(workspaceIsCoordinator: boolean) {
                         ? 'Manages device registry, pairing window, and chunk inventory.'
                         : 'Pairs with a coordinator using mutual TLS certificates.';
     }
-    const workspaceRoleBar = document.getElementById('role-selector-bar');
-    if (workspaceRoleBar) {
-        workspaceRoleBar.classList.toggle('is-coordinator', workspaceRoleChosen && workspaceIsCoordinator);
-        workspaceRoleBar.classList.toggle('is-client', workspaceRoleChosen && !workspaceIsCoordinator);
-        workspaceRoleBar.classList.toggle('is-locked', workspaceRoleLocked);
+    // Resolve the node role selector bar before updating its view.
+    const nodeRoleSelectorBar = document.getElementById('role-selector-bar');
+    if (nodeRoleSelectorBar) {
+        nodeRoleSelectorBar.classList.toggle('is-coordinator', workspaceRoleChosen && workspaceIsCoordinator);
+        // Reflect the is client state in the control’s styling.
+        nodeRoleSelectorBar.classList.toggle('is-client', workspaceRoleChosen && !workspaceIsCoordinator);
+        nodeRoleSelectorBar.classList.toggle('is-locked', workspaceRoleLocked);
     }
     const workspaceRoleBadge = document.getElementById('node-role-badge');
     if (workspaceRoleBadge) {
+        // Reflect the is coordinator state in the control’s styling.
         workspaceRoleBadge.classList.toggle('is-coordinator', workspaceRoleChosen && workspaceIsCoordinator);
         workspaceRoleBadge.classList.toggle('is-client', workspaceRoleChosen && !workspaceIsCoordinator);
         workspaceRoleBadge.textContent = !workspaceRoleChosen
@@ -1650,6 +1713,7 @@ function updatePairingControls(workspaceIsCoordinator: boolean) {
         const isReconnectFailed = latestRegistrationState === 'reconnect-failed';
         const workspaceIsReconnecting = latestRegistrationState === 'registering' || latestRegistrationState === 'reconnecting';
         if (clientConnectedTitle) {
+            // Display the new client connected title text without interpreting it as markup.
             clientConnectedTitle.textContent = workspaceIsDisconnected
                 ? 'Disconnected from coordinator'
                 : isReconnectFailed
@@ -1659,6 +1723,7 @@ function updatePairingControls(workspaceIsCoordinator: boolean) {
                         : 'Connected to coordinator';
         }
         if (clientConnectedSubtitle) {
+            // Display the new client connected subtitle text without interpreting it as markup.
             clientConnectedSubtitle.textContent = workspaceIsDisconnected
                 ? 'Connection is paused. Saved registration data is intact so you can reconnect anytime.'
                 : isReconnectFailed
@@ -1670,28 +1735,33 @@ function updatePairingControls(workspaceIsCoordinator: boolean) {
         if (clientConnectedDetails) {
             appendDetailRows(clientConnectedDetails, [
                 ['Coordinator', latestCoordinatorAddress || 'Unknown'],
-                ['Device ID', ownDeviceID || 'Assigned'],
+                ['Device ID', localNodeDeviceID || 'Assigned'],
                 ['Status', workspaceIsDisconnected ? 'Disconnected (saved)' : isReconnectFailed ? 'Reconnecting failed' : workspaceIsReconnecting ? 'Reconnecting...' : 'Connected (mTLS)'],
             ]);
         }
         if (workspaceDisconnectButton) {
+            // Update the visibility of the workspace disconnect button for the current view.
             workspaceDisconnectButton.hidden = workspaceIsDisconnected || isReconnectFailed;
             workspaceDisconnectButton.disabled = workspaceIsReconnecting;
         }
         if (workspaceReconnectButton) {
+            // Update the visibility of the workspace reconnect button for the current view.
             workspaceReconnectButton.hidden = !(workspaceIsDisconnected || isReconnectFailed);
             workspaceReconnectButton.disabled = workspaceIsReconnecting;
         }
     }
 
     if (saveCoordinatorButton) {
+        // Display the new save coordinator button text without interpreting it as markup.
         saveCoordinatorButton.textContent = workspaceIsCoordinator ? 'Start Coordinator' : 'Connect';
         saveCoordinatorButton.hidden = workspaceIsCoordinator ? (!workspaceRoleChosen || workspaceCoordinatorStarted) : (!workspaceRoleChosen || !showPairingFields || clientConnectedView);
         if (workspaceIsCoordinator && coordinatorStartCard && saveCoordinatorButton.parentElement !== coordinatorStartCard) {
+            // Place the save coordinator button inside the coordinator start card.
             coordinatorStartCard.append(saveCoordinatorButton);
         } else if (!workspaceIsCoordinator) {
             const workspacePairingActions = document.querySelector('.client-pairing-actions');
             if (workspacePairingActions && saveCoordinatorButton.parentElement !== workspacePairingActions) {
+                // Place the save coordinator button inside the workspace pairing actions.
                 workspacePairingActions.prepend(saveCoordinatorButton);
             }
         }
@@ -1709,6 +1779,7 @@ function renderPairingCountdown() {
     const stopPairingButton = document.querySelector<HTMLButtonElement>('#stop-pairing-button');
     if (!pairingCodeDisplay || !workspacePairingCountdown || !activePairingCode || pairingExpiresAt <= 0) {
         if (stopPairingButton) {
+            // Apply the is hidden slot style for this state.
             stopPairingButton.classList.add('is-hidden-slot');
             stopPairingButton.disabled = true;
         }
@@ -1725,11 +1796,13 @@ function renderPairingCountdown() {
         pairingExpiresAt = 0;
         if (stopPairingButton) {
             stopPairingButton.classList.add('is-hidden-slot');
+            // Update whether the stop pairing button can accept input.
             stopPairingButton.disabled = true;
         }
         return;
     }
     if (stopPairingButton) {
+        // Clear the is hidden slot style when the state ends.
         stopPairingButton.classList.remove('is-hidden-slot');
         stopPairingButton.disabled = false;
     }
@@ -1750,15 +1823,18 @@ async function refreshPairingStatus() {
     const workspacePairingCountdown = document.getElementById('pairing-countdown');
     if (!pairingCodeDisplay || !workspacePairingCountdown) return;
     const stopPairingButton = document.querySelector<HTMLButtonElement>('#stop-pairing-button');
+    // Report failure through this view’s status text.
     try {
         // Ask the coordinator service whether its pairing window is open.
         const workspacePairingStatus = await GetCoordinatorPairingStatus();
         if (!workspacePairingStatus.active) {
             activePairingCode = '';
             pairingExpiresAt = 0;
+            // Display the new pairing code display text without interpreting it as markup.
             pairingCodeDisplay.textContent = 'Pairing closed';
             workspacePairingCountdown.textContent = 'Create a code when the client is ready.';
             if (stopPairingButton) {
+                // Apply the is hidden slot style for this state.
                 stopPairingButton.classList.add('is-hidden-slot');
                 stopPairingButton.disabled = true;
             }
@@ -1766,13 +1842,16 @@ async function refreshPairingStatus() {
         }
         activePairingCode = workspacePairingStatus.code ?? '';
         pairingExpiresAt = workspacePairingStatus.expiresAt ? new Date(workspacePairingStatus.expiresAt).getTime() : 0;
+        // Display how much time remains on the active pairing code.
         renderPairingCountdown();
     } catch (pairingStatusError) {
         if (stopPairingButton) {
+            // Apply the is hidden slot style for this state.
             stopPairingButton.classList.add('is-hidden-slot');
             stopPairingButton.disabled = true;
         }
         pairingCodeDisplay.textContent = 'Pairing unavailable';
+        // Display the new workspace pairing countdown text without interpreting it as markup.
         workspacePairingCountdown.textContent = friendlyConnectionError(pairingStatusError);
     }
 }
@@ -1791,6 +1870,7 @@ async function switchClientRole() {
         await refreshRegistrationStatus();
     } catch (roleChangeError) {
         if (nodeRoleSelect) nodeRoleSelect.value = 'coordinator';
+        // Show the pairing actions available to the current device role.
         updatePairingControls(true);
         // Find the status card for feedback about the saved role.
         const registrationStatusLabel = document.getElementById('registration-status');
@@ -1811,6 +1891,7 @@ nodeRoleSelect?.addEventListener('change', () => {
     if (!workspaceSelectedText) {
         registrationSettingsEdited = false;
         updatePairingControls(false);
+        // Reload status from the backend so the view reflects the current connection.
         void refreshRegistrationStatus();
         return;
     }
@@ -1821,6 +1902,7 @@ nodeRoleSelect?.addEventListener('change', () => {
     }
     registrationSettingsEdited = true;
     if (!workspaceWantsCoordinator && coordinatorAddressInput) coordinatorAddressInput.value = '';
+    // Show the pairing actions available to the current device role.
     updatePairingControls(workspaceWantsCoordinator);
     if (!workspaceWantsCoordinator) void switchClientRole();
 });
@@ -1828,10 +1910,12 @@ coordinatorAddressInput?.addEventListener('input', () => {
     registrationSettingsEdited = true;
     showPendingRole(false);
 });
+// Handle input events from the pairing code input.
 pairingCodeInput?.addEventListener('input', () => {
     pairingCodeInput.value = pairingCodeInput.value.replace(/\D/g, '').slice(0, 6);
     registrationSettingsEdited = true;
 });
+// Handle keydown events from the pairing code input.
 pairingCodeInput?.addEventListener('keydown', currentBrowserEvent => {
     if (currentBrowserEvent.key === 'Enter' && saveCoordinatorButton && !saveCoordinatorButton.disabled && !saveCoordinatorButton.hidden) {
         currentBrowserEvent.preventDefault();
@@ -1841,11 +1925,13 @@ pairingCodeInput?.addEventListener('keydown', currentBrowserEvent => {
 document.getElementById('toggle-manual-coordinator-button')?.addEventListener('click', () => {
     showsDiscoveryResults = false;
     coordinatorSearchRunning = false;
-    const workspaceResultsEl = document.getElementById('coordinator-search-results');
-    if (workspaceResultsEl) workspaceResultsEl.replaceChildren();
+    // Resolve the coordinator search results before updating its view.
+    const coordinatorSearchResultsElement = document.getElementById('coordinator-search-results');
+    if (coordinatorSearchResultsElement) coordinatorSearchResultsElement.replaceChildren();
     const workspaceFindBtn = document.querySelector<HTMLButtonElement>('#find-coordinator-button');
     if (workspaceFindBtn) workspaceFindBtn.disabled = false;
     clientFieldsOpen = true;
+    // Show the pairing actions available to the current device role.
     updatePairingControls(false);
     coordinatorAddressInput?.focus();
 });
@@ -1857,11 +1943,13 @@ document.getElementById('change-coordinator-button')?.addEventListener('click', 
     updatePairingControls(false);
 });
 document.getElementById('disconnect-coordinator-button')?.addEventListener('click', async () => {
+    // Resolve the button before updating its view.
     const querySelectorBtn = document.querySelector<HTMLButtonElement>('#disconnect-coordinator-button');
     if (querySelectorBtn) querySelectorBtn.disabled = true;
     try {
         await DisconnectCoordinator();
         registrationSettingsEdited = false;
+        // Reload status from the backend so the view reflects the current connection.
         await refreshRegistrationStatus();
     } catch (workspaceDisconnectError) {
         showConnectionHelp(workspaceDisconnectError);
@@ -1870,11 +1958,13 @@ document.getElementById('disconnect-coordinator-button')?.addEventListener('clic
     }
 });
 document.getElementById('reconnect-coordinator-button')?.addEventListener('click', async () => {
+    // Resolve the button before updating its view.
     const querySelectorBtn = document.querySelector<HTMLButtonElement>('#reconnect-coordinator-button');
     if (querySelectorBtn) querySelectorBtn.disabled = true;
     try {
         await ReconnectCoordinator();
         registrationSettingsEdited = false;
+        // Reload status from the backend so the view reflects the current connection.
         await refreshRegistrationStatus();
     } catch (workspaceReconnectError) {
         showConnectionHelp(workspaceReconnectError);
@@ -1885,10 +1975,12 @@ document.getElementById('reconnect-coordinator-button')?.addEventListener('click
 document.getElementById('connected-change-coordinator-button')?.addEventListener('click', async () => {
     const workspaceConfirmedValue = await showConfirmDialog({
         title: 'Switch Coordinator?',
+        // Keep the user-visible message with its corresponding state.
         message: 'Clear your current coordinator pairing so you can choose a new one?',
         confirmLabel: 'Switch',
         variant: 'danger',
     });
+    // Treat cancellation as a no-op for this action.
     if (!workspaceConfirmedValue) return;
     const querySelectorBtn = document.querySelector<HTMLButtonElement>('#connected-change-coordinator-button');
     if (querySelectorBtn) querySelectorBtn.disabled = true;
@@ -1898,6 +1990,7 @@ document.getElementById('connected-change-coordinator-button')?.addEventListener
         registrationSettingsEdited = false;
         if (coordinatorAddressInput) coordinatorAddressInput.value = '';
         if (pairingCodeInput) pairingCodeInput.value = '';
+        // Reload status from the backend so the view reflects the current connection.
         await refreshRegistrationStatus();
     } catch (workspaceChangeError) {
         showConnectionHelp(workspaceChangeError);
@@ -1908,10 +2001,12 @@ document.getElementById('connected-change-coordinator-button')?.addEventListener
 document.getElementById('forget-registration-button')?.addEventListener('click', async () => {
     const workspaceConfirmedValue = await showConfirmDialog({
         title: 'Forget Registration Data?',
+        // Keep the user-visible message with its corresponding state.
         message: 'Delete saved coordinator registration and certificates? You will need a new pairing code to reconnect.',
         confirmLabel: 'Forget',
         variant: 'danger',
     });
+    // Treat cancellation as a no-op for this action.
     if (!workspaceConfirmedValue) return;
     const querySelectorBtn = document.querySelector<HTMLButtonElement>('#forget-registration-button');
     if (querySelectorBtn) querySelectorBtn.disabled = true;
@@ -1921,6 +2016,7 @@ document.getElementById('forget-registration-button')?.addEventListener('click',
         registrationSettingsEdited = false;
         if (coordinatorAddressInput) coordinatorAddressInput.value = '';
         if (pairingCodeInput) pairingCodeInput.value = '';
+        // Reload status from the backend so the view reflects the current connection.
         await refreshRegistrationStatus();
     } catch (workspaceForgetError) {
         showConnectionHelp(workspaceForgetError);
@@ -1929,6 +2025,7 @@ document.getElementById('forget-registration-button')?.addEventListener('click',
     }
 });
 document.getElementById('stop-pairing-button')?.addEventListener('click', async () => {
+    // Resolve the workspace stop button before updating its view.
     const workspaceStopBtn = document.querySelector<HTMLButtonElement>('#stop-pairing-button');
     if (workspaceStopBtn) workspaceStopBtn.disabled = true;
     try {
@@ -1943,10 +2040,12 @@ document.getElementById('stop-pairing-button')?.addEventListener('click', async 
 document.getElementById('stop-coordinator-button')?.addEventListener('click', async () => {
     const workspaceConfirmedValue = await showConfirmDialog({
         title: 'End Coordinator Session?',
+        // Keep the user-visible message with its corresponding state.
         message: 'Connected clients will go offline until you start the coordinator again.',
         confirmLabel: 'End Session',
         variant: 'danger',
     });
+    // Treat cancellation as a no-op for this action.
     if (!workspaceConfirmedValue) return;
     const stopCoordBtn = document.querySelector<HTMLButtonElement>('#stop-coordinator-button');
     if (stopCoordBtn) stopCoordBtn.disabled = true;
@@ -1954,6 +2053,7 @@ document.getElementById('stop-coordinator-button')?.addEventListener('click', as
         await StopCoordinator();
         registrationSettingsEdited = false;
         if (nodeRoleSelect) nodeRoleSelect.value = 'coordinator';
+        // Reload status from the backend so the view reflects the current connection.
         await refreshRegistrationStatus();
     } catch (workspaceStopError) {
         showConnectionHelp(workspaceStopError);
@@ -1963,11 +2063,12 @@ document.getElementById('stop-coordinator-button')?.addEventListener('click', as
 });
 document.getElementById('copy-coordinator-address-button')?.addEventListener('click', async currentBrowserEvent => {
     const currentActionButton = currentBrowserEvent.currentTarget as HTMLButtonElement | null;
-    if (!ownDeviceAddress || !navigator.clipboard) return;
+    if (!localNodeNetworkAddress || !navigator.clipboard) return;
     try {
-        await navigator.clipboard.writeText(ownDeviceAddress);
+        await navigator.clipboard.writeText(localNodeNetworkAddress);
         if (currentActionButton) {
             const textContentOrig = currentActionButton.textContent;
+            // Display the new action button text without interpreting it as markup.
             currentActionButton.textContent = 'Copied!';
             window.setTimeout(() => { currentActionButton.textContent = textContentOrig; }, 1400);
         }
@@ -1982,11 +2083,13 @@ document.getElementById('coordinator-discoverable')?.addEventListener('change', 
     (caughtOperationError.currentTarget as HTMLInputElement).dataset.userEdited = '1';
 });
 
+// Handle click events from the save coordinator button.
 saveCoordinatorButton?.addEventListener('click', async () => {
     saveCoordinatorButton.disabled = true;
     try {
         const workspaceWantsCoordinator = isCoordinatorRole();
         if (workspaceWantsCoordinator) {
+            // Resolve the custom name before updating its view.
             const customNameEl = document.querySelector<HTMLInputElement>('#coordinator-custom-name');
             const workspaceDiscoverableEl = document.querySelector<HTMLInputElement>('#coordinator-discoverable');
             await SetCoordinatorOptions(
@@ -2013,6 +2116,7 @@ saveCoordinatorButton?.addEventListener('click', async () => {
         if (registrationStatusLabel) registrationStatusLabel.textContent = friendlyConnectionError(workspaceConfigurationError);
         showConnectionHelp(workspaceConfigurationError);
     } finally {
+        // Update whether the save coordinator button can accept input.
         saveCoordinatorButton.disabled = false;
         renderPairingLockout();
     }
@@ -2023,6 +2127,7 @@ startPairingButton?.addEventListener('click', async () => {
     const originalButtonLabel = startPairingButton.textContent;
     startPairingButton.disabled = true;
     startPairingButton.textContent = 'Creating code...';
+    // Report failure through this view’s status text.
     try {
         await StartCoordinatorPairing();
         await refreshPairingStatus();
@@ -2034,6 +2139,7 @@ startPairingButton?.addEventListener('click', async () => {
         if (pairingCodeDisplay) pairingCodeDisplay.textContent = 'Cannot create code';
         if (workspacePairingCountdown) workspacePairingCountdown.textContent = friendlyConnectionError(pairingStartError);
     } finally {
+        // Update whether the start pairing button can accept input.
         startPairingButton.disabled = false;
         startPairingButton.textContent = originalButtonLabel;
     }
@@ -2050,6 +2156,7 @@ document.getElementById('registered-devices-button')?.addEventListener('click', 
     const refreshStatusElement = document.getElementById('registered-devices-status');
     if (workspaceRefreshButton) {
         workspaceRefreshButton.disabled = true;
+        // Apply the is refreshing style for this state.
         workspaceRefreshButton.classList.add('is-refreshing');
     }
     if (workspaceRefreshLabel) workspaceRefreshLabel.textContent = 'Refreshing...';
@@ -2071,6 +2178,7 @@ document.getElementById('registered-devices-button')?.addEventListener('click', 
             const registrationStatusLabel = document.getElementById('registration-status');
             if (registrationStatusLabel) renderRegistrationStatus(registrationStatusLabel, workspaceRegistrationStatus);
             if (!workspaceRegistrationStatus.configured || !workspaceRegistrationStatus.registered) {
+                // Pass the current peer results to the device list renderer.
                 renderRegisteredDevices([]);
             } else {
                 // Read the latest registered peers from Go.
@@ -2091,6 +2199,7 @@ document.getElementById('registered-devices-button')?.addEventListener('click', 
     } finally {
         workspaceDevicesContainer?.classList.remove('is-refreshing');
         if (workspaceRefreshButton) {
+            // Update whether the workspace refresh button can accept input.
             workspaceRefreshButton.disabled = false;
             workspaceRefreshButton.classList.remove('is-refreshing');
         }
@@ -2216,6 +2325,7 @@ function renderTransferQueue() {
     renderQueuedTransfers();
     if (!workspaceTransferQueue || !transferQueueList || !transferQueueCount) return;
     const workspaceEntriesValue = [...workspaceRecentTransfers, ...transferQueueEntries];
+    // Update the visibility of the workspace transfer queue for the current view.
     workspaceTransferQueue.hidden = workspaceEntriesValue.length === 0;
     transferQueueCount.textContent = workspaceEntriesValue.length === 1 ? '1 transfer' : `${workspaceEntriesValue.length} transfers`;
     // Keep the user's scroll position as transfer results arrive.
@@ -2229,6 +2339,7 @@ function renderTransferQueue() {
         const createElementState = document.createElement('span');
         currentDisplayName.textContent = workspaceQueueEntry.label;
         currentDisplayName.title = workspaceQueueEntry.label;
+        // Display the new state text without interpreting it as markup.
         createElementState.textContent = workspaceQueueEntry.state;
         currentListItem.append(currentDisplayName, createElementState);
         return currentListItem;
@@ -2259,6 +2370,7 @@ function renderQueuedTransfers() {
         const createElementTrack = document.createElement('div');
         createElementTrack.className = 'transfer-progress-track';
         createElementCopy.append(createElementTitle, currentPeerStatus);
+        // Place the copy inside the card.
         createElementCard.append(createElementCopy, createElementTrack);
         return createElementCard;
     }));
@@ -2277,6 +2389,7 @@ function setQueueState(visibleDisplayLabel: string, queueStateState: Exclude<Tra
         transferQueueEntries.splice(workspaceQueueIndex, 1);
         workspaceRecentTransfers.unshift(workspaceQueueEntry);
     }
+    // Display the current queued and active transfers together.
     renderTransferQueue();
 }
 
@@ -2291,6 +2404,7 @@ function setTransferBusy(workspaceIsBusy: boolean) {
         if (pauseTransferButton) pauseTransferButton.disabled = true;
         if (cancelTransferButton) cancelTransferButton.disabled = true;
     }
+    // Recalculate the available transfer actions from the current state.
     updateTransferActions();
 }
 
@@ -2371,6 +2485,7 @@ function updateChunkLabel(chunkSizeBytes: number) {
         workspaceChunkPill.classList.toggle('is-active', Number(workspaceChunkPill.dataset.chunkSize) === chunkSizeBytes);
     });
     if (chunkLabelChanged) {
+        // Reload the workspace listing from the file state on disk.
         void refreshSyncedFiles();
     }
 }
@@ -2437,6 +2552,7 @@ document.addEventListener('pointerdown', currentBrowserEvent => {
         workspaceTransferDiagnostics.open = false;
     }
 }, { capture: true });
+// Handle keydown events from the workspace transfer diagnostics.
 workspaceTransferDiagnostics?.addEventListener('keydown', currentBrowserEvent => {
     // Return keyboard focus to the toggle when Escape closes the popup.
     if (currentBrowserEvent.key === 'Escape' && workspaceTransferDiagnostics.open) {
@@ -2455,15 +2571,17 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
     }
 
     let workspaceDestinationTargets: { id: string; name: string; address: string }[] = [];
+    // Report failure through this view’s status text.
     try {
         // Recheck peer availability before starting the queued transfers.
         const workspaceRegisteredDevices = await GetRegisteredDevices();
         if (selectedDeviceID === '__all__') {
             workspaceDestinationTargets = workspaceRegisteredDevices
-                .filter(registeredPeerDevice => registeredPeerDevice.online && registeredPeerDevice.id !== ownDeviceID)
+                .filter(registeredPeerDevice => registeredPeerDevice.online && registeredPeerDevice.id !== localNodeDeviceID)
                 .map(selectedFilesDevice => ({ id: selectedFilesDevice.id, name: selectedFilesDevice.name || selectedFilesDevice.id, address: listedDeviceAddress(selectedFilesDevice) }));
             if (workspaceDestinationTargets.length === 0) {
                 if (recentFileActivity) recentFileActivity.textContent = 'No online peers are available.';
+                // Reload status from the backend so the view reflects the current connection.
                 await refreshRegistrationStatus();
                 return;
             }
@@ -2474,6 +2592,7 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
                 selectedDeviceID = null;
                 selectedDeviceAddress = null;
                 if (recentFileActivity) {
+                    // Display the new recent file activity text without interpreting it as markup.
                     recentFileActivity.textContent = 'The selected device is offline. Refresh the device list and choose an online device.';
                 }
                 await refreshRegistrationStatus();
@@ -2531,6 +2650,7 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
                 activeOutgoingTransfer = workspaceOutgoingTransfer;
                 workspaceTransferPaused = false;
                 if (pauseTransferButton) {
+                    // Display the new pause transfer button text without interpreting it as markup.
                     pauseTransferButton.textContent = 'Pause';
                     pauseTransferButton.disabled = false;
                 }
@@ -2575,12 +2695,14 @@ async function transferSelectedFiles(wholeFileMode: boolean) {
                 }
             }
         }
+        // Reload the workspace listing from the file state on disk.
         await refreshSyncedFiles();
     } finally {
         setTransferBusy(false);
         if (buttonLabelElement) buttonLabelElement.textContent = originalButtonLabel;
         if (recentFileActivity) recentFileActivity.textContent = workspaceTransferOutcomes.join('\n');
         if (workspaceTechnicalErrors.length > 0 && transferErrorDetails && transferErrorText) {
+            // Display the new transfer error text text without interpreting it as markup.
             transferErrorText.textContent = workspaceTechnicalErrors.join('\n');
             transferErrorDetails.hidden = false;
         }
@@ -2599,6 +2721,7 @@ pauseTransferButton?.addEventListener('click', async () => {
         await SetTransferPaused(nextPausedState);
         if (activeOutgoingTransfer !== workspaceOutgoingTransfer || workspaceOutgoingTransfer.cancellation) return;
         workspaceTransferPaused = nextPausedState;
+        // Display the new pause transfer button text without interpreting it as markup.
         pauseTransferButton.textContent = workspaceTransferPaused ? 'Resume' : 'Pause';
         if (transferProgressDetail) transferProgressDetail.textContent = workspaceTransferPaused ? 'Transfer paused. Resume when ready.' : 'Transfer resumed.';
         if (recentFileActivity) recentFileActivity.textContent = `${workspaceOutgoingTransfer.fileName}: transfer ${workspaceTransferPaused ? 'paused' : 'resumed'}.`;
@@ -2635,6 +2758,7 @@ cancelTransferButton?.addEventListener('click', async () => {
     }
 });
 
+// Handle click events from the pull file button.
 pullFileButton?.addEventListener('click', async () => {
     if (transferInProgress) return;
     if (selectedFileNames.size === 0 || !selectedDeviceAddress || selectedDeviceID === '__all__') {
@@ -2670,6 +2794,7 @@ pullFileButton?.addEventListener('click', async () => {
     }
 });
 
+// Handle click events from the reconstruct file button.
 reconstructFileButton?.addEventListener('click', async () => {
     if (transferInProgress) return;
     if (selectedFileNames.size === 0) {
@@ -2701,6 +2826,7 @@ reconstructFileButton?.addEventListener('click', async () => {
     }
 });
 
+// Handle click events from the sync now button.
 syncNowButton?.addEventListener('click', () => { void transferSelectedFiles(false); });
 wholeFileButton?.addEventListener('click', () => { void transferSelectedFiles(true); });
 
@@ -2758,6 +2884,7 @@ function applySelectionState(workspaceEntryName: string, workspaceIsChecked: boo
     if (workspaceIsChecked) selectedFileNames.add(workspaceEntryName);
     else selectedFileNames.delete(workspaceEntryName);
     workspaceSelectionSource = 'Synced Files';
+    // Recalculate selection totals and the actions that depend on them.
     updateFileSelection();
 }
 
@@ -2769,6 +2896,7 @@ function finishDragSelection() {
     leftDragSelecting = false;
     leftAnchorName = null;
     leftDragActivated = false;
+    // Clear the is left selecting style when the state ends.
     document.getElementById('synced-file-list')?.classList.remove('is-left-selecting');
 }
 
@@ -2791,6 +2919,7 @@ window.addEventListener('mousemove', workspaceMouseEvent => {
     }
 });
 
+// Handle mouseup events from the window.
 window.addEventListener('mouseup', workspaceMouseEvent => {
     if (workspaceMouseEvent.button === 0 || leftDragSelecting) finishDragSelection();
 });
@@ -2810,6 +2939,7 @@ document.getElementById('sync-dashboard-panel')?.addEventListener('click', works
         return;
     }
     selectedFileNames.clear();
+    // Recalculate selection totals and the actions that depend on them.
     updateFileSelection();
 });
 
@@ -2929,6 +3059,7 @@ function renderFolderBreadcrumbs() {
             const createElementSeparator = document.createElement('span');
             createElementSeparator.className = 'breadcrumb-separator';
             createElementSeparator.appendChild(createLucideIcon(ChevronRight, { size: 13 }));
+            // Place the separator inside the workspace breadcrumb navigation.
             workspaceBreadcrumbNav.appendChild(createElementSeparator);
         }
         // Make each folder in the path clickable.
@@ -2936,19 +3067,23 @@ function renderFolderBreadcrumbs() {
         workspaceCrumbButton.type = 'button';
         workspaceCrumbButton.className = 'breadcrumb-button';
         if (currentItemIndex === folderBreadcrumbsSegments.length - 1) workspaceCrumbButton.classList.add('is-current');
+        // Display the new workspace crumb button text without interpreting it as markup.
         workspaceCrumbButton.textContent = folderBreadcrumbsSegment.label;
         workspaceCrumbButton.dataset.folderPath = folderBreadcrumbsSegment.path;
         workspaceCrumbButton.addEventListener('click', () => {
             currentFolderPath = folderBreadcrumbsSegment.path;
             fileListSignature = '';
+            // Reload the workspace listing from the file state on disk.
             void refreshSyncedFiles();
         });
         workspaceCrumbButton.addEventListener('dragover', workspaceDragEvent => {
             if (!canAcceptDrop(draggedEntryPaths, folderBreadcrumbsSegment.path)) return;
+            // Handle this interaction in the workspace before the browser applies its default action.
             workspaceDragEvent.preventDefault();
             workspaceCrumbButton.classList.add('is-drop-target');
         });
         workspaceCrumbButton.addEventListener('dragleave', () => {
+            // Clear the is drop target style when the state ends.
             workspaceCrumbButton.classList.remove('is-drop-target');
         });
         workspaceCrumbButton.addEventListener('drop', selectedDragEvent => {
@@ -2961,6 +3096,7 @@ function renderFolderBreadcrumbs() {
             draggedEntryPaths = [];
             if (pathsToMove.length > 0) void moveSelectedEntries(pathsToMove, folderBreadcrumbsSegment.path);
         });
+        // Place the workspace crumb button inside the workspace breadcrumb navigation.
         workspaceBreadcrumbNav.appendChild(workspaceCrumbButton);
     });
 }
@@ -2998,6 +3134,7 @@ window.addEventListener('beforeunload', () => fileTableObserver.disconnect());
 function updateFileSelection() {
     const workspaceSummaryEl = document.getElementById('selected-files');
     if (workspaceSummaryEl) {
+        // Display the new workspace summary text without interpreting it as markup.
         workspaceSummaryEl.textContent = selectedFileNames.size
             ? `${workspaceSelectionSource} (${selectedFileNames.size} selected): ${[...selectedFileNames].join(', ')}`
             : 'No files selected';
@@ -3006,12 +3143,14 @@ function updateFileSelection() {
     const workspaceRowChecks = Array.from(document.querySelectorAll<HTMLInputElement>('#synced-file-list input[type="checkbox"]'));
     for (const registeredUpdateCallback of workspaceRowChecks) {
         registeredUpdateCallback.checked = selectedFileNames.has(registeredUpdateCallback.value);
+        // Find the file selection row that owns this control.
         const fileSelectionTr = registeredUpdateCallback.closest('tr');
         fileSelectionTr?.classList.toggle('selected-file', registeredUpdateCallback.checked);
         const workspaceNameCell = fileSelectionTr?.querySelector<HTMLElement>('.file-name-cell');
         if (workspaceNameCell) workspaceNameCell.draggable = registeredUpdateCallback.checked;
     }
 
+    // Resolve the workspace count before updating its view.
     const workspaceCountEl = document.getElementById('selected-file-count');
     if (workspaceCountEl) {
         workspaceCountEl.textContent = `${selectedFileNames.size} file${selectedFileNames.size === 1 ? '' : 's'} selected`;
@@ -3022,6 +3161,7 @@ function updateFileSelection() {
         workspaceMasterCheck.checked = workspaceRowChecks.length > 0 && workspaceRowChecks.every(fileSelectionCb => fileSelectionCb.checked);
         workspaceMasterCheck.indeterminate = selectedFileNames.size > 0 && !workspaceMasterCheck.checked;
     }
+    // Recalculate the available transfer actions from the current state.
     updateTransferActions();
 }
 
@@ -3047,6 +3187,7 @@ function formatModifiedTime(workspaceRawTs: string): string {
 
 function matchesModifiedDate(workspaceRawTs: string): boolean {
     if (fileDateFilter === 'all') return true;
+    // Interpret the modified date time as a date for display or comparison.
     const modifiedDateDt = new Date(workspaceRawTs);
     if (Number.isNaN(modifiedDateDt.getTime())) return false;
 
@@ -3061,6 +3202,7 @@ function matchesModifiedDate(workspaceRawTs: string): boolean {
     if (fileDateFilter === 'today') return modifiedDateDt >= workspaceTodayMidnight;
 
     const workspaceLookbackDays = fileDateFilter === 'week' ? 7 : 30;
+    // Interpret the modified date cutoff as a date for display or comparison.
     const modifiedDateCutoff = new Date(workspaceTodayMidnight);
     modifiedDateCutoff.setDate(modifiedDateCutoff.getDate() - workspaceLookbackDays);
     return modifiedDateDt >= modifiedDateCutoff;
@@ -3113,6 +3255,7 @@ function renderStatusFilter(workspaceFileStatuses: Record<string, string>) {
     const workspaceAvailableStatuses = [...new Set([...workspaceKnownStatuses, ...Object.values(workspaceFileStatuses).filter(Boolean)])]
         .sort((workspaceFirstStatus, workspaceSecondStatus) => workspaceFirstStatus.localeCompare(workspaceSecondStatus));
     if (fileStatusFilter && !workspaceAvailableStatuses.includes(fileStatusFilter)) fileStatusFilter = '';
+    // Replace the previous file filter input contents as a single update.
     fileFilterInput.replaceChildren(new Option('All statuses', ''));
     // Add each available status to the filter control.
     for (const currentPeerStatus of workspaceAvailableStatuses) fileFilterInput.appendChild(new Option(currentPeerStatus, currentPeerStatus));
@@ -3137,6 +3280,7 @@ function selectSingleFile(workspaceFileName: string) {
     selectedFileNames.clear();
     selectedFileNames.add(workspaceFileName);
     workspaceSelectionSource = 'File actions';
+    // Recalculate selection totals and the actions that depend on them.
     updateFileSelection();
 }
 
@@ -3148,6 +3292,7 @@ async function pullSingleFile(workspaceFileName: string) {
         return;
     }
     setTransferBusy(true);
+    // Report failure through this view’s status text.
     try {
         // Fetch the file and read the resulting verification or conflict status.
         const workspacePullResult = await PullFile(selectedDeviceAddress, workspaceFileName);
@@ -3221,9 +3366,11 @@ function buildActionButton(visibleDisplayLabel: string, actionButtonDisabled: bo
     const workspaceMenuButton = document.createElement('button');
     workspaceMenuButton.type = 'button';
     workspaceMenuButton.className = 'file-actions-item';
+    // Display the new workspace menu button text without interpreting it as markup.
     workspaceMenuButton.textContent = visibleDisplayLabel;
     workspaceMenuButton.disabled = actionButtonDisabled;
     workspaceMenuButton.title = actionButtonDisabled ? actionButtonHint : visibleDisplayLabel;
+    // Handle click events from the workspace menu button.
     workspaceMenuButton.addEventListener('click', () => {
         if (workspaceMenuButton.disabled) return;
         closeFileMenu();
@@ -3241,6 +3388,7 @@ async function deleteSingleFolder(workspaceFolderName: string) {
         variant: 'danger',
     });
     if (!singleFolderConfirmed) return;
+    // Report failure through this view’s status text.
     try {
         await DeleteSyncedFolder(workspaceFolderName);
         selectedFileNames.delete(workspaceFolderName);
@@ -3276,6 +3424,7 @@ async function renameSingleEntry(workspaceFileName: string, workspaceIsFolder: b
     });
     if (workspaceNextName === null) return;
     let singleEntryTrimmed = workspaceNextName.trim();
+    // Exit early when the single entry trimmed is unavailable.
     if (!singleEntryTrimmed) return;
     if (singleEntryExt && !singleEntryTrimmed.toLowerCase().endsWith(singleEntryExt.toLowerCase())) {
         singleEntryTrimmed = `${singleEntryTrimmed}${singleEntryExt}`;
@@ -3288,6 +3437,7 @@ async function renameSingleEntry(workspaceFileName: string, workspaceIsFolder: b
             selectedFileNames.add(workspaceRenamedPath);
         }
         fileListSignature = '';
+        // Reload the workspace listing from the file state on disk.
         await refreshSyncedFiles();
         if (recentFileActivity) recentFileActivity.textContent = `Renamed ${workspaceCurrentName} to ${baseNameOf(workspaceRenamedPath)}.`;
     } catch (workspaceRenameError) {
@@ -3375,6 +3525,7 @@ function openFileMenu(workspaceActionButton: HTMLButtonElement | null, workspace
             }),
         );
     }
+    // Place the menu inside the body.
     document.body.appendChild(createElementMenu);
     // Measure the trigger so the menu can open beside it or at the pointer coordinates.
     const workspaceButtonBounds = workspaceActionButton?.getBoundingClientRect();
@@ -3416,6 +3567,7 @@ async function refreshSyncedFiles() {
         if (currentFolderPath && !workspaceSyncedFiles.some(currentListEntry => currentListEntry.isDir && currentListEntry.name === currentFolderPath)) {
             currentFolderPath = '';
         }
+        // Rebuild navigation links for the current workspace folder.
         renderFolderBreadcrumbs();
 
         // Drop selections whose files disappeared since the last refresh.
@@ -3451,6 +3603,7 @@ async function refreshSyncedFiles() {
             const fileTableBody = document.getElementById('synced-file-list');
             if (!fileTableBody) return;
             closeFileMenu();
+            // Replace the previous file table body contents as a single update.
             fileTableBody.replaceChildren();
             // Build the table rows from the filtered entries.
             for (const deviceSyncedFile of filteredSyncedFiles) {
@@ -3460,21 +3613,25 @@ async function refreshSyncedFiles() {
                 const workspaceFileRow = document.createElement('tr');
                 workspaceFileRow.dataset.entryName = deviceSyncedFile.name;
                 if (workspaceIsFolder) {
+                    // Apply the is folder row style for this state.
                     workspaceFileRow.classList.add('is-folder-row');
                     workspaceFileRow.dataset.folderPath = deviceSyncedFile.name;
                 }
 
                 if (workspaceIsFolder) {
+                    // Handle dragover events from the workspace file row.
                     workspaceFileRow.addEventListener('dragover', workspaceDragEvent => {
                         // Allow dragging over a folder only when it is a valid destination.
                         if (!canAcceptDrop(draggedEntryPaths, deviceSyncedFile.name)) return;
                         workspaceDragEvent.preventDefault();
                         workspaceFileRow.classList.add('is-drop-target');
                     });
+                    // Handle dragleave events from the workspace file row.
                     workspaceFileRow.addEventListener('dragleave', () => {
                         workspaceFileRow.classList.remove('is-drop-target');
                     });
                     workspaceFileRow.addEventListener('drop', selectedDragEvent => {
+                        // Handle this interaction in the workspace before the browser applies its default action.
                         selectedDragEvent.preventDefault();
                         workspaceFileRow.classList.remove('is-drop-target');
                         // Recover the dragged path from the browser when needed.
@@ -3492,6 +3649,7 @@ async function refreshSyncedFiles() {
                 const workspaceNameCell = document.createElement('td');
                 workspaceNameCell.draggable = selectedFileNames.has(deviceSyncedFile.name);
                 workspaceNameCell.className = 'file-name-cell';
+                // Handle dragstart events from the workspace name cell.
                 workspaceNameCell.addEventListener('dragstart', deviceDragEvent => {
                     finishDragSelection();
                     draggedEntryPaths = selectedFileNames.has(deviceSyncedFile.name) && selectedFileNames.size > 1
@@ -3507,9 +3665,11 @@ async function refreshSyncedFiles() {
                         }
                     });
                 });
+                // Handle dragend events from the workspace name cell.
                 workspaceNameCell.addEventListener('dragend', () => {
                     draggedEntryPaths = [];
                     document.querySelectorAll('#synced-file-list tr.is-dragging').forEach(syncedFilesRow => {
+                        // Clear the is dragging style when the state ends.
                         syncedFilesRow.classList.remove('is-dragging');
                     });
                 });
@@ -3520,12 +3680,14 @@ async function refreshSyncedFiles() {
                 workspaceFileCheckbox.name = 'sync-file';
                 workspaceFileCheckbox.value = deviceSyncedFile.name;
                 workspaceFileCheckbox.checked = selectedFileNames.has(deviceSyncedFile.name);
+                // Reflect the selected file state in the control’s styling.
                 workspaceFileRow.classList.toggle('selected-file', workspaceFileCheckbox.checked);
                 // Keep the row checkbox and shared selection in sync.
                 const workspaceToggleSelection = (workspaceIsChecked: boolean) => {
                     if (workspaceIsChecked) selectedFileNames.add(deviceSyncedFile.name);
                     else selectedFileNames.delete(deviceSyncedFile.name);
                     workspaceSelectionSource = 'Synced Files';
+                    // Recalculate selection totals and the actions that depend on them.
                     updateFileSelection();
                 };
                 workspaceFileRow.addEventListener('mousedown', workspaceMouseEvent => {
@@ -3538,17 +3700,20 @@ async function refreshSyncedFiles() {
                     if (selectedTransferTarget?.closest('.file-name-cell') && selectedFileNames.has(deviceSyncedFile.name)) {
                         return;
                     }
+                    // Handle this interaction in the workspace before the browser applies its default action.
                     workspaceMouseEvent.preventDefault();
                     suppressRowClick = false;
                     leftDragSelecting = true;
                     leftTargetChecked = !selectedFileNames.has(deviceSyncedFile.name);
                     leftAnchorName = deviceSyncedFile.name;
                     leftDragActivated = false;
+                    // Apply the is left selecting style for this state.
                     document.getElementById('synced-file-list')?.classList.add('is-left-selecting');
                 });
                 workspaceFileCheckbox.addEventListener('change', () => {
                     workspaceToggleSelection(workspaceFileCheckbox.checked);
                 });
+                // Handle click events from the workspace checkbox cell.
                 workspaceCheckboxCell.addEventListener('click', workspaceClickEvent => {
                     if (workspaceClickEvent.target === workspaceFileCheckbox) return;
                     if (suppressRowClick) {
@@ -3570,6 +3735,7 @@ async function refreshSyncedFiles() {
                         createLucideIcon(Folder, { size: 15 }),
                         document.createTextNode(workspaceDisplayLabel),
                     );
+                    // Handle click events from the workspace folder button.
                     workspaceFolderButton.addEventListener('click', () => {
                         if (suppressRowClick) {
                             suppressRowClick = false;
@@ -3577,14 +3743,17 @@ async function refreshSyncedFiles() {
                         }
                         workspaceToggleSelection(!selectedFileNames.has(deviceSyncedFile.name));
                     });
+                    // Handle dblclick events from the workspace file row.
                     workspaceFileRow.addEventListener('dblclick', dblClickEvent => {
                         if (dblClickEvent.target === workspaceFileCheckbox) return;
                         currentFolderPath = deviceSyncedFile.name;
                         fileListSignature = '';
+                        // Reload the workspace listing from the file state on disk.
                         void refreshSyncedFiles();
                     });
                     workspaceNameCell.appendChild(workspaceFolderButton);
                 } else {
+                    // Display the new workspace name cell text without interpreting it as markup.
                     workspaceNameCell.textContent = workspaceDisplayLabel;
                     workspaceNameCell.title = 'Click to select, double-click to open';
                     workspaceNameCell.addEventListener('click', () => {
@@ -3594,6 +3763,7 @@ async function refreshSyncedFiles() {
                         }
                         workspaceToggleSelection(!selectedFileNames.has(deviceSyncedFile.name));
                     });
+                    // Handle dblclick events from the workspace name cell.
                     workspaceNameCell.addEventListener('dblclick', () => {
                         void OpenSyncedFile(deviceSyncedFile.name).catch(workspaceOpenError => {
                             if (recentFileActivity) recentFileActivity.textContent = `Could not open ${deviceSyncedFile.name}: ${workspaceOpenError}`;
@@ -3621,11 +3791,13 @@ async function refreshSyncedFiles() {
                         workspaceStatusBadge.textContent = workspaceCellText;
                         workspaceTableCell.appendChild(workspaceStatusBadge);
                     } else {
+                        // Display the new workspace table cell text without interpreting it as markup.
                         workspaceTableCell.textContent = workspaceCellText;
                     }
                     workspaceFileRow.appendChild(workspaceTableCell);
                 }
                 workspaceFileRow.addEventListener('contextmenu', workspaceContextEvent => {
+                    // Handle this interaction in the workspace before the browser applies its default action.
                     workspaceContextEvent.preventDefault();
                     workspaceContextEvent.stopPropagation();
                     if (!selectedFileNames.has(deviceSyncedFile.name)) {
@@ -3636,6 +3808,7 @@ async function refreshSyncedFiles() {
                         y: workspaceContextEvent.clientY,
                     });
                 });
+                // Place the workspace file row inside the file table body.
                 fileTableBody.appendChild(workspaceFileRow);
             }
             // Explain an empty filtered result without treating the workspace itself as empty.
@@ -3646,9 +3819,11 @@ async function refreshSyncedFiles() {
                 const noMatchesCell = document.createElement('td');
                 noMatchesCell.colSpan = 7;
                 noMatchesCell.className = 'file-filter-empty';
+                // Display the new no matches cell text without interpreting it as markup.
                 noMatchesCell.textContent = hasActiveFilter
                     ? 'No files match the current search and filter.'
                     : 'This folder is empty. Drag files here or add files/folders.';
+                // Place the no matches cell inside the no matches row.
                 noMatchesRow.appendChild(noMatchesCell);
                 fileTableBody.appendChild(noMatchesRow);
             }
@@ -3664,6 +3839,7 @@ async function refreshSyncedFiles() {
         if (workspaceTableScroll) workspaceTableScroll.hidden = showEmptyState;
         if (workspaceEmptyState) workspaceEmptyState.hidden = !showEmptyState;
         if (fileListStatus) {
+            // Display the new file list status text without interpreting it as markup.
             fileListStatus.textContent = hasActiveFilter && workspaceSyncedFiles.length
                 ? `${filteredSyncedFiles.length} of ${workspaceSyncedFiles.length} item(s) shown`
                 : filteredSyncedFiles.length
@@ -3681,6 +3857,7 @@ async function refreshSyncedFiles() {
 fileSearchInput?.addEventListener('input', () => {
     fileSearchTerm = fileSearchInput.value.trim().toLocaleLowerCase();
     fileListSignature = '';
+    // Reload the workspace listing from the file state on disk.
     void refreshSyncedFiles();
 });
 
@@ -3757,6 +3934,7 @@ function setupFilterDropdown(selectedSelectElement: HTMLSelectElement | null) {
     const createElementTrigger = document.createElement('button');
     createElementTrigger.type = 'button';
     createElementTrigger.className = 'filter-dropdown-trigger';
+    // Set the aria haspopup attribute needed by the trigger.
     createElementTrigger.setAttribute('aria-haspopup', 'listbox');
     createElementTrigger.setAttribute('aria-expanded', 'false');
 
@@ -3784,42 +3962,51 @@ function setupFilterDropdown(selectedSelectElement: HTMLSelectElement | null) {
             const workspaceOptionButton = document.createElement('button');
             workspaceOptionButton.type = 'button';
             workspaceOptionButton.className = 'filter-dropdown-option';
+            // Expose the workspace option button as part of the keyboard navigation pattern.
             workspaceOptionButton.setAttribute('role', 'option');
             // Highlight the option that matches the current native value.
             const workspaceIsSelected = currentSelectionOption.value === selectedSelectElement.value;
             workspaceOptionButton.classList.toggle('is-selected', workspaceIsSelected);
             workspaceOptionButton.setAttribute('aria-selected', String(workspaceIsSelected));
+            // Display the new workspace option button text without interpreting it as markup.
             workspaceOptionButton.textContent = currentSelectionOption.textContent ?? '';
             workspaceOptionButton.addEventListener('click', workspaceClickEvent => {
                 workspaceClickEvent.preventDefault();
+                // Keep the parent control from handling the same interaction.
                 workspaceClickEvent.stopPropagation();
                 selectedSelectElement.value = currentSelectionOption.value;
                 createElementWrapper.classList.remove('is-open');
+                // Set the aria expanded attribute needed by the trigger.
                 createElementTrigger.setAttribute('aria-expanded', 'false');
                 selectedSelectElement.dispatchEvent(new Event('change', { bubbles: true }));
                 workspaceRenderOptions();
             });
+            // Place the workspace option button inside the menu.
             createElementMenu.appendChild(workspaceOptionButton);
         }
     };
 
     createElementTrigger.addEventListener('click', selectedClickEvent => {
         selectedClickEvent.preventDefault();
+        // Keep the parent control from handling the same interaction.
         selectedClickEvent.stopPropagation();
         // Decide whether this click should open or close the list.
         const workspaceWillOpen = !createElementWrapper.classList.contains('is-open');
         closeFilterDropdowns(createElementWrapper);
         createElementWrapper.classList.toggle('is-open', workspaceWillOpen);
+        // Set the aria expanded attribute needed by the trigger.
         createElementTrigger.setAttribute('aria-expanded', String(workspaceWillOpen));
         if (workspaceWillOpen) {
             workspaceRenderOptions();
         }
     });
 
+    // Apply the filter native select style for this state.
     selectedSelectElement.classList.add('filter-native-select');
     selectedSelectElement.tabIndex = -1;
     selectedSelectElement.setAttribute('aria-hidden', 'true');
     selectedSelectElement.parentElement.insertBefore(createElementWrapper, selectedSelectElement);
+    // Place the trigger inside the wrapper.
     createElementWrapper.append(createElementTrigger, createElementMenu, selectedSelectElement);
 
     // Redraw the custom choices when the available statuses change.
@@ -3859,6 +4046,7 @@ document.getElementById('clear-filters-button')?.addEventListener('click', () =>
     updateFilterSummary();
     updateFilterDropdowns();
     fileListSignature = '';
+    // Reload the workspace listing from the file state on disk.
     void refreshSyncedFiles();
 });
 
@@ -3871,6 +4059,7 @@ document.addEventListener('pointerdown', (workspacePointerEvent) => {
     }
 });
 
+// Handle keydown events from the document.
 document.addEventListener('keydown', (workspaceKeyEvent) => {
     if (workspaceKeyEvent.key === 'Escape' && fileFilterMenu?.open) {
         fileFilterMenu.open = false;
@@ -3889,10 +4078,12 @@ refreshFilesButton?.addEventListener('click', async () => {
         fileFilterMenu.open = false;
         fileFilterMenu.removeAttribute('open');
     }
+    // Update whether the refresh files button can accept input.
     refreshFilesButton.disabled = true;
     refreshFilesButton.classList.add('is-refreshing');
     refreshFilesButton.setAttribute('aria-busy', 'true');
     if (refreshFilesLabel) refreshFilesLabel.textContent = 'Refreshing…';
+    // Apply the is refreshing style for this state.
     fileDetailsPanel?.classList.add('is-refreshing');
     if (fileRefreshOverlay) fileRefreshOverlay.hidden = false;
     if (fileListStatus) fileListStatus.textContent = 'Refreshing Synced Files folder…';
@@ -3913,6 +4104,7 @@ refreshFilesButton?.addEventListener('click', async () => {
     updateFilterSummary();
     updateFilterDropdowns();
     selectedFileNames.clear();
+    // Recalculate selection totals and the actions that depend on them.
     updateFileSelection();
     fileListSignature = '';
     try {
@@ -3923,10 +4115,12 @@ refreshFilesButton?.addEventListener('click', async () => {
         const remainingFeedbackTime = 400 - (performance.now() - refreshStartedAt);
         if (remainingFeedbackTime > 0) await new Promise(selectedResolveValue => window.setTimeout(selectedResolveValue, remainingFeedbackTime));
     } finally {
+        // Update whether the refresh files button can accept input.
         refreshFilesButton.disabled = false;
         refreshFilesButton.classList.remove('is-refreshing');
         refreshFilesButton.removeAttribute('aria-busy');
         if (refreshFilesLabel) refreshFilesLabel.textContent = 'Refresh';
+        // Clear the is refreshing style when the state ends.
         fileDetailsPanel?.classList.remove('is-refreshing');
         if (fileRefreshOverlay) fileRefreshOverlay.hidden = true;
     }
@@ -3951,6 +4145,7 @@ async function addWorkspaceFiles(workspaceClickedButton = selectFileButton) {
             selectedFileNames.clear();
             workspaceAddResult.names.forEach(workspaceFileName => selectedFileNames.add(workspaceFileName));
             workspaceSelectionSource = 'File picker — Synced Files';
+            // Recalculate selection totals and the actions that depend on them.
             updateFileSelection();
         }
         if (workspaceAddResult.errors.length && recentFileActivity) recentFileActivity.textContent = workspaceAddResult.errors.join('\n');
@@ -3964,15 +4159,18 @@ async function addWorkspaceFiles(workspaceClickedButton = selectFileButton) {
 
 async function importDroppedFiles(workspaceFilePaths: string[], workspaceTargetFolder = currentFolderPath) {
     if (workspaceFilePaths.length === 0) return;
+    // Report failure through this view’s status text.
     try {
         const droppedFilesOutcome = await AddDroppedFilesToFolder(workspaceFilePaths, workspaceTargetFolder);
         await refreshSyncedFiles();
         if (droppedFilesOutcome.names.length) {
             selectedFileNames.clear();
+            // Process each entry in the names.
             for (const currentDisplayName of droppedFilesOutcome.names) {
                 selectedFileNames.add(currentDisplayName);
             }
             workspaceSelectionSource = 'Dropped items — Synced Files';
+            // Recalculate selection totals and the actions that depend on them.
             updateFileSelection();
             if (recentFileActivity) {
                 const droppedFilesSuffix = droppedFilesOutcome.names.length === 1 ? '' : 's';
@@ -4005,6 +4203,7 @@ document.getElementById('new-folder-button')?.addEventListener('click', async ()
     try {
         await CreateSyncFolder(workspaceRelativePath);
         fileListSignature = '';
+        // Reload the workspace listing from the file state on disk.
         await refreshSyncedFiles();
         if (recentFileActivity) recentFileActivity.textContent = `Created folder ${workspaceRelativePath}.`;
     } catch (workspaceFolderError) {
@@ -4021,6 +4220,7 @@ document.getElementById('add-folder-button')?.addEventListener('click', async ()
     const workspaceOriginalLabel = workspaceLabelSpan?.textContent ?? 'Add Folder';
     if (addFolderBtn) addFolderBtn.disabled = true;
     if (workspaceLabelSpan) workspaceLabelSpan.textContent = 'Adding...';
+    // Report failure through this view’s status text.
     try {
         // Ask the native picker for a folder and read the import result.
         const workspaceAddResult = await AddFolder();
@@ -4030,6 +4230,7 @@ document.getElementById('add-folder-button')?.addEventListener('click', async ()
             selectedFileNames.clear();
             workspaceAddResult.names.forEach(currentDisplayName => selectedFileNames.add(currentDisplayName));
             workspaceSelectionSource = 'Folder picker — Synced Files';
+            // Recalculate selection totals and the actions that depend on them.
             updateFileSelection();
             if (recentFileActivity) recentFileActivity.textContent = `Added folder ${workspaceAddResult.names.join(', ')} to Synced Files.`;
         }
@@ -4041,6 +4242,7 @@ document.getElementById('add-folder-button')?.addEventListener('click', async ()
         if (workspaceLabelSpan) workspaceLabelSpan.textContent = workspaceOriginalLabel;
     }
 });
+// Handle click events from the select file button.
 selectFileButton?.addEventListener('click', () => { void addWorkspaceFiles(); });
 document.getElementById('empty-add-files')?.addEventListener('click', workspaceClickEvent => {
     void addWorkspaceFiles(workspaceClickEvent.currentTarget as HTMLButtonElement);
@@ -4053,6 +4255,7 @@ document.getElementById('select-all-files')?.addEventListener('change', workspac
         else selectedFileNames.delete(workspaceCheckboxInput.value);
     });
     workspaceSelectionSource = 'Synced Files';
+    // Recalculate selection totals and the actions that depend on them.
     updateFileSelection();
 });
 
@@ -4097,6 +4300,7 @@ if (recentFileActivity) {
         const workspaceFirstLine = currentDisplayText.split('\n')[0] ?? currentDisplayText;
         appendActivityFeedEntry('Workspace', workspaceFirstLine);
         if (/^(failed|cannot|could not|error)/i.test(workspaceFirstLine)) {
+            // Record the outcome in the session log for later diagnosis.
             appendSystemLog('error', workspaceFirstLine);
         } else if (/offline|conflict|unavailable|not confirmed/i.test(workspaceFirstLine)) {
             appendSystemLog('warn', workspaceFirstLine);
@@ -4119,10 +4323,12 @@ if (transferErrorText) {
     workspaceErrorObserver.observe(transferErrorText, { childList: true, characterData: true, subtree: true });
 }
 
+// Handle error events from the window.
 window.addEventListener('error', (workspaceErrorEvent) => {
     appendSystemLog('error', workspaceErrorEvent.message || 'Unhandled window error');
 });
 window.addEventListener('unhandledrejection', (workspaceRejectionEvent) => {
+    // Record the outcome in the session log for later diagnosis.
     appendSystemLog('error', String(workspaceRejectionEvent.reason ?? 'Unhandled promise rejection'));
 });
 
@@ -4177,6 +4383,7 @@ if (hasWailsRuntime()) {
     EventsOn('file-change', (workspaceModifiedFile: string) => {
         void refreshSyncedFiles();
         addRecentActivity(workspaceModifiedFile);
+        // Show this event in the live workspace activity feed.
         appendActivityFeedEntry('Watcher', workspaceModifiedFile);
         appendSystemLog('info', `File watcher event: ${workspaceModifiedFile}`);
     });
@@ -4193,6 +4400,7 @@ if (hasWailsRuntime()) {
         void refreshSyncedFiles();
         addRecentActivity(autoSyncMessage);
         appendActivityFeedEntry('Auto-Sync', autoSyncMessage);
+        // Record the outcome in the session log for later diagnosis.
         appendSystemLog('info', autoSyncMessage);
     });
 
@@ -4210,6 +4418,7 @@ if (hasWailsRuntime()) {
 
     EventsOn('settings-updated', () => {
         void refreshWorkspaceSettings();
+        // Reload the workspace listing from the file state on disk.
         void refreshSyncedFiles();
         appendSystemLog('info', 'Workspace settings updated');
     });
@@ -4235,6 +4444,7 @@ const pairingLockoutTimer = window.setInterval(renderPairingLockout, 1000);
 const registrationRetryTimer = window.setInterval(renderRetryCountdown, 1000);
 window.addEventListener('beforeunload', () => {
     window.clearInterval(registrationRefreshTimer);
+    // Clear the pending timer before it can update this view again.
     window.clearInterval(pairingCountdownTimer);
     window.clearInterval(pairingLockoutTimer);
     window.clearInterval(registrationRetryTimer);

@@ -54,7 +54,7 @@ const conflictOutcomeHeadings: Record<string, string> = {
 
 
 /* References to the conflict UI elements created during setup. */
-let conflictNavBtn: HTMLButtonElement | null = null;
+let conflictNavigationButton: HTMLButtonElement | null = null;
 let conflictAlertBackdrop: HTMLDivElement | null = null;
 let conflictModalDialog: HTMLDialogElement | null = null;
 let conflictToastElement: HTMLDivElement | null = null;
@@ -66,8 +66,8 @@ let conflictToastTimer: number | undefined;
  * notice, and backend event listeners used by the Conflicts interface.
  */
 export function setupConflictPanel() {
-    conflictNavBtn = document.querySelector<HTMLButtonElement>('#conflicts-button');
-    conflictNavBtn?.addEventListener('click', () => { void openConflictModal(); });
+    conflictNavigationButton = document.querySelector<HTMLButtonElement>('#conflicts-button');
+    conflictNavigationButton?.addEventListener('click', () => { void openConflictModal(); });
 
 
     /*
@@ -90,6 +90,7 @@ export function setupConflictPanel() {
     ].join('');
 
     conflictAlertBackdrop.querySelector('#conflict-banner-icon')?.appendChild(createLucideIcon(ArrowLeftRight, { size: 22 }));
+    // Place the conflict alert backdrop inside the body.
     document.body.appendChild(conflictAlertBackdrop);
 
 
@@ -100,6 +101,7 @@ export function setupConflictPanel() {
     conflictModalDialog = document.createElement('dialog');
     conflictModalDialog.id = 'conflict-dialog';
     conflictModalDialog.className = 'conflict-dialog';
+    // Associate the conflict modal dialog with its accessible heading.
     conflictModalDialog.setAttribute('aria-labelledby', 'conflict-panel-heading');
 
     conflictModalDialog.innerHTML = [
@@ -117,6 +119,7 @@ export function setupConflictPanel() {
 
     conflictModalDialog.querySelector('#conflict-dialog-icon')?.appendChild(createLucideIcon(AlertTriangle, { size: 16 }));
     conflictModalDialog.querySelector('#conflict-panel-close')?.appendChild(createLucideIcon(X, { size: 16 }));
+    // Place the conflict modal dialog inside the body.
     document.body.appendChild(conflictModalDialog);
 
 
@@ -127,6 +130,7 @@ export function setupConflictPanel() {
     conflictToastElement = document.createElement('div');
     conflictToastElement.className = 'conflict-done';
     conflictToastElement.setAttribute('role', 'status');
+    // Update the visibility of the conflict toast for the current view.
     conflictToastElement.hidden = true;
     document.body.appendChild(conflictToastElement);
 
@@ -150,7 +154,7 @@ export function setupConflictPanel() {
 
     // Return keyboard focus to the Conflicts navigation button after closing.
     conflictModalDialog.addEventListener('close', () => {
-        conflictNavBtn?.focus();
+        conflictNavigationButton?.focus();
     });
 
 
@@ -163,6 +167,7 @@ export function setupConflictPanel() {
             void syncConflictBadge();
 
             if (conflictModalDialog?.open) {
+                // Render the next conflict if one remains in the queue.
                 void renderActiveConflict();
             } else {
                 revealAlertBanner();
@@ -227,24 +232,25 @@ function closeConflictModal() {
  * conflicts when one or more are pending.
  */
 function setConflictBadge(pendingItemCount: number) {
-    if (!conflictNavBtn) return;
+    if (!conflictNavigationButton) return;
 
     const conflictIconWrap = document.createElement('span');
     conflictIconWrap.className = 'nav-icon-slot';
     conflictIconWrap.appendChild(createLucideIcon(AlertTriangle, { size: 16 }));
 
+    // Build the conflict label wrap before inserting it into the page.
     const conflictLabelWrap = document.createElement('span');
     conflictLabelWrap.textContent = 'Conflicts';
 
     // Remove the previous badge before rebuilding the button.
-    conflictNavBtn.replaceChildren(conflictIconWrap, conflictLabelWrap);
+    conflictNavigationButton.replaceChildren(conflictIconWrap, conflictLabelWrap);
 
     if (pendingItemCount > 0) {
-        conflictNavBtn.appendChild(buildTextEl('span', 'conflict-count-badge', String(pendingItemCount)));
+        conflictNavigationButton.appendChild(buildTextEl('span', 'conflict-count-badge', String(pendingItemCount)));
     }
 
     // The CSS warning appearance is only active while conflicts exist.
-    conflictNavBtn.classList.toggle('has-conflicts', pendingItemCount > 0);
+    conflictNavigationButton.classList.toggle('has-conflicts', pendingItemCount > 0);
 }
 
 
@@ -258,7 +264,7 @@ async function syncConflictBadge() {
         setConflictBadge(conflictBadgeList.length);
 
     } catch (currentOperationError) {
-        if (conflictNavBtn) conflictNavBtn.title = `Cannot load conflicts: ${currentOperationError}`;
+        if (conflictNavigationButton) conflictNavigationButton.title = `Cannot load conflicts: ${currentOperationError}`;
     }
 }
 
@@ -346,16 +352,16 @@ async function renderActiveConflict() {
  * synchronization conflicts.
  */
 function buildConflictPlaceholder(): HTMLElement {
-    const createElementBox = document.createElement('div');
-    createElementBox.className = 'conflict-empty';
+    const conflictEmptyState = document.createElement('div');
+    conflictEmptyState.className = 'conflict-empty';
 
-    createElementBox.append(
+    conflictEmptyState.append(
         buildTextEl('p', 'conflict-empty-title', 'No conflicts are waiting for a decision.'),
         buildTextEl('p', '', 'Files modified independently on two devices appear here.'),
         buildButtonEl('Close', 'conflict-button-plain', closeConflictModal),
     );
 
-    return createElementBox;
+    return conflictEmptyState;
 }
 
 
@@ -387,12 +393,14 @@ function buildConflictComparison(
     conflictIconWrap.className = 'conflict-header-icon';
     conflictIconWrap.appendChild(createLucideIcon(ArrowLeftRight, { size: 18 }));
 
+    // Build the conflict title block before inserting it into the page.
     const conflictTitleBlock = document.createElement('div');
     conflictTitleBlock.className = 'conflict-header-text';
 
     const textElHeading = buildTextEl('h2', '', 'A file was changed on 2 devices');
     textElHeading.id = 'conflict-panel-heading';
 
+    // Build the conflict file row before inserting it into the page.
     const conflictFileRow = document.createElement('p');
     conflictFileRow.className = 'conflict-file-line';
 
@@ -401,6 +409,7 @@ function buildConflictComparison(
         buildTextEl('span', 'conflict-file-name', currentDatabaseRecord.fileId),
     );
 
+    // Place the text element heading inside the conflict title block.
     conflictTitleBlock.append(
         textElHeading,
         conflictFileRow,
@@ -411,6 +420,7 @@ function buildConflictComparison(
         ),
     );
 
+    // Place the conflict icon wrap inside the header.
     createElementHeader.append(
         conflictIconWrap,
         conflictTitleBlock,
@@ -447,6 +457,7 @@ function buildConflictComparison(
     conflictActionsList.className = 'conflict-choices';
 
     for (const conflictComparisonOpt of conflictResolutionOptions) {
+        // Build the data row before inserting it into the page.
         const currentDataRow = document.createElement('div');
         currentDataRow.className = 'conflict-choice';
 
@@ -465,6 +476,7 @@ function buildConflictComparison(
             );
         }
 
+        // Place the conflict title inside the copy.
         createElementCopy.append(
             conflictTitleEl,
             buildTextEl(
@@ -482,6 +494,7 @@ function buildConflictComparison(
             },
         );
 
+        // Place the badge inside the data row.
         currentDataRow.append(createElementBadge, createElementCopy, conflictActionBtn);
         conflictActionsList.appendChild(currentDataRow);
     }
@@ -523,6 +536,7 @@ function buildConflictComparison(
     conflictStatusLine.setAttribute('role', 'status');
 
 
+    // Place the header inside the workspace root directory.
     workspaceRootDirectory.append(
         createElementHeader,
         conflictComparisonGrid,
@@ -545,6 +559,7 @@ function buildSideCard(
     sideCardInfo: main.VersionDetails | undefined,
 ): HTMLElement {
 
+    // Build the card before inserting it into the page.
     const createElementCard = document.createElement('div');
     createElementCard.className = `conflict-version owner-${sideCardSide}`;
 
@@ -590,6 +605,7 @@ function buildSideCard(
     }
 
 
+    // Place the inner inside the card.
     createElementCard.appendChild(createElementInner);
     return createElementCard;
 }
@@ -648,6 +664,7 @@ async function applyResolutionChoice(
         if (resolutionChoiceLeft.length === 0) {
             closeConflictModal();
         } else {
+            // Render the next conflict if one remains in the queue.
             await renderActiveConflict();
         }
 
@@ -677,6 +694,7 @@ function showConflictToast(
     conflictToastHeading: string,
     conflictToastPreserved: main.SavedVersion[],
 ) {
+    // Exit early when the conflict toast is unavailable.
     if (!conflictToastElement) return;
 
     conflictToastElement.replaceChildren();
@@ -687,6 +705,7 @@ function showConflictToast(
     conflictIconWrap.appendChild(createLucideIcon(Check, { size: 15 }));
 
 
+    // Build the body before inserting it into the page.
     const createElementBody = document.createElement('div');
     createElementBody.className = 'conflict-done-text';
 
@@ -708,6 +727,7 @@ function showConflictToast(
             ),
         );
 
+        // Build the list before inserting it into the page.
         const createElementList = document.createElement('div');
         createElementList.className = 'conflict-saved-list';
 
@@ -726,6 +746,7 @@ function showConflictToast(
             );
         }
 
+        // Place the list inside the body.
         createElementBody.appendChild(createElementList);
     }
 
@@ -756,6 +777,7 @@ async function loadPeerNames(): Promise<Map<string, string>> {
 
     try {
         const peerNamesDeadline = new Promise<never>((_, peerNamesReject) => {
+            // Schedule the view update using the configured delay.
             window.setTimeout(
                 () => peerNamesReject(new Error('timed out')),
                 1500,
@@ -772,6 +794,7 @@ async function loadPeerNames(): Promise<Map<string, string>> {
             peerNamesDeadline,
         ]);
 
+        // Process each entry in the peer names peers.
         for (const selectedRemotePeer of peerNamesPeers) {
             peerNamesMap.set(selectedRemotePeer.id, selectedRemotePeer.name);
         }
@@ -806,6 +829,7 @@ function formatPeerLabel(
     registeredDeviceID: string,
     peerLabelMap: Map<string, string>,
 ): string {
+    // Exit early when the registered device ID is unavailable.
     if (!registeredDeviceID) return 'the other device';
 
     return peerLabelMap.get(registeredDeviceID)
@@ -862,9 +886,11 @@ function buildButtonEl(
     conflictClassName: string,
     currentEventHandler: () => void,
 ): HTMLButtonElement {
+    // Build the button before inserting it into the page.
     const createElementBtn = document.createElement('button');
     createElementBtn.type = 'button';
     createElementBtn.className = conflictClassName;
+    // Display the new button text without interpreting it as markup.
     createElementBtn.textContent = visibleDisplayLabel;
     createElementBtn.addEventListener('click', currentEventHandler);
 
@@ -878,12 +904,13 @@ function buildButtonEl(
 function buildTextEl(
     textElTag: string,
     conflictClassName: string,
-    displayContentContainer: string,
+    conflictLabelText: string,
 ): HTMLElement {
-    const createElementEl = document.createElement(textElTag);
+    // Build the conflict text before inserting it into the page.
+    const conflictTextElement = document.createElement(textElTag);
 
-    if (conflictClassName) createElementEl.className = conflictClassName;
+    if (conflictClassName) conflictTextElement.className = conflictClassName;
 
-    createElementEl.textContent = displayContentContainer;
-    return createElementEl;
+    conflictTextElement.textContent = conflictLabelText;
+    return conflictTextElement;
 }

@@ -35,8 +35,8 @@ const monitoringLogBuffer: SystemLogEntry[] = [];
 
 
 // Subscribers are notified whenever their corresponding buffer changes.
-const monitoringActivitySubscribers = new Set<() => void>();
-const monitoringLogSubscribers = new Set<() => void>();
+const activityFeedListeners = new Set<() => void>();
+const systemLogListeners = new Set<() => void>();
 
 /** Put a row at the front of its session history and drop any expired rows.
  * The caller handles duplicate detection and notifies its own listeners. */
@@ -71,7 +71,7 @@ function currentClockLabel(): string {
  * Notify every component currently subscribed to activity-feed updates.
  */
 function notifyActivityListeners() {
-    for (const onActivityChanged of monitoringActivitySubscribers) {
+    for (const onActivityChanged of activityFeedListeners) {
         onActivityChanged();
     }
 }
@@ -81,7 +81,7 @@ function notifyActivityListeners() {
  * Notify every component currently subscribed to diagnostic-log updates.
  */
 function notifyLogListeners() {
-    for (const onLogChanged of monitoringLogSubscribers) {
+    for (const onLogChanged of systemLogListeners) {
         onLogChanged();
     }
 }
@@ -116,6 +116,7 @@ export function appendActivityFeedEntry(
     prependMonitoringEntry(monitoringActivityBuffer, {
         timestamp: currentClockLabel(),
         source: currentEventSource,
+        // Keep the user-visible message with its corresponding state.
         message: normalizedActivityMessage,
     });
 
@@ -142,10 +143,10 @@ export function clearActivityFeedEntries() {
 export function subscribeActivityFeed(
     registeredEventListener: () => void,
 ): () => void {
-    monitoringActivitySubscribers.add(registeredEventListener);
+    activityFeedListeners.add(registeredEventListener);
 
     return () => {
-        monitoringActivitySubscribers.delete(registeredEventListener);
+        activityFeedListeners.delete(registeredEventListener);
     };
 }
 
@@ -160,15 +161,16 @@ export function appendSystemLog(
 ) {
     const normalizedLogMessage = currentStatusMessage.trim();
 
+    // Exit early when the normalized log message is unavailable.
     if (!normalizedLogMessage) return;
 
-    const systemLogHead = monitoringLogBuffer[0];
+    const latestSystemLogEntry = monitoringLogBuffer[0];
 
     // Only adjacent duplicates are dropped. A later recurrence still appears.
     if (
-        systemLogHead &&
-        systemLogHead.level === currentLogLevel &&
-        systemLogHead.message === normalizedLogMessage
+        latestSystemLogEntry &&
+        latestSystemLogEntry.level === currentLogLevel &&
+        latestSystemLogEntry.message === normalizedLogMessage
     ) {
         return;
     }
@@ -177,6 +179,7 @@ export function appendSystemLog(
     prependMonitoringEntry(monitoringLogBuffer, {
         timestamp: currentClockLabel(),
         level: currentLogLevel,
+        // Keep the user-visible message with its corresponding state.
         message: normalizedLogMessage,
     });
 
@@ -202,10 +205,10 @@ export function clearSystemLogEntries() {
 export function subscribeSystemLogs(
     registeredEventListener: () => void,
 ): () => void {
-    monitoringLogSubscribers.add(registeredEventListener);
+    systemLogListeners.add(registeredEventListener);
 
     return () => {
-        monitoringLogSubscribers.delete(registeredEventListener);
+        systemLogListeners.delete(registeredEventListener);
     };
 }
 
@@ -217,15 +220,17 @@ export function subscribeSystemLogs(
 function buildEmptyPlaceholder(
     currentDisplayText: string,
 ): HTMLDivElement {
-    const createElementBox = document.createElement('div');
-    createElementBox.className = 'activity-log-empty';
+    // Build the monitoring empty state before inserting it into the page.
+    const monitoringEmptyState = document.createElement('div');
+    monitoringEmptyState.className = 'activity-log-empty';
 
     const visibleDisplayLabel = document.createElement('p');
+    // Display the new display label text without interpreting it as markup.
     visibleDisplayLabel.textContent = currentDisplayText;
 
-    createElementBox.appendChild(visibleDisplayLabel);
+    monitoringEmptyState.appendChild(visibleDisplayLabel);
 
-    return createElementBox;
+    return monitoringEmptyState;
 }
 
 
@@ -236,11 +241,12 @@ function buildLogSpan(
     monitoringClassName: string,
     currentDisplayText: string,
 ): HTMLSpanElement {
-    const createElementEl = document.createElement('span');
-    createElementEl.className = monitoringClassName;
-    createElementEl.textContent = currentDisplayText;
+    // Build the styled log span before inserting it into the page.
+    const styledLogSpan = document.createElement('span');
+    styledLogSpan.className = monitoringClassName;
+    styledLogSpan.textContent = currentDisplayText;
 
-    return createElementEl;
+    return styledLogSpan;
 }
 
 
@@ -250,17 +256,18 @@ function buildLogSpan(
  */
 export function renderActivityEntriesInto(
     currentViewContainer: HTMLElement | null,
-    entriesIntoCounter: HTMLElement | null,
+    visibleEntryCountElement: HTMLElement | null,
 ) {
 
     // Keep the visible counter synchronized with the current buffer size.
-    if (entriesIntoCounter) {
+    if (visibleEntryCountElement) {
         const entriesIntoUnit =
             monitoringActivityBuffer.length === 1
                 ? 'event'
                 : 'events';
 
-        entriesIntoCounter.textContent =
+        // Display the new entry count text without interpreting it as markup.
+        visibleEntryCountElement.textContent =
             `${monitoringActivityBuffer.length} ${entriesIntoUnit}`;
     }
 
@@ -305,6 +312,7 @@ export function renderActivityEntriesInto(
             ),
         );
 
+        // Place the data row inside the view.
         currentViewContainer.appendChild(currentDataRow);
     }
 }
@@ -317,7 +325,7 @@ export function renderActivityEntriesInto(
  */
 export function renderSystemLogEntriesInto(
     currentViewContainer: HTMLElement | null,
-    entriesIntoCounter: HTMLElement | null,
+    visibleEntryCountElement: HTMLElement | null,
     monitoringActiveFilter: 'all' | SystemLogLevel,
 ) {
 
@@ -330,13 +338,14 @@ export function renderSystemLogEntriesInto(
             );
 
 
-    if (entriesIntoCounter) {
+    if (visibleEntryCountElement) {
         const entriesIntoUnit =
             entriesIntoFiltered.length === 1
                 ? 'entry'
                 : 'entries';
 
-        entriesIntoCounter.textContent =
+        // Display the new entry count text without interpreting it as markup.
+        visibleEntryCountElement.textContent =
             `${entriesIntoFiltered.length} ${entriesIntoUnit}`;
     }
 
@@ -389,6 +398,7 @@ export function renderSystemLogEntriesInto(
             ),
         );
 
+        // Place the data row inside the view.
         currentViewContainer.appendChild(currentDataRow);
     }
 }

@@ -38,6 +38,7 @@
     --accent-red: #ef4444;
     color-scheme: dark;
     color: var(--text-primary);
+    /* Use the shared surface color for this element. */
     background: var(--bg-base);
     font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
     font-size: 13px;
@@ -50,6 +51,7 @@
     }
 
     [hidden] {
+        /* Omit this content from layout while it is hidden. */
         display: none !important;
     }
 
@@ -59,6 +61,7 @@
         width: 100%;
         height: 100%;
         margin: 0;
+        /* Clip content at the bounds of its container. */
         overflow: hidden;
         background: var(--bg-base);
         color: var(--text-primary);
@@ -74,6 +77,7 @@
         cursor: pointer;
     }
 
+    /* Give unavailable controls a distinct visual state. */
     button:disabled {
         opacity: 0.48;
         cursor: not-allowed;
@@ -88,6 +92,7 @@ button,
 .peer-option,
 .diagnostics-summary {
     user-select: none;
+    /* Animate the appearance change when the control enters its next state. */
     transition: transform 90ms cubic-bezier(0.2, 0, 0, 1), background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
@@ -114,6 +119,7 @@ button:focus-visible,
 .diagnostics-summary:focus-visible,
 input:focus-visible {
     outline: 2px solid var(--accent-blue);
+    /* Keep the focus ring separated from the border of the control. */
     outline-offset: 2px;
 }
 
@@ -122,15 +128,18 @@ input[type="checkbox"],
 input[type="radio"] {
     appearance: none;
     -webkit-appearance: none;
+    /* Lay out rows or columns without depending on child margins. */
     display: inline-grid;
     place-content: center;
     width: 15px;
     height: 15px;
     margin: 0;
     border: 1px solid rgba(255, 255, 255, 0.22);
+    /* Use the shared surface color for this element. */
     background: var(--bg-base);
     flex-shrink: 0;
     cursor: pointer;
+    /* Animate the appearance change when the control enters its next state. */
     transition: background-color 120ms ease, border-color 120ms ease;
 }
 
@@ -142,6 +151,7 @@ input[type="radio"] {
     border-radius: 9999px;
 }
 
+/* Show the selected value when this form control is checked. */
 input[type="checkbox"]:checked {
     border-color: var(--accent-blue);
     background: var(--accent-blue);
@@ -197,6 +207,7 @@ input[type="radio"]:checked::before {
     border-radius: 9999px;
 }
 
+/* Highlight the control while it is under the pointer. */
 ::-webkit-scrollbar-thumb:hover {
     background: rgba(255, 255, 255, 0.24);
 }
@@ -208,6 +219,7 @@ input[type="radio"]:checked::before {
     display: grid;
     grid-template-columns: var(--sidebar-width) 6px minmax(0, 1fr);
     height: 100vh;
+    /* Clip content at the bounds of its container. */
     overflow: hidden;
     background: var(--bg-base);
 }
@@ -216,13 +228,16 @@ input[type="radio"]:checked::before {
 .sidebar {
     width: var(--sidebar-width);
     flex-shrink: 0;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     gap: 14px;
     padding: 16px 12px 12px;
+    /* Use the shared divider color to separate this surface. */
     border-right: 1px solid var(--border-hairline);
     background: var(--bg-rail);
     min-height: 0;
+    /* Let this section scroll when its contents exceed the available space. */
     overflow-y: auto;
 }
 
@@ -232,6 +247,7 @@ input[type="radio"]:checked::before {
     position: relative;
     z-index: 2;
     width: 6px;
+    /* Show that the pointer can drag this divider horizontally. */
     cursor: col-resize;
     background: transparent;
     transition: background-color 120ms ease;
@@ -241,11 +257,13 @@ input[type="radio"]:checked::before {
 .sidebar-resize-handle:hover,
 .sidebar-resize-handle:focus-visible,
 body.is-resizing-sidebar .sidebar-resize-handle {
+    /* Distinguish this interaction state using its surface color. */
     background: color-mix(in srgb, var(--accent-blue) 55%, transparent);
     outline: 0;
 }
 
 body.is-resizing-sidebar {
+    /* Show that the pointer can drag this divider horizontally. */
     cursor: col-resize;
     user-select: none;
 }
@@ -254,6 +272,7 @@ body.is-resizing-sidebar {
 .brand {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 10px;
     padding: 4px 6px;
     user-select: none;
@@ -268,6 +287,7 @@ body.is-resizing-sidebar {
     border-radius: 7px;
     background: var(--accent-blue);
     color: #fff;
+    /* Keep this item at its own size when neighboring content needs room. */
     flex-shrink: 0;
 }
 
@@ -300,6 +320,7 @@ body.is-resizing-sidebar {
     padding: 0 8px;
     margin: 2px 0 4px;
     height: 20px;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     color: var(--text-quaternary);
@@ -320,9 +341,11 @@ body.is-resizing-sidebar {
 .dashboard-tab,
 .sidebar-conflicts,
 .sidebar-action {
+    /* Provide a positioning reference for absolutely positioned children. */
     position: relative;
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     width: 100%;
     height: 30px;
@@ -334,6 +357,7 @@ body.is-resizing-sidebar {
     text-align: left;
     font-size: 13px;
     font-weight: 500;
+    /* Keep this label on one line. */
     white-space: nowrap;
 }
 
@@ -341,6 +365,7 @@ body.is-resizing-sidebar {
 .sidebar-conflicts:hover,
 .sidebar-action:hover {
     color: var(--text-primary);
+    /* Distinguish this interaction state using its surface color. */
     background: var(--bg-hover);
 }
 
@@ -348,6 +373,7 @@ body.is-resizing-sidebar {
 .dashboard-tab.active-tab {
     color: var(--text-primary);
     font-weight: 600;
+    /* Use the shared divider color to separate this surface. */
     border-color: var(--border-hairline);
     background: var(--bg-surface);
 }
@@ -359,6 +385,7 @@ body.is-resizing-sidebar {
     place-items: center;
     width: 20px;
     height: 20px;
+    /* Keep this item at its own size when neighboring content needs room. */
     flex-shrink: 0;
     color: var(--text-quaternary);
 }
@@ -369,10 +396,12 @@ body.is-resizing-sidebar {
 }
 
 .icon-slot-16 {
+    /* Lay out rows or columns without depending on child margins. */
     display: grid;
     place-items: center;
     width: 16px;
     height: 16px;
+    /* Keep this item at its own size when neighboring content needs room. */
     flex-shrink: 0;
 }
 
@@ -407,6 +436,7 @@ body.is-resizing-sidebar {
     min-width: 20px;
     height: 18px;
     padding: 0 6px;
+    /* Lay out the contents along a shared flex axis. */
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -416,6 +446,7 @@ body.is-resizing-sidebar {
     color: var(--accent-amber);
     font-size: 11px;
     font-weight: 600;
+    /* Keep number widths stable as counts or durations change. */
     font-variant-numeric: tabular-nums;
 }
 
@@ -430,17 +461,20 @@ body.is-resizing-sidebar {
 .local-node-card {
     margin-top: auto;
     padding: 10px 12px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 8px;
     background: var(--bg-surface);
     cursor: pointer;
 }
 
+/* Highlight the control while it is under the pointer. */
 .local-node-card:hover {
     border-color: rgba(255, 255, 255, 0.2);
     background: var(--bg-elevated);
 }
 
+/* Show keyboard focus on this control when it needs an indicator. */
 .local-node-card:focus-visible {
     outline: 2px solid var(--accent-blue);
     outline-offset: 2px;
@@ -454,10 +488,12 @@ body.is-resizing-sidebar {
     flex-direction: column;
     flex: 0 1 188px;
     min-height: 76px;
+    /* Cap the height so this section stays within the surrounding layout. */
     max-height: 208px;
     margin-top: auto;
     margin-bottom: 0;
     padding: 10px;
+    /* Clip content at the bounds of its container. */
     overflow: hidden;
 }
 
@@ -479,6 +515,7 @@ body.is-resizing-sidebar {
 .sidebar .sidebar-activity-card .activity-body {
     flex: 1;
     min-height: 0;
+    /* Cap the height so this section stays within the surrounding layout. */
     max-height: 154px;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -502,6 +539,7 @@ body.is-resizing-sidebar {
     font-size: 12.5px;
     font-weight: 600;
     color: var(--text-primary);
+    /* Clip content at the bounds of its container. */
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -512,9 +550,11 @@ body.is-resizing-sidebar {
     margin-top: 2px;
     color: var(--text-muted);
     font-size: 11px;
+    /* Keep number widths stable as counts or durations change. */
     font-variant-numeric: tabular-nums;
     overflow: hidden;
     text-overflow: ellipsis;
+    /* Keep this label on one line. */
     white-space: nowrap;
 }
 
@@ -540,9 +580,11 @@ body.is-resizing-sidebar {
 .workspace-shell {
     min-width: 0;
     height: 100vh;
+    /* Let nested content shrink within the available height. */
     min-height: 0;
     overflow: hidden;
     background: var(--bg-base);
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
 }
@@ -551,12 +593,15 @@ body.is-resizing-sidebar {
 .workspace-header {
     position: sticky;
     top: 0;
+    /* Order this surface relative to the surrounding layers. */
     z-index: 5;
     display: flex;
     align-items: center;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     min-height: 52px;
     padding: 0 20px;
+    /* Use the shared divider color to separate this surface. */
     border-bottom: 1px solid var(--border-hairline);
     background: var(--bg-base);
     flex-shrink: 0;
@@ -575,6 +620,7 @@ body.is-resizing-sidebar {
     margin: 2px 0 0;
     color: var(--text-muted);
     font-size: 11.5px;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     gap: 6px;
@@ -587,6 +633,7 @@ body.is-resizing-sidebar {
     height: 7px;
     border-radius: 9999px;
     background: var(--accent-green);
+    /* Keep this item at its own size when neighboring content needs room. */
     flex-shrink: 0;
 }
 
@@ -602,6 +649,7 @@ body.is-resizing-sidebar {
 #sync-dashboard-panel {
     display: flex;
     flex: 1;
+    /* Let nested content shrink within the available height. */
     min-height: 0;
     flex-direction: column;
     overflow: hidden;
@@ -611,6 +659,7 @@ body.is-resizing-sidebar {
 #connections-panel {
     flex: 1;
     min-height: 0;
+    /* Let this section scroll when its contents exceed the available space. */
     overflow: auto;
 }
 
@@ -619,6 +668,7 @@ body.is-resizing-sidebar {
 .connection-banner {
     display: flex;
     align-items: center;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     gap: 12px;
     margin: 0 0 14px;
@@ -634,6 +684,7 @@ body.is-resizing-sidebar {
 .connection-banner-left {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     min-width: 0;
 }
@@ -646,6 +697,7 @@ body.is-resizing-sidebar {
     background: color-mix(in srgb, var(--accent-amber) 14%, transparent);
     font-size: 12px;
     font-weight: 600;
+    /* Keep this label on one line. */
     white-space: nowrap;
 }
 
@@ -654,6 +706,7 @@ body.is-resizing-sidebar {
 .btn-primary,
 .btn-secondary {
     display: inline-flex;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     justify-content: center;
     gap: 6px;
@@ -662,6 +715,7 @@ body.is-resizing-sidebar {
     border-radius: 7px;
     font-size: 12.5px;
     font-weight: 600;
+    /* Keep this label on one line. */
     white-space: nowrap;
 }
 
@@ -672,6 +726,7 @@ body.is-resizing-sidebar {
     color: #ffffff;
 }
 
+/* Give unavailable controls a distinct visual state. */
 .btn-primary:hover:not(:disabled) {
     background: var(--accent-blue-hover);
     border-color: #60a5fa;
@@ -685,6 +740,7 @@ body.is-resizing-sidebar {
 }
 
 .btn-secondary:hover:not(:disabled) {
+    /* Distinguish this interaction state using its surface color. */
     background: color-mix(in srgb, var(--bg-elevated) 85%, #ffffff);
 }
 
@@ -693,6 +749,7 @@ body.is-resizing-sidebar {
 .select-file-to-sync {
     display: flex;
     align-items: center;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     gap: 12px;
     margin-bottom: 10px;
@@ -711,6 +768,7 @@ body.is-resizing-sidebar {
     margin: 0;
     color: var(--text-muted);
     font-size: 12px;
+    /* Clip content at the bounds of its container. */
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -720,6 +778,7 @@ body.is-resizing-sidebar {
 .header-actions {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 12px;
     flex-shrink: 0;
 }
@@ -741,9 +800,11 @@ body.is-resizing-sidebar {
     position: relative;
     display: flex;
     flex: 1;
+    /* Let nested content shrink within the available height. */
     min-height: 0;
     flex-direction: column;
     overflow: visible;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 8px;
     background: var(--bg-surface);
@@ -753,19 +814,23 @@ body.is-resizing-sidebar {
 .file-table-bar {
     display: flex;
     align-items: center;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     gap: 12px;
     min-height: 36px;
     padding: 4px 12px;
+    /* Use the shared divider color to separate this surface. */
     border-bottom: 1px solid var(--border-hairline);
     background: color-mix(in srgb, #ffffff 2%, var(--bg-surface));
 }
 
 #file-list-status {
     margin: 0;
+    /* Let this item shrink below its intrinsic text width. */
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    /* Keep this label on one line. */
     white-space: nowrap;
     color: var(--text-muted);
     font-size: 12px;
@@ -775,6 +840,7 @@ body.is-resizing-sidebar {
 .file-table-tools {
     display: inline-flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 7px;
     min-width: 0;
 }
@@ -787,6 +853,7 @@ body.is-resizing-sidebar {
     width: min(190px, 26vw);
     height: 27px;
     padding: 0 8px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 6px;
     background: var(--bg-base);
@@ -799,6 +866,7 @@ body.is-resizing-sidebar {
 
 .file-search input {
     width: 100%;
+    /* Let this item shrink below its intrinsic text width. */
     min-width: 0;
     padding: 0;
     border: 0;
@@ -821,9 +889,11 @@ body.is-resizing-sidebar {
 .file-filter-menu summary {
     display: inline-flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 5px;
     height: 28px;
     padding: 0 9px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 6px;
     background: var(--bg-elevated);
@@ -835,6 +905,7 @@ body.is-resizing-sidebar {
 }
 
 .file-filter-menu summary::-webkit-details-marker {
+    /* Omit this content from layout while it is hidden. */
     display: none;
 }
 
@@ -859,6 +930,7 @@ body.is-resizing-sidebar {
     position: absolute;
     top: calc(100% + 7px);
     right: 0;
+    /* Order this surface relative to the surrounding layers. */
     z-index: 20;
     display: grid;
     gap: 9px;
@@ -866,6 +938,7 @@ body.is-resizing-sidebar {
     padding: 10px;
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 8px;
+    /* Use the shared surface color for this element. */
     background: var(--bg-elevated);
     box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
 }
@@ -877,6 +950,7 @@ body.is-resizing-sidebar {
     color: var(--text-muted);
     font-size: 11px;
     font-weight: 600;
+    /* Let this item shrink below its intrinsic text width. */
     min-width: 0;
 }
 
@@ -885,21 +959,26 @@ body.is-resizing-sidebar {
 .custom-date-range input {
     width: 100%;
     min-width: 0;
+    /* Limit horizontal growth as the window gets wider. */
     max-width: 100%;
     height: 29px;
     padding: 0 8px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 5px;
     outline: 0;
+    /* Use the shared surface color for this element. */
     background: var(--bg-base);
     color: var(--text-secondary);
     font-size: 12px;
 }
 
+/* Show keyboard focus on this control when it needs an indicator. */
 .file-filter-popover select:focus-visible,
 .custom-date-range input:focus-visible,
 .filter-dropdown-trigger:focus-visible {
     outline: 2px solid var(--accent-blue);
+    /* Keep the focus ring separated from the border of the control. */
     outline-offset: 2px;
 }
 
@@ -910,6 +989,7 @@ body.is-resizing-sidebar {
     width: 1px;
     height: 1px;
     opacity: 0;
+    /* Allow pointer input to pass through this layer. */
     pointer-events: none;
 }
 
@@ -917,17 +997,20 @@ body.is-resizing-sidebar {
 .filter-dropdown {
     position: relative;
     width: 100%;
+    /* Let this item shrink below its intrinsic text width. */
     min-width: 0;
 }
 
 .filter-dropdown-trigger {
     display: flex;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     width: 100%;
     height: 29px;
     padding: 0 8px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 5px;
     background: var(--bg-base);
@@ -937,6 +1020,7 @@ body.is-resizing-sidebar {
     text-align: left;
 }
 
+/* Highlight the control while it is under the pointer. */
 .filter-dropdown-trigger:hover {
     border-color: rgba(255, 255, 255, 0.18);
     color: var(--text-primary);
@@ -952,6 +1036,7 @@ body.is-resizing-sidebar {
 .filter-dropdown-label {
     overflow: hidden;
     text-overflow: ellipsis;
+    /* Keep this label on one line. */
     white-space: nowrap;
 }
 
@@ -961,15 +1046,19 @@ body.is-resizing-sidebar {
     top: calc(100% + 4px);
     left: 0;
     right: 0;
+    /* Order this surface relative to the surrounding layers. */
     z-index: 30;
     display: none;
     flex-direction: column;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 2px;
     padding: 4px;
     max-height: calc(3 * 28px + 12px);
+    /* Let this section scroll when its contents exceed the available space. */
     overflow-y: auto;
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 6px;
+    /* Use the shared surface color for this element. */
     background: var(--bg-elevated);
     box-shadow: 0 12px 26px rgba(0, 0, 0, 0.55);
 }
@@ -983,6 +1072,7 @@ body.is-resizing-sidebar {
 .filter-dropdown-option {
     flex: 0 0 auto;
     display: flex;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     width: 100%;
     height: 28px;
@@ -994,11 +1084,13 @@ body.is-resizing-sidebar {
     font-size: 12px;
     font-weight: 500;
     text-align: left;
+    /* Keep this label on one line. */
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
+/* Highlight the control while it is under the pointer. */
 .filter-dropdown-option:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
@@ -1015,6 +1107,7 @@ body.is-resizing-sidebar {
 .custom-date-range {
     display: grid;
     grid-template-columns: 1fr;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 7px;
 }
 
@@ -1027,6 +1120,7 @@ body.is-resizing-sidebar {
     justify-self: end;
     height: 25px;
     padding: 0 9px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 5px;
     background: var(--bg-base);
@@ -1035,6 +1129,7 @@ body.is-resizing-sidebar {
     font-weight: 600;
 }
 
+/* Give unavailable controls a distinct visual state. */
 .clear-filters-button:hover:not(:disabled) {
     color: var(--text-primary);
     background: var(--bg-hover);
@@ -1044,12 +1139,14 @@ body.is-resizing-sidebar {
 .table-icon-button {
     display: inline-flex;
     flex: 0 0 auto;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     justify-content: center;
     gap: 5px;
     min-width: 76px;
     height: 28px;
     padding: 0 9px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 6px;
     background: var(--bg-elevated);
@@ -1058,9 +1155,11 @@ body.is-resizing-sidebar {
     font-weight: 600;
 }
 
+/* Give unavailable controls a distinct visual state. */
 .table-icon-button:hover:not(:disabled) {
     border-color: rgba(255, 255, 255, 0.18);
     color: var(--text-primary);
+    /* Distinguish this interaction state using its surface color. */
     background: var(--bg-hover);
 }
 
@@ -1080,6 +1179,7 @@ body.is-resizing-sidebar {
 .chunk-size-readout {
     color: var(--text-muted);
     font-size: 11.5px;
+    /* Keep number widths stable as counts or durations change. */
     font-variant-numeric: tabular-nums;
 }
 
@@ -1087,6 +1187,7 @@ body.is-resizing-sidebar {
 #sync-dashboard-panel .file-table-scroll {
     flex: 1;
     min-height: 0;
+    /* Cap the height so this section stays within the surrounding layout. */
     max-height: none !important;
     overflow: auto;
 }
@@ -1096,15 +1197,18 @@ body.is-resizing-sidebar {
 .file-refresh-overlay {
     position: absolute;
     inset: 0;
+    /* Order this surface relative to the surrounding layers. */
     z-index: 5;
     display: flex;
     align-items: center;
     justify-content: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
     color: var(--text-secondary);
     font-size: 12px;
     font-weight: 500;
+    /* Allow pointer input to pass through this layer. */
     pointer-events: none;
     backdrop-filter: blur(2px);
 }
@@ -1117,6 +1221,7 @@ body.is-resizing-sidebar {
 
 .file-details .file-table-scroll,
 .file-details .file-table-bar {
+    /* Animate the appearance change when the control enters its next state. */
     transition: opacity 140ms ease;
 }
 
@@ -1142,6 +1247,7 @@ body.is-resizing-sidebar {
     height: 32px;
     padding: 0 10px;
     color: var(--text-quaternary);
+    /* Use the shared divider color to separate this surface. */
     border-bottom: 1px solid var(--border-hairline);
     background: var(--bg-surface);
     font-size: 10.5px;
@@ -1165,6 +1271,7 @@ body.is-resizing-sidebar {
     border-bottom: 0;
 }
 
+/* Highlight the control while it is under the pointer. */
 .file-table tbody tr:hover {
     background: var(--bg-hover);
 }
@@ -1176,6 +1283,7 @@ body.is-resizing-sidebar {
 
 .file-table th:not(:last-child),
 .file-table td:not(:last-child) {
+    /* Use the shared divider color to separate this surface. */
     border-right: 1px solid var(--border-faint);
 }
 
@@ -1196,6 +1304,7 @@ body.is-resizing-sidebar {
 .file-table td:nth-child(2) {
     color: var(--text-primary);
     overflow: hidden;
+    /* Show when a label has been shortened to fit. */
     text-overflow: ellipsis;
     white-space: nowrap;
     font-weight: 500;
@@ -1218,14 +1327,17 @@ body.is-resizing-sidebar {
 #client-connected-panel { container: connected-client / inline-size; }
 .client-connected-actions {
     display: grid;
+    /* Allow grid tracks to shrink when text or numbers are wide. */
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
     margin-top: 6px;
 }
 .client-connected-actions > button {
+    /* Lay out the contents along a shared flex axis. */
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    /* Let this item shrink below its intrinsic text width. */
     min-width: 0;
     min-height: 34px;
     height: auto;
@@ -1235,6 +1347,7 @@ body.is-resizing-sidebar {
     font-weight: 600;
     line-height: 18px;
     white-space: normal;
+    /* Allow long text to break instead of widening its container. */
     overflow-wrap: anywhere;
     text-align: center;
 }
@@ -1254,6 +1367,7 @@ body.is-resizing-sidebar {
     text-decoration: underline;
     text-underline-offset: 2px;
 }
+/* Highlight the control while it is under the pointer. */
 .link-action-button:hover { color: #93c5fd; }
 .btn-danger-outline {
     padding: 8px 12px;
@@ -1265,6 +1379,7 @@ body.is-resizing-sidebar {
     font-weight: 500;
     cursor: pointer;
 }
+/* Give unavailable controls a distinct visual state. */
 .btn-danger-outline:hover:not(:disabled) {
     background: rgba(244, 63, 94, 0.16);
     border-color: rgba(244, 63, 94, 0.7);
@@ -1274,14 +1389,17 @@ body.is-resizing-sidebar {
 #client-connected-details { display: flex; flex-direction: column; gap: 6px; }
 .role-selector-bar {
     grid-column: 1 / -1;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     justify-content: space-between;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 14px;
     height: 78px;
     box-sizing: border-box;
     padding: 12px 16px;
     border-radius: 8px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-left: 3px solid var(--border-subtle, #475569);
     background: var(--bg-surface);
@@ -1293,14 +1411,17 @@ body.is-resizing-sidebar {
     border-left-color: #10b981;
 }
 .role-selector-copy {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     justify-content: flex-start;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 4px;
     height: 52px;
     min-width: 0;
 }
 .role-selector-title-row {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     gap: 8px;
@@ -1314,6 +1435,7 @@ body.is-resizing-sidebar {
 }
 .role-badge {
     display: inline-flex;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     height: 20px;
     box-sizing: border-box;
@@ -1322,6 +1444,7 @@ body.is-resizing-sidebar {
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.02em;
+    /* Keep this label on one line. */
     white-space: nowrap;
     background: rgba(148, 163, 184, 0.14);
     color: var(--text-muted);
@@ -1345,6 +1468,7 @@ body.is-resizing-sidebar {
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
+    /* Clip content at the bounds of its container. */
     overflow: hidden;
 }
 #node-role-select {
@@ -1354,21 +1478,25 @@ body.is-resizing-sidebar {
     padding: 0 12px;
     border-radius: 6px;
     border: 1px solid rgba(148, 163, 184, 0.35);
+    /* Use the shared surface color for this element. */
     background: var(--bg-base);
     color: var(--text-primary);
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
+    /* Keep this item at its own size when neighboring content needs room. */
     flex-shrink: 0;
 }
 #node-role-select:hover {
     border-color: var(--accent-blue);
 }
+/* Show keyboard focus on this control when it needs an indicator. */
 #node-role-select:focus-visible {
     outline: 2px solid var(--accent-blue);
     outline-offset: 2px;
 }
 .coordinator-pairing-card {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -1377,6 +1505,7 @@ body.is-resizing-sidebar {
     display: flex;
     flex-direction: column;
     justify-content: flex-start;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 12px;
     max-height: 360px;
     overflow-y: auto;
@@ -1386,6 +1515,7 @@ body.is-resizing-sidebar {
     width: 100%;
 }
 .coordinator-start-body {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -1401,6 +1531,7 @@ body.is-resizing-sidebar {
 }
 .copy-address-row {
     display: flex;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -1408,12 +1539,14 @@ body.is-resizing-sidebar {
     box-sizing: border-box;
     padding: 0 6px 0 10px;
     border-radius: 6px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-faint);
     background: var(--bg-base);
 }
 .copy-address-row code {
     font-size: 12.5px;
     color: var(--text-primary);
+    /* Clip content at the bounds of its container. */
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1422,10 +1555,12 @@ body.is-resizing-sidebar {
     height: 24px;
     padding: 0 10px;
     font-size: 12px;
+    /* Keep this item at its own size when neighboring content needs room. */
     flex-shrink: 0;
 }
 .coordinator-checkbox-row {
     display: flex;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     gap: 8px;
     min-height: 22px;
@@ -1439,6 +1574,7 @@ body.is-resizing-sidebar {
     margin: 0;
     width: 15px;
     height: 15px;
+    /* Keep this item at its own size when neighboring content needs room. */
     flex-shrink: 0;
 }
 .coordinator-stop-pairing-btn {
@@ -1453,6 +1589,7 @@ body.is-resizing-sidebar {
     text-align: center;
     cursor: pointer;
 }
+/* Give unavailable controls a distinct visual state. */
 .coordinator-stop-pairing-btn:hover:not(:disabled) {
     background: rgba(245, 158, 11, 0.22);
     border-color: rgba(245, 158, 11, 0.8);
@@ -1460,6 +1597,7 @@ body.is-resizing-sidebar {
 }
 .coordinator-stop-pairing-btn.is-hidden-slot {
     visibility: hidden;
+    /* Allow pointer input to pass through this layer. */
     pointer-events: none;
 }
 
@@ -1474,11 +1612,13 @@ body.is-resizing-sidebar {
     color: #F3F4F6;
     box-shadow: 0 24px 48px rgba(0, 0, 0, 0.6);
 }
+/* Separate the modal dialog from the workspace behind it. */
 .fs-modal-dialog::backdrop {
     background: rgba(8, 10, 14, 0.72);
     backdrop-filter: blur(4px);
 }
 .fs-modal-header {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     gap: 10px;
@@ -1486,11 +1626,13 @@ body.is-resizing-sidebar {
 }
 .fs-modal-icon {
     display: inline-flex;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     justify-content: center;
     width: 30px;
     height: 30px;
     border-radius: 8px;
+    /* Keep this item at its own size when neighboring content needs room. */
     flex-shrink: 0;
 }
 .fs-modal-icon.is-danger {
@@ -1509,6 +1651,7 @@ body.is-resizing-sidebar {
     color: #F3F4F6;
 }
 .fs-modal-body {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -1532,11 +1675,13 @@ body.is-resizing-sidebar {
 }
 .fs-modal-input:focus {
     outline: 2px solid #3B82F6;
+    /* Keep the focus ring separated from the border of the control. */
     outline-offset: 1px;
 }
 .fs-modal-footer {
     display: flex;
     justify-content: flex-end;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     margin-top: 16px;
 }
@@ -1547,6 +1692,7 @@ body.is-resizing-sidebar {
     font-weight: 600;
     cursor: pointer;
     user-select: none;
+    /* Animate the appearance change when the control enters its next state. */
     transition: transform 90ms ease, background 120ms ease, border-color 120ms ease;
 }
 .fs-modal-btn:active {
@@ -1558,6 +1704,7 @@ body.is-resizing-sidebar {
     border: 1px solid rgba(255, 255, 255, 0.12);
     color: #D1D5DB;
 }
+/* Highlight the control while it is under the pointer. */
 .fs-modal-btn-cancel:hover {
     background: rgba(255, 255, 255, 0.1);
 }
@@ -1567,6 +1714,7 @@ body.is-resizing-sidebar {
     color: #FFFFFF;
 }
 .fs-modal-btn-primary:hover {
+    /* Distinguish this interaction state using its surface color. */
     background: #3B82F6;
 }
 .fs-modal-btn-danger {
@@ -1574,6 +1722,7 @@ body.is-resizing-sidebar {
     border: 1px solid #EF4444;
     color: #FFFFFF;
 }
+/* Highlight the control while it is under the pointer. */
 .fs-modal-btn-danger:hover {
     background: #EF4444;
 }
@@ -1582,16 +1731,20 @@ body.is-resizing-sidebar {
     position: fixed;
     right: 16px;
     bottom: 16px;
+    /* Order this surface relative to the surrounding layers. */
     z-index: 9999;
     display: flex;
     flex-direction: column;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     max-width: 340px;
 }
 .fs-toast {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 10px;
     padding: 10px 12px;
     border-radius: 10px;
@@ -1600,6 +1753,7 @@ body.is-resizing-sidebar {
     color: #F3F4F6;
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
     font-size: 12.5px;
+    /* Animate the appearance change when the control enters its next state. */
     transition: opacity 150ms ease, transform 150ms ease;
 }
 .fs-toast.is-leaving {
@@ -1621,6 +1775,7 @@ body.is-resizing-sidebar {
     cursor: pointer;
     padding: 0 2px;
 }
+/* Highlight the control while it is under the pointer. */
 .fs-toast-close:hover { color: #F3F4F6; }
 .coordinator-pairing-card {
     border-top: 2px solid rgba(59, 130, 246, 0.55);
@@ -1629,11 +1784,13 @@ body.is-resizing-sidebar {
     border-top: 2px solid rgba(16, 185, 129, 0.5);
 }
 .coordinator-session-footer {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     gap: 8px;
     margin-top: 4px;
     padding-top: 12px;
+    /* Use the shared divider color to separate this surface. */
     border-top: 1px solid var(--border-hairline);
 }
 .coordinator-session-label {
@@ -1654,6 +1811,7 @@ body.is-resizing-sidebar {
     height: 1px;
     padding: 0;
     margin: -1px;
+    /* Clip content at the bounds of its container. */
     overflow: hidden;
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
@@ -1673,9 +1831,11 @@ body.is-resizing-sidebar {
     color: var(--text-muted);
 }
 
+/* Give unavailable controls a distinct visual state. */
 .file-actions-trigger:hover:not(:disabled),
 .file-actions-trigger[aria-expanded="true"] {
     border-color: var(--border-hairline);
+    /* Distinguish this interaction state using its surface color. */
     background: var(--bg-elevated);
     color: var(--text-primary);
 }
@@ -1684,12 +1844,14 @@ body.is-resizing-sidebar {
 .file-actions-menu {
     position: fixed;
     z-index: 100;
+    /* Lay out rows or columns without depending on child margins. */
     display: grid;
     gap: 2px;
     min-width: 238px;
     padding: 5px;
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 8px;
+    /* Use the shared surface color for this element. */
     background: var(--bg-elevated);
     box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
 }
@@ -1704,11 +1866,13 @@ body.is-resizing-sidebar {
     color: var(--text-secondary);
     text-align: left;
     font-size: 12px;
+    /* Keep this label on one line. */
     white-space: nowrap;
 }
 
 .file-actions-item:hover:not(:disabled),
 .file-actions-item:focus-visible {
+    /* Use the shared divider color to separate this surface. */
     border-color: var(--border-hairline);
     background: var(--bg-hover);
     color: var(--text-primary);
@@ -1718,6 +1882,7 @@ body.is-resizing-sidebar {
     color: #fda4af;
 }
 
+/* Show keyboard focus on this control when it needs an indicator. */
 .file-actions-item:last-child:hover:not(:disabled),
 .file-actions-item:last-child:focus-visible {
     color: #fecdd3;
@@ -1727,12 +1892,14 @@ body.is-resizing-sidebar {
 .status-pill {
     display: inline-flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 5px;
     height: 22px;
     padding: 0 8px;
     border-radius: 9999px;
     font-size: 11px;
     font-weight: 500;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     white-space: nowrap;
 }
@@ -1778,6 +1945,7 @@ body.is-resizing-sidebar {
 .file-empty-state {
     display: flex;
     flex-direction: column;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     justify-content: center;
     gap: 8px;
@@ -1803,13 +1971,16 @@ body.is-resizing-sidebar {
 .sync-destination-section {
     position: relative;
     z-index: 3;
+    /* Keep this item at its own size when neighboring content needs room. */
     flex-shrink: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 10px 14px;
     align-items: center;
     margin-top: 12px;
     padding: 12px 14px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 8px;
     background: var(--bg-surface);
@@ -1827,6 +1998,7 @@ body.is-resizing-sidebar {
 .transfer-progress-panel {
     grid-column: 1 / -1;
     display: grid;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: var(--transfer-card-gap);
     max-height: calc(3 * var(--transfer-card-height) + 2 * var(--transfer-card-gap));
     overflow-y: auto;
@@ -1839,18 +2011,22 @@ body.is-resizing-sidebar {
 }
 
 .transfer-progress-panel {
+    /* Lay out rows or columns without depending on child margins. */
     display: grid;
     grid-template-columns: minmax(0, 0.5fr) minmax(0, 1fr) auto;
     height: var(--transfer-card-height);
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     gap: 10px;
     padding: 8px 10px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid color-mix(in srgb, var(--accent-blue) 28%, var(--border-hairline));
     border-radius: 7px;
     background: color-mix(in srgb, var(--accent-blue) 6%, var(--bg-base));
 }
 
 .transfer-progress-panel-queued {
+    /* Allow grid tracks to shrink when text or numbers are wide. */
     grid-template-columns: minmax(0, 0.5fr) minmax(0, 1fr);
 }
 
@@ -1858,6 +2034,7 @@ body.is-resizing-sidebar {
 .transfer-progress-copy {
     display: grid;
     gap: 2px;
+    /* Let this item shrink below its intrinsic text width. */
     min-width: 0;
 }
 
@@ -1865,14 +2042,17 @@ body.is-resizing-sidebar {
     overflow: hidden;
     color: var(--text-primary);
     font-size: 12px;
+    /* Show when a label has been shortened to fit. */
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .transfer-progress-copy span {
+    /* Clip content at the bounds of its container. */
     overflow: hidden;
     color: var(--text-muted);
     font-size: 11px;
+    /* Show when a label has been shortened to fit. */
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -1882,6 +2062,7 @@ body.is-resizing-sidebar {
     height: 7px;
     overflow: hidden;
     border-radius: 999px;
+    /* Use the shared surface color for this element. */
     background: color-mix(in srgb, #ffffff 8%, var(--bg-base));
 }
 
@@ -1892,6 +2073,7 @@ body.is-resizing-sidebar {
     height: 100%;
     border-radius: inherit;
     background: var(--accent-blue);
+    /* Animate the appearance change when the control enters its next state. */
     transition: width 180ms ease;
 }
 
@@ -1906,6 +2088,7 @@ body.is-resizing-sidebar {
 .dock-danger-action {
     height: 27px;
     padding: 0 9px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 6px;
     background: var(--bg-elevated);
@@ -1923,6 +2106,7 @@ body.is-resizing-sidebar {
     color: var(--text-primary);
 }
 
+/* Give unavailable controls a distinct visual state. */
 .dock-danger-action:hover:not(:disabled) {
     border-color: color-mix(in srgb, var(--accent-red) 50%, var(--border-hairline));
     color: #fecdd3;
@@ -1941,6 +2125,7 @@ body.is-resizing-sidebar {
 }
 
 .transfer-queue summary::-webkit-details-marker {
+    /* Omit this content from layout while it is hidden. */
     display: none;
 }
 
@@ -1948,6 +2133,7 @@ body.is-resizing-sidebar {
     content: "▸";
     display: inline-block;
     margin-right: 5px;
+    /* Animate the appearance change when the control enters its next state. */
     transition: transform 120ms ease;
 }
 
@@ -1964,38 +2150,47 @@ body.is-resizing-sidebar {
 #transfer-queue-list {
     --transfer-row-height: 28px;
     --transfer-row-gap: 4px;
+    /* Lay out rows or columns without depending on child margins. */
     display: grid;
     grid-auto-rows: var(--transfer-row-height);
     gap: var(--transfer-row-gap);
+    /* Cap the height so this section stays within the surrounding layout. */
     max-height: min(calc(10 * var(--transfer-row-height) + 9 * var(--transfer-row-gap)), 48vh);
     margin: 7px 0 0;
     padding: 0;
+    /* Let this section scroll when its contents exceed the available space. */
     overflow-y: auto;
     overscroll-behavior-y: contain;
     scrollbar-gutter: stable;
     list-style: none;
 }
+/* Show keyboard focus on this control when it needs an indicator. */
 #transfer-queue-list:focus-visible {
     outline: 2px solid var(--accent-blue);
     outline-offset: 2px;
 }
 #transfer-queue-list li {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     min-width: 0;
     align-items: center;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     gap: 10px;
     padding: 0 7px;
     border-radius: 5px;
+    /* Use the shared surface color for this element. */
     background: var(--bg-base);
 }
 #transfer-queue-list li span:first-child {
     min-width: 0;
+    /* Clip content at the bounds of its container. */
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 #transfer-queue-list li span:last-child {
+    /* Keep this item at its own size when neighboring content needs room. */
     flex-shrink: 0;
     color: var(--text-quaternary);
 }
@@ -2004,6 +2199,7 @@ body.is-resizing-sidebar {
 .destination-heading {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 10px;
     min-width: 0;
     flex-wrap: wrap;
@@ -2020,6 +2216,7 @@ body.is-resizing-sidebar {
     color: var(--text-primary);
     font-size: 12px;
     font-weight: 600;
+    /* Keep number widths stable as counts or durations change. */
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
@@ -2029,10 +2226,12 @@ body.is-resizing-sidebar {
     display: inline-flex;
     align-items: center;
     justify-self: end;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 6px;
     color: var(--text-muted);
     font-size: 12px;
     cursor: pointer;
+    /* Keep this label on one line. */
     white-space: nowrap;
     user-select: none;
 }
@@ -2041,6 +2240,7 @@ body.is-resizing-sidebar {
 .destination-controls {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     font-size: 12px;
     min-width: 0;
@@ -2049,6 +2249,7 @@ body.is-resizing-sidebar {
 .destination-label {
     color: var(--text-muted);
     font-weight: 600;
+    /* Keep this label on one line. */
     white-space: nowrap;
 }
 
@@ -2056,6 +2257,7 @@ body.is-resizing-sidebar {
 .peer-picker {
     position: relative;
     flex: 1;
+    /* Let this item shrink below its intrinsic text width. */
     min-width: 0;
 }
 
@@ -2063,24 +2265,29 @@ body.is-resizing-sidebar {
 .peer-picker-trigger {
     anchor-name: --peer-picker-anchor;
     display: flex;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     align-items: center;
     gap: 8px;
     width: 100%;
     height: 32px;
     padding: 0 10px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 7px;
     color: var(--text-primary);
+    /* Use the shared surface color for this element. */
     background: var(--bg-base);
     text-align: left;
     font-size: 12.5px;
+    /* Clip content at the bounds of its container. */
     overflow: hidden;
 }
 
 .peer-picker-label {
     min-width: 0;
     overflow: hidden;
+    /* Show when a label has been shortened to fit. */
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -2100,6 +2307,7 @@ body.is-resizing-sidebar {
     bottom: calc(anchor(top) + 6px);
     left: anchor(left);
     min-width: max(240px, anchor-size(width));
+    /* Limit horizontal growth as the window gets wider. */
     max-width: min(360px, calc(100vw - 24px));
     max-height: 220px;
     overflow: auto;
@@ -2107,11 +2315,13 @@ body.is-resizing-sidebar {
     padding: 4px;
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 8px;
+    /* Use the shared surface color for this element. */
     background: var(--bg-elevated);
     color: var(--text-primary);
     box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
     opacity: 1;
     transform: translateY(0);
+    /* Animate the appearance change when the control enters its next state. */
     transition: opacity 120ms ease, transform 120ms ease, display 120ms allow-discrete, overlay 120ms allow-discrete;
 }
 
@@ -2131,6 +2341,7 @@ body.is-resizing-sidebar {
 .peer-option {
     display: flex;
     width: 100%;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     gap: 8px;
     padding: 7px 9px;
@@ -2142,6 +2353,7 @@ body.is-resizing-sidebar {
     font-size: 12px;
 }
 
+/* Highlight the control while it is under the pointer. */
 .peer-option:hover,
 .peer-option.is-selected {
     background: color-mix(in srgb, var(--accent-blue) 16%, transparent);
@@ -2159,6 +2371,7 @@ body.is-resizing-sidebar {
     margin-top: 1px;
     color: var(--text-muted);
     font-size: 11px;
+    /* Keep number widths stable as counts or durations change. */
     font-variant-numeric: tabular-nums;
 }
 
@@ -2173,6 +2386,7 @@ body.is-resizing-sidebar {
 .transfer-actions {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     justify-content: flex-end;
     flex-wrap: wrap;
@@ -2190,6 +2404,7 @@ body.is-resizing-sidebar {
     gap: 6px;
     height: 32px;
     padding: 0 10px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 7px;
     background: var(--bg-elevated);
@@ -2201,6 +2416,7 @@ body.is-resizing-sidebar {
 }
 
 .diagnostics-summary::-webkit-details-marker {
+    /* Omit this content from layout while it is hidden. */
     display: none;
 }
 
@@ -2213,6 +2429,7 @@ body.is-resizing-sidebar {
     position: absolute;
     right: 0;
     bottom: calc(100% + 8px);
+    /* Order this surface relative to the surrounding layers. */
     z-index: 12;
     display: grid;
     gap: 6px;
@@ -2220,6 +2437,7 @@ body.is-resizing-sidebar {
     padding: 10px;
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 8px;
+    /* Use the shared surface color for this element. */
     background: var(--bg-elevated);
     box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
 }
@@ -2228,22 +2446,27 @@ body.is-resizing-sidebar {
 .diagnostics-action {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     width: 100%;
     height: 30px;
     padding: 0 9px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 6px;
     color: var(--text-secondary);
+    /* Use the shared surface color for this element. */
     background: var(--bg-surface);
     text-align: left;
     font-size: 12px;
     font-weight: 500;
+    /* Keep this label on one line. */
     white-space: nowrap;
 }
 
 .diagnostics-action:hover:not(:disabled) {
     color: var(--text-primary);
+    /* Distinguish this interaction state using its surface color. */
     background: var(--bg-hover);
 }
 
@@ -2251,6 +2474,7 @@ body.is-resizing-sidebar {
 .diagnostics-chunk-group {
     padding-bottom: 8px;
     margin-bottom: 2px;
+    /* Use the shared divider color to separate this surface. */
     border-bottom: 1px solid var(--border-hairline);
 }
 
@@ -2267,6 +2491,7 @@ body.is-resizing-sidebar {
 .chunk-size-pills {
     display: grid;
     grid-template-columns: repeat(5, 1fr);
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 4px;
 }
 
@@ -2274,12 +2499,14 @@ body.is-resizing-sidebar {
 .chunk-pill {
     height: 26px;
     padding: 0 4px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 5px;
     background: var(--bg-base);
     color: var(--text-muted);
     font-size: 11px;
     font-weight: 600;
+    /* Keep number widths stable as counts or durations change. */
     font-variant-numeric: tabular-nums;
 }
 
@@ -2296,6 +2523,7 @@ body.is-resizing-sidebar {
     margin-top: 12px;
     border: 1px solid var(--border-hairline);
     border-radius: 8px;
+    /* Use the shared surface color for this element. */
     background: var(--bg-surface);
     padding: 10px 14px;
 }
@@ -2304,6 +2532,7 @@ body.is-resizing-sidebar {
 .activity-summary {
     display: flex;
     align-items: center;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     gap: 12px;
     list-style: none;
@@ -2312,11 +2541,13 @@ body.is-resizing-sidebar {
 }
 
 .activity-summary::-webkit-details-marker {
+    /* Omit this content from layout while it is hidden. */
     display: none;
 }
 
 .activity-title-group {
     display: inline-flex;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     gap: 8px;
     color: var(--text-muted);
@@ -2330,6 +2561,7 @@ body.is-resizing-sidebar {
 .activity-pulse {
     display: inline-flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 6px;
     color: var(--accent-green);
     font-size: 11px;
@@ -2354,18 +2586,21 @@ body.is-resizing-sidebar {
     margin: 0;
     padding: 8px 10px;
     border-left: 2px solid var(--accent-blue);
+    /* Use the shared surface color for this element. */
     background: var(--bg-base);
     border-radius: 0 6px 6px 0;
     color: var(--text-secondary);
     white-space: pre-line;
     font-size: 12px;
     line-height: 1.5;
+    /* Keep number widths stable as counts or durations change. */
     font-variant-numeric: tabular-nums;
 }
 
 #transfer-error-details,
 #connection-help details {
     margin-top: 8px;
+    /* Let this item shrink below its intrinsic text width. */
     min-width: 0;
     font-size: 12px;
     color: var(--text-muted);
@@ -2375,13 +2610,16 @@ body.is-resizing-sidebar {
 #transfer-error-text,
 /* Wrap connection diagnostics inside the status card. */
 #connection-help pre {
+    /* Limit horizontal growth as the window gets wider. */
     max-width: 100%;
     margin: 6px 0 0;
     padding: 8px;
+    /* Allow long text to break instead of widening its container. */
     overflow-wrap: anywhere;
     word-break: break-word;
     white-space: pre-wrap;
     border-radius: 6px;
+    /* Use the shared surface color for this element. */
     background: var(--bg-base);
     color: #fca5a5;
     font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
@@ -2395,6 +2633,7 @@ body.is-resizing-sidebar {
 .connection-summary,
 .registered-devices-section {
     padding: 14px 16px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 8px;
     background: var(--bg-surface);
@@ -2410,12 +2649,14 @@ body.is-resizing-sidebar {
 .connection-panel {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 12px;
     margin-top: 12px;
     align-items: stretch;
 }
 
 .connection-summary {
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -2432,9 +2673,11 @@ body.is-resizing-sidebar {
         grid-template-columns: 1fr;
     }
 
+    /* Remove controls from layout when their view is hidden. */
     .setup-column,
     .setup-column>.setup-card:not([hidden]),
     .connection-summary {
+        /* Let nested content shrink within the available height. */
         min-height: 0;
     }
 }
@@ -2449,12 +2692,14 @@ body.is-resizing-sidebar {
 .setup-column {
     display: flex;
     flex-direction: column;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 10px;
     min-width: 0;
     min-height: 360px;
     height: 100%;
 }
 
+/* Remove controls from layout when their view is hidden. */
 .setup-column>.setup-card:not([hidden]) {
     flex: 1;
     display: flex;
@@ -2487,6 +2732,7 @@ body.is-resizing-sidebar {
 .registered-devices-heading {
     display: flex;
     align-items: center;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     gap: 12px;
     margin-bottom: 10px;
@@ -2514,6 +2760,7 @@ body.is-resizing-sidebar {
     border-radius: 6px;
     outline: 0;
     color: var(--text-primary);
+    /* Use the shared surface color for this element. */
     background: var(--bg-base);
     font-size: 12.5px;
     font-variant-numeric: tabular-nums;
@@ -2531,6 +2778,7 @@ body.is-resizing-sidebar {
 }
 
 .connection-summary #registration-status {
+    /* Lay out rows or columns without depending on child margins. */
     display: grid;
     gap: 5px;
     margin-top: 8px;
@@ -2583,6 +2831,7 @@ body.is-resizing-sidebar {
     overflow-y: auto;
     overscroll-behavior-y: contain;
     scrollbar-gutter: stable;
+    /* Animate the appearance change when the control enters its next state. */
     transition: opacity 150ms ease;
     color: var(--text-muted);
     font-size: 12.5px;
@@ -2603,6 +2852,7 @@ body.is-resizing-sidebar {
     background-clip: padding-box;
 }
 
+/* Highlight the control while it is under the pointer. */
 #connected-devices::-webkit-scrollbar-thumb:hover {
     background-color: rgba(148, 163, 184, 0.52);
 }
@@ -2614,6 +2864,7 @@ body.is-resizing-sidebar {
 
 @keyframes spinRefresh {
     from {
+        /* Set the position or scale for this stage of the animation. */
         transform: rotate(0deg);
     }
 
@@ -2633,9 +2884,11 @@ body.is-resizing-sidebar {
     width: 100%;
     padding: 10px 12px;
     line-height: 1.45;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 7px;
     color: var(--text-primary);
+    /* Use the shared surface color for this element. */
     background: var(--bg-base);
     text-align: left;
 }
@@ -2651,6 +2904,7 @@ body.is-resizing-sidebar {
 .registration-detail-row {
     display: grid;
     grid-template-columns: 98px 1fr;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     padding: 3px 0;
     border-bottom: 1px solid rgba(255, 255, 255, 0.04);
@@ -2668,6 +2922,7 @@ body.is-resizing-sidebar {
 
 .registration-detail-value {
     color: var(--text-primary);
+    /* Allow long text to break instead of widening its container. */
     overflow-wrap: anywhere;
     font-variant-numeric: tabular-nums;
 }
@@ -2676,6 +2931,7 @@ body.is-resizing-sidebar {
 .remove-device-button {
     float: right;
     display: inline-flex;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     gap: 5px;
     margin: 6px 0 0;
@@ -2700,6 +2956,7 @@ body.is-resizing-sidebar {
     margin-top: 8px;
     color: var(--text-muted);
     font-size: 12px;
+    /* Lay out rows or columns without depending on child margins. */
     display: grid;
     gap: 8px;
 }
@@ -2710,10 +2967,12 @@ body.is-resizing-sidebar {
 .system-log-section {
     display: flex;
     flex-direction: column;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 10px;
     min-height: 0;
     flex: 1;
     padding: 12px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px solid var(--border-hairline);
     border-radius: 10px;
     background: var(--bg-surface);
@@ -2723,6 +2982,7 @@ body.is-resizing-sidebar {
 .activity-log-controls {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 10px;
     flex-wrap: wrap;
 }
@@ -2732,6 +2992,7 @@ body.is-resizing-sidebar {
     font-size: 12px;
     font-weight: 600;
     color: var(--text-muted);
+    /* Keep number widths stable as counts or durations change. */
     font-variant-numeric: tabular-nums;
     margin-right: auto;
 }
@@ -2741,10 +3002,12 @@ body.is-resizing-sidebar {
 .log-filter-group {
     display: inline-flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 4px;
     padding: 2px;
     border: 1px solid var(--border-hairline);
     border-radius: 7px;
+    /* Use the shared surface color for this element. */
     background: var(--bg-base);
 }
 
@@ -2760,6 +3023,7 @@ body.is-resizing-sidebar {
     font-weight: 500;
 }
 
+/* Highlight the control while it is under the pointer. */
 .log-filter-btn:hover {
     color: var(--text-primary);
 }
@@ -2776,9 +3040,11 @@ body.is-resizing-sidebar {
 .system-log-list {
     display: flex;
     flex: 1;
+    /* Let nested content shrink within the available height. */
     min-height: 0;
     flex-direction: column;
     gap: 6px;
+    /* Let this section scroll when its contents exceed the available space. */
     overflow: auto;
     padding-right: 4px;
 }
@@ -2789,6 +3055,7 @@ body.is-resizing-sidebar {
     text-align: center;
     color: var(--text-muted);
     font-size: 12.5px;
+    /* Use the shared divider color to separate this surface. */
     border: 1px dashed var(--border-hairline);
     border-radius: 8px;
 }
@@ -2797,12 +3064,14 @@ body.is-resizing-sidebar {
 .activity-log-row,
 .system-log-row {
     display: grid;
+    /* Set the widths shared by the columns in this layout. */
     grid-template-columns: 74px 86px 1fr;
     align-items: baseline;
     gap: 10px;
     padding: 7px 10px;
     border: 1px solid rgba(255, 255, 255, 0.04);
     border-radius: 7px;
+    /* Use the shared surface color for this element. */
     background: var(--bg-base);
     font-size: 12px;
 }
@@ -2812,6 +3081,7 @@ body.is-resizing-sidebar {
     color: var(--text-quaternary);
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 11px;
+    /* Keep number widths stable as counts or durations change. */
     font-variant-numeric: tabular-nums;
 }
 
@@ -2819,6 +3089,7 @@ body.is-resizing-sidebar {
 .activity-source-badge,
 .log-level-badge {
     display: inline-flex;
+    /* Center controls on the cross axis despite differences in their height or width. */
     align-items: center;
     justify-content: center;
     padding: 1px 6px;
@@ -2827,6 +3098,7 @@ body.is-resizing-sidebar {
     font-weight: 600;
     letter-spacing: 0.02em;
     text-align: center;
+    /* Keep this label on one line. */
     white-space: nowrap;
 }
 
@@ -2869,9 +3141,11 @@ body.is-resizing-sidebar {
 .folder-breadcrumbs {
     display: flex;
     align-items: center;
+    /* Allow content to move onto another line when space runs out. */
     flex-wrap: wrap;
     gap: 4px;
     padding: 6px 12px;
+    /* Use the shared divider color to separate this surface. */
     border-bottom: 1px solid var(--border-hairline);
     background: var(--bg-base);
     font-size: 12px;
@@ -2887,6 +3161,7 @@ body.is-resizing-sidebar {
     font-weight: 500;
 }
 
+/* Highlight the control while it is under the pointer. */
 .breadcrumb-button:hover {
     color: var(--text-primary);
     background: var(--bg-hover);
@@ -2916,6 +3191,7 @@ body.is-resizing-sidebar {
 .folder-name-button {
     display: inline-flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 7px;
     padding: 2px 4px;
     margin-left: -4px;
@@ -2927,6 +3203,7 @@ body.is-resizing-sidebar {
     text-align: left;
 }
 
+/* Highlight the control while it is under the pointer. */
 .folder-name-button:hover {
     color: #93c5fd;
 }
@@ -2946,6 +3223,7 @@ body.is-resizing-sidebar {
 .file-table tbody tr.is-drop-target {
     background: color-mix(in srgb, var(--accent-blue) 14%, transparent) !important;
     outline: 1px dashed var(--accent-blue);
+    /* Keep the focus ring separated from the border of the control. */
     outline-offset: -1px;
 }
 
@@ -2970,6 +3248,7 @@ tr.selected-file .file-name-cell:active {
     }
 
     .sync-destination-section {
+        /* Set the widths shared by the columns in this layout. */
         grid-template-columns: 1fr;
     }
 
@@ -2990,27 +3269,32 @@ tr.selected-file .file-name-cell:active {
     }
 
     .sidebar-resize-handle {
+        /* Omit this content from layout while it is hidden. */
         display: none;
     }
 
     .sidebar {
         width: 100%;
         flex-direction: row;
+        /* Allow content to move onto another line when space runs out. */
         flex-wrap: wrap;
         align-items: center;
         gap: 8px;
         padding: 10px 14px;
         border-right: 0;
+        /* Use the shared divider color to separate this surface. */
         border-bottom: 1px solid var(--border-hairline);
     }
 
     .sidebar-section-label,
     .brand-copy span {
+        /* Omit this content from layout while it is hidden. */
         display: none;
     }
 
     .dashboard-tabs {
         display: flex;
+        /* Allow content to move onto another line when space runs out. */
         flex-wrap: wrap;
         align-items: center;
         gap: 4px;
@@ -3027,6 +3311,7 @@ tr.selected-file .file-name-cell:active {
         margin-top: 0;
         margin-left: auto;
         padding: 4px 10px;
+        /* Lay out the contents along a shared flex axis. */
         display: flex;
         align-items: center;
         gap: 8px;
@@ -3034,6 +3319,7 @@ tr.selected-file .file-name-cell:active {
 
     .local-node-label,
     #sidebar-device-address {
+        /* Omit this content from layout while it is hidden. */
         display: none;
     }
 
@@ -3044,6 +3330,7 @@ tr.selected-file .file-name-cell:active {
 
     .workspace-shell {
         height: 100%;
+        /* Let nested content shrink within the available height. */
         min-height: 0;
         overflow: hidden;
     }
@@ -3056,11 +3343,13 @@ tr.selected-file .file-name-cell:active {
 
     .file-table th:nth-child(5),
     .file-table td:nth-child(5) {
+        /* Omit this content from layout while it is hidden. */
         display: none;
     }
 
     .activity-log-row,
     .system-log-row {
+        /* Set the widths shared by the columns in this layout. */
         grid-template-columns: 68px 76px 1fr;
         gap: 8px;
     }

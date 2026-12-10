@@ -65,13 +65,13 @@ const chunkTileLimit = 512;
 
 
 /* Page state shared between rendering and user interactions. */
-let insightsNavButton: HTMLButtonElement | null = null;
+let insightsNavigationButton: HTMLButtonElement | null = null;
 let insightsPageElement: HTMLDivElement | null = null;
-let insightsSyncRows: SyncRow[] = [];
-let insightsConflictRows: ConflictRow[] = [];
+let outgoingTransferRows: SyncRow[] = [];
+let recordedConflictRows: ConflictRow[] = [];
 let selectedInsightsView: InsightsView = 'sent';
-let selectedFileName = '';
-let insightsCountFrame = 0;
+let selectedTransferFileName = '';
+let insightsCounterAnimationFrame = 0;
 
 
 /*
@@ -94,22 +94,25 @@ export function setupInsightsPage() {
     if (!insightsArchiveButton || document.getElementById('insights-button')) return;
 
 
-    insightsNavButton = document.createElement('button');
-    insightsNavButton.id = 'insights-button';
-    insightsNavButton.type = 'button';
-    insightsNavButton.className = 'sidebar-action';
+    insightsNavigationButton = document.createElement('button');
+    insightsNavigationButton.id = 'insights-button';
+    insightsNavigationButton.type = 'button';
+    insightsNavigationButton.className = 'sidebar-action';
 
+    // Build the insights icon slot before inserting it into the page.
     const insightsIconSlot = document.createElement('span');
     insightsIconSlot.className = 'nav-icon-slot';
     insightsIconSlot.appendChild(createLucideIcon(Activity, { size: 16 }));
 
+    // Build the display label before inserting it into the page.
     const visibleDisplayLabel = document.createElement('span');
     visibleDisplayLabel.textContent = 'Sync Insights';
 
-    insightsNavButton.append(insightsIconSlot, visibleDisplayLabel);
-    insightsArchiveButton.insertAdjacentElement('afterend', insightsNavButton);
+    insightsNavigationButton.append(insightsIconSlot, visibleDisplayLabel);
+    insightsArchiveButton.insertAdjacentElement('afterend', insightsNavigationButton);
 
-    insightsNavButton.addEventListener('click', () => {
+    // Handle click events from the insights navigation button.
+    insightsNavigationButton.addEventListener('click', () => {
         void openSyncInsights();
     });
 
@@ -118,6 +121,7 @@ export function setupInsightsPage() {
     insightsPageElement = document.createElement('div');
     insightsPageElement.id = 'insights-page';
     insightsPageElement.className = 'insights-page';
+    // Update the visibility of the insights page for the current view.
     insightsPageElement.hidden = true;
     document.body.appendChild(insightsPageElement);
 
@@ -151,11 +155,13 @@ async function openSyncInsights() {
     if (!insightsPageElement) return;
 
     insightsPageElement.hidden = false;
+    // Apply the insights open style for this state.
     document.body.classList.add('insights-open');
-    insightsNavButton?.classList.add('insights-nav-open');
-    insightsNavButton?.setAttribute('aria-current', 'page');
+    insightsNavigationButton?.classList.add('insights-nav-open');
+    insightsNavigationButton?.setAttribute('aria-current', 'page');
 
     await loadSyncMetrics();
+    // Render the insights page using the current state.
     renderInsightsPage();
 }
 
@@ -168,12 +174,13 @@ function closeSyncInsights() {
     if (!insightsPageElement || insightsPageElement.hidden) return;
 
     insightsPageElement.hidden = true;
+    // Clear the insights open style when the state ends.
     document.body.classList.remove('insights-open');
 
-    cancelAnimationFrame(insightsCountFrame);
+    cancelAnimationFrame(insightsCounterAnimationFrame);
 
-    insightsNavButton?.classList.remove('insights-nav-open');
-    insightsNavButton?.removeAttribute('aria-current');
+    insightsNavigationButton?.classList.remove('insights-nav-open');
+    insightsNavigationButton?.removeAttribute('aria-current');
 }
 
 
@@ -184,8 +191,8 @@ function closeSyncInsights() {
  */
 async function loadSyncMetrics() {
     if (!insightsBindingsAvailable()) {
-        insightsSyncRows = [];
-        insightsConflictRows = [];
+        outgoingTransferRows = [];
+        recordedConflictRows = [];
         return;
     }
 
@@ -196,14 +203,14 @@ async function loadSyncMetrics() {
             GetConflictMetrics(),
         ]);
 
-        insightsSyncRows = (insightsSentRows ?? []) as SyncRow[];
-        insightsConflictRows = (insightsReceivedRows ?? []) as ConflictRow[];
+        outgoingTransferRows = (insightsSentRows ?? []) as SyncRow[];
+        recordedConflictRows = (insightsReceivedRows ?? []) as ConflictRow[];
 
     } catch (insightsLoadError) {
         console.error('Could not read the performance logs:', insightsLoadError);
 
-        insightsSyncRows = [];
-        insightsConflictRows = [];
+        outgoingTransferRows = [];
+        recordedConflictRows = [];
     }
 }
 
@@ -298,7 +305,7 @@ function calculateSavingsPercent(currentDataRow: SyncRow): number {
  * Whole-file benchmark sends and failed transfers are excluded.
  */
 function listChunkSyncs(): SyncRow[] {
-    return insightsSyncRows.filter(
+    return outgoingTransferRows.filter(
         (currentDataRow) =>
             currentDataRow.mode === 'incremental' &&
             currentDataRow.outcome !== 'failed',
@@ -342,7 +349,7 @@ function latestChunkSync(workspaceFileName: string): SyncRow | undefined {
  * Find the latest successful whole-file benchmark send for the selected file.
  */
 function latestWholeTransfer(workspaceFileName: string): SyncRow | undefined {
-    const insightsMatchingRows = insightsSyncRows.filter(
+    const insightsMatchingRows = outgoingTransferRows.filter(
         (currentDataRow) =>
             currentDataRow.mode === 'whole-file' &&
             currentDataRow.outcome !== 'failed' &&
@@ -515,6 +522,7 @@ function buildShareCard(currentDataRow: SyncRow): string {
             share: currentDataRow.totalChunks > 0
                 ? currentDataRow.chunksSent / currentDataRow.totalChunks
                 : 0,
+            // Keep the identifier used to match this entry later.
             id: 'insDonutA',
             from: '#2563eb',
             to: '#1d4ed8',
@@ -597,7 +605,7 @@ function buildHistoryCard(): string {
     // Highlight the newest plotted occurrence of the file selected at the top.
     const insightsSelectedIndex = insightsRecentRows
         .map((historyCardRow) => historyCardRow.file)
-        .lastIndexOf(selectedFileName);
+        .lastIndexOf(selectedTransferFileName);
 
 
     const historyCardDots = historyCardPoints.map((insightsPointValue, benchmarkPointIndex) => {
@@ -663,6 +671,7 @@ function buildTimeCard(currentDataRow: SyncRow): string {
         {
             label: 'Prepare',
             ms: currentDataRow.prepareMs,
+            // Identify which status or action this entry represents.
             kind: 'blue',
         },
         {
@@ -804,7 +813,7 @@ function buildFingerprintBars(
  */
 function conflictCheckCard(): string {
     const insightsLatestCheck =
-        insightsConflictRows[insightsConflictRows.length - 1];
+        recordedConflictRows[recordedConflictRows.length - 1];
 
 
     if (!insightsLatestCheck) {
@@ -847,6 +856,7 @@ function conflictCheckCard(): string {
             : ['Changed on sender', 'ins-tag-blue'];
 
 
+    // Group the values that describe the check card verdicts.
     const checkCardVerdicts: Record<string, [string, string]> = {
         'conflict': [
             'CONFLICT FOUND',
@@ -992,15 +1002,15 @@ function chunkSizeCard(): string {
  * became actual conflicts and the average/slowest detection time.
  */
 function conflictSummaryCard(): string {
-    const insightsTotalChecks = insightsConflictRows.length;
+    const insightsTotalChecks = recordedConflictRows.length;
 
-    const insightsConflictCount = insightsConflictRows.filter(
+    const insightsConflictCount = recordedConflictRows.filter(
         (currentDataRow) => currentDataRow.decision === 'conflict',
     ).length;
 
 
     const insightsAverageMs = insightsTotalChecks
-        ? insightsConflictRows.reduce(
+        ? recordedConflictRows.reduce(
             (summaryCardTotal, summaryCardRow) =>
                 summaryCardTotal + summaryCardRow.detectionMs,
             0,
@@ -1010,7 +1020,7 @@ function conflictSummaryCard(): string {
 
     const insightsSlowestMs = insightsTotalChecks
         ? Math.max(
-            ...insightsConflictRows.map(
+            ...recordedConflictRows.map(
                 (insightsRowValue) => insightsRowValue.detectionMs,
             ),
         )
@@ -1047,20 +1057,20 @@ function renderInsightsPage() {
 
 
     // Keep the selected filename valid after metrics are reloaded.
-    if (!insightsFileNames.includes(selectedFileName)) {
-        selectedFileName = insightsFileNames[0] ?? '';
+    if (!insightsFileNames.includes(selectedTransferFileName)) {
+        selectedTransferFileName = insightsFileNames[0] ?? '';
     }
 
 
-    const insightsCurrentRow = selectedFileName
-        ? latestChunkSync(selectedFileName)
+    const insightsCurrentRow = selectedTransferFileName
+        ? latestChunkSync(selectedTransferFileName)
         : undefined;
 
 
     const insightsFileOptions = insightsFileNames
         .map(
             (workspaceFileName) =>
-                `<option value="${escapeHTMLText(workspaceFileName)}"${workspaceFileName === selectedFileName ? ' selected' : ''}>${escapeHTMLText(workspaceFileName)}</option>`,
+                `<option value="${escapeHTMLText(workspaceFileName)}"${workspaceFileName === selectedTransferFileName ? ' selected' : ''}>${escapeHTMLText(workspaceFileName)}</option>`,
         )
         .join('');
 
@@ -1070,7 +1080,7 @@ function renderInsightsPage() {
      * number of conflict checks recorded on this receiving device.
      */
     const insightsPageSubtitle = selectedInsightsView === 'received'
-        ? `Files received on this device · ${insightsConflictRows.length} checks logged`
+        ? `Files received on this device · ${recordedConflictRows.length} checks logged`
         : insightsCurrentRow
             ? `${escapeHTMLText(insightsCurrentRow.file)} · ${formatTransferTime(insightsCurrentRow.time)}`
             : 'No chunk syncs logged yet';
@@ -1174,6 +1184,7 @@ function renderInsightsPage() {
     insightsPageElement
         .querySelector('#insights-toast-close')
         ?.addEventListener('click', () => {
+            // Clear the ins toast show style when the state ends.
             insightsPageElement
                 ?.querySelector('.ins-toast')
                 ?.classList.remove('ins-toast-show');
@@ -1187,6 +1198,7 @@ function renderInsightsPage() {
         .querySelector('#insights-refresh')
         ?.addEventListener('click', async () => {
             await loadSyncMetrics();
+            // Render the insights page using the current state.
             renderInsightsPage();
         });
 
@@ -1198,7 +1210,7 @@ function renderInsightsPage() {
     insightsPageElement
         .querySelector<HTMLSelectElement>('#insights-file')
         ?.addEventListener('change', (insightsChangeEvent) => {
-            selectedFileName =
+            selectedTransferFileName =
                 (insightsChangeEvent.target as HTMLSelectElement).value;
 
             renderInsightsPage();
@@ -1212,12 +1224,14 @@ function renderInsightsPage() {
     insightsPageElement
         .querySelectorAll<HTMLButtonElement>('.ins-toggle button')
         .forEach((insightsToggleButton) => {
+            // Handle click events from the insights toggle button.
             insightsToggleButton.addEventListener('click', () => {
                 selectedInsightsView =
                     insightsToggleButton.dataset.view === 'received'
                         ? 'received'
                         : 'sent';
 
+                // Render the insights page using the current state.
                 renderInsightsPage();
             });
         });
@@ -1250,7 +1264,7 @@ function animateInsightsCounters() {
 
 
     // Stop a previous count animation before starting another replay.
-    cancelAnimationFrame(insightsCountFrame);
+    cancelAnimationFrame(insightsCounterAnimationFrame);
 
     const insightsCountersCounters = Array.from(
         insightsPageElement.querySelectorAll<HTMLElement>('[data-count]'),
@@ -1274,6 +1288,7 @@ function animateInsightsCounters() {
             1 - Math.pow(1 - reportTransferProgress, 3);
 
 
+        // Process each entry in the insights counters.
         for (const insightsCountersCounter of insightsCountersCounters) {
             const selectedTransferTarget =
                 Number(insightsCountersCounter.dataset.count ?? 0);
@@ -1284,6 +1299,7 @@ function animateInsightsCounters() {
             const insightsShownValue =
                 selectedTransferTarget * insightsCountersEased;
 
+            // Display the new insights counters counter text without interpreting it as markup.
             insightsCountersCounter.textContent =
                 `${insightsShownValue.toLocaleString(
                     undefined,
@@ -1296,12 +1312,12 @@ function animateInsightsCounters() {
 
 
         if (reportTransferProgress < 1) {
-            insightsCountFrame =
+            insightsCounterAnimationFrame =
                 requestAnimationFrame(insightsCountersStep);
         }
     };
 
 
-    insightsCountFrame =
+    insightsCounterAnimationFrame =
         requestAnimationFrame(insightsCountersStep);
 }

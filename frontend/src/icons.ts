@@ -92,13 +92,13 @@ export function createLucideIcon(
 ): SVGElement {
 
     // Use FileSync's standard 16px icon size unless the caller overrides it.
-    const activeIconSize = lucideIconOptions.size ?? 16;
+    const renderedIconSize = lucideIconOptions.size ?? 16;
 
     // Use the normal Lucide stroke weight unless a different weight is requested.
-    const activeStrokeWidth = lucideIconOptions.strokeWidth ?? 1.75;
+    const renderedIconStrokeWidth = lucideIconOptions.strokeWidth ?? 1.75;
 
     // Always retain the shared lucide-icon class when custom styling is added.
-    const activeClassName = lucideIconOptions.className
+    const renderedIconClassName = lucideIconOptions.className
         ? `lucide-icon ${lucideIconOptions.className}`
         : 'lucide-icon';
 
@@ -107,10 +107,11 @@ export function createLucideIcon(
      * provides its accessible label.
      */
     return createElement(activeIconNode, {
-        width: activeIconSize,
-        height: activeIconSize,
-        'stroke-width': activeStrokeWidth,
-        class: activeClassName,
+        width: renderedIconSize,
+        height: renderedIconSize,
+        // Pass the separately chosen stroke weight to Lucide.
+        'stroke-width': renderedIconStrokeWidth,
+        class: renderedIconClassName,
         'aria-hidden': 'true',
     });
 }
@@ -129,15 +130,15 @@ export function mountIcon(
 ): void {
 
     // Resolve either a CSS selector or an already available DOM element.
-    const activeTargetElement = typeof selectorOrElement === 'string'
+    const iconMountElement = typeof selectorOrElement === 'string'
         ? document.querySelector(selectorOrElement)
         : selectorOrElement;
 
     // Some controls are optional, so silently skip mounting when none exists.
-    if (!activeTargetElement) return;
+    if (!iconMountElement) return;
 
     // Replace any previous contents so each icon slot contains only one icon.
-    activeTargetElement.replaceChildren(
+    iconMountElement.replaceChildren(
         createLucideIcon(activeIconNode, mountIconOptions),
     );
 }

@@ -60,6 +60,7 @@ export function setupArchivePanel() {
     archiveModalElement = document.createElement('dialog');
     archiveModalElement.id = 'archive-dialog';
     archiveModalElement.className = 'archive-dialog';
+    // Associate the archive modal with its accessible heading.
     archiveModalElement.setAttribute('aria-labelledby', 'archive-panel-heading');
 
     archiveModalElement.innerHTML = [
@@ -120,6 +121,7 @@ export function setupArchivePanel() {
     if (archiveRuntimeAvailable()) {
         EventsOn('archive-change', () => {
             if (archiveModalElement?.open) {
+                // Reload the saved rows so the dialog reflects the archive on disk.
                 void renderArchiveList();
             } else {
                 void refreshArchiveCount();
@@ -186,6 +188,7 @@ function updateNavBadge(navBadgeTotal: number) {
     archiveIconWrap.className = 'nav-icon-slot';
     archiveIconWrap.appendChild(createLucideIcon(Archive, { size: 16 }));
 
+    // Build the archive text wrap before inserting it into the page.
     const archiveTextWrap = document.createElement('span');
     archiveTextWrap.textContent = 'Archive';
 
@@ -206,6 +209,7 @@ function setArchiveStatus(archiveStatusMsg: string, archiveIsErr: boolean) {
     const archiveStatusEl = document.getElementById('archive-panel-status');
     if (!archiveStatusEl) return;
 
+    // Display the new archive status text without interpreting it as markup.
     archiveStatusEl.textContent = archiveStatusMsg;
     archiveStatusEl.classList.toggle('archive-status-error', archiveIsErr);
 }
@@ -230,6 +234,7 @@ async function renderArchiveList() {
         writeArchiveLabel('archive-kept-count', '0 files');
         writeArchiveLabel('archive-verified-count', '0');
         writeArchiveLabel('archive-last-check', 'Not yet');
+        // Render the empty placeholder using the current state.
         renderEmptyPlaceholder(archiveListEl);
         return;
     }
@@ -292,15 +297,16 @@ async function renderArchiveList() {
  * files or folders.
  */
 function renderEmptyPlaceholder(currentViewContainer: HTMLElement) {
-    const createElementBox = document.createElement('div');
-    createElementBox.className = 'archive-empty';
+    const archiveEmptyState = document.createElement('div');
+    archiveEmptyState.className = 'archive-empty';
 
-    createElementBox.append(
+    archiveEmptyState.append(
         buildTextNode('p', 'archive-empty-title', 'Nothing in the archive'),
         buildTextNode('p', '', 'Archived files and folders appear here.'),
     );
 
-    currentViewContainer.replaceChildren(createElementBox);
+    // Replace the previous view contents as a single update.
+    currentViewContainer.replaceChildren(archiveEmptyState);
 }
 
 
@@ -370,6 +376,7 @@ function buildArchiveRow(currentListEntry: main.ArchivedFile): HTMLElement {
     archiveRestoreBtn.type = 'button';
 
     if (currentListEntry.status !== 'ok') {
+        // Update whether the archive restore button can accept input.
         archiveRestoreBtn.disabled = true;
         archiveRestoreBtn.title = 'Copy changed or missing, so restore is blocked';
     }
@@ -395,10 +402,12 @@ function buildArchiveRow(currentListEntry: main.ArchivedFile): HTMLElement {
     });
 
 
+    // Build the archive button group before inserting it into the page.
     const archiveBtnGroup = document.createElement('div');
     archiveBtnGroup.className = 'archive-actions';
     archiveBtnGroup.append(archiveRestoreBtn, archiveDeleteBtn);
 
+    // Place the text node chip inside the data row.
     currentDataRow.append(textNodeChip, currentItemDetails, archiveBtnGroup);
     return currentDataRow;
 }
@@ -634,11 +643,12 @@ function formatArchiveTimestamp(archiveTimestampDt: Date): string {
  * Using textContent keeps filenames and messages from being interpreted
  * as HTML markup.
  */
-function buildTextNode(textNodeTag: string, archiveClassName: string, displayContentContainer: string): HTMLElement {
-    const createElementEl = document.createElement(textNodeTag);
+function buildTextNode(textNodeTag: string, archiveClassName: string, archiveLabelText: string): HTMLElement {
+    const archiveTextElement = document.createElement(textNodeTag);
 
-    if (archiveClassName) createElementEl.className = archiveClassName;
+    if (archiveClassName) archiveTextElement.className = archiveClassName;
 
-    createElementEl.textContent = displayContentContainer;
-    return createElementEl;
+    // Display the new archive text text without interpreting it as markup.
+    archiveTextElement.textContent = archiveLabelText;
+    return archiveTextElement;
 }

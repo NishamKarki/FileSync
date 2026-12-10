@@ -38,6 +38,7 @@
 .conflict-backdrop {
     position: fixed;
     inset: 0;
+    /* Order this surface relative to the surrounding layers. */
     z-index: 40;
     background: rgba(8, 10, 14, 0.72);
     backdrop-filter: blur(5px);
@@ -73,6 +74,7 @@
     box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65);
     text-align: center;
     transform: translateX(-50%);
+    /* Animate the appearance change when the control enters its next state. */
     animation: conflict-slide-down 180ms ease-out;
 }
 
@@ -81,6 +83,7 @@
 @keyframes conflict-slide-down {
     from {
         opacity: 0;
+        /* Set the position or scale for this stage of the animation. */
         transform: translate(-50%, -18px);
     }
 
@@ -96,6 +99,7 @@
     width: 44px;
     height: 44px;
     margin: 0 auto 10px;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     justify-content: center;
@@ -120,6 +124,7 @@
 .conflict-banner-actions {
     display: flex;
     justify-content: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
 }
 
@@ -140,6 +145,7 @@
     max-height: min(760px, calc(100vh - 48px));
     margin: auto;
     padding: 0;
+    /* Clip content at the bounds of its container. */
     overflow: hidden;
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 10px;
@@ -148,6 +154,7 @@
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
     opacity: 1;
     transform: translateY(0) scale(1);
+    /* Animate the appearance change when the control enters its next state. */
     transition: opacity 140ms ease, transform 140ms ease, display 140ms allow-discrete, overlay 140ms allow-discrete;
 }
 
@@ -181,6 +188,7 @@
 .conflict-panel-shell {
     display: flex;
     flex-direction: column;
+    /* Cap the height so this section stays within the surrounding layout. */
     max-height: min(760px, calc(100vh - 48px));
 }
 
@@ -193,6 +201,7 @@
 .conflict-panel-topbar {
     display: flex;
     align-items: center;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     padding: 12px 18px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -204,6 +213,7 @@
 .conflict-panel-heading-group {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 8px;
     color: #f59e0b;
     font-size: 13px;
@@ -229,9 +239,11 @@
     background: #181c25;
 }
 
+/* Highlight the control while it is under the pointer. */
 .conflict-close-button:hover {
     color: #f3f4f6;
     border-color: rgba(255, 255, 255, 0.22);
+    /* Distinguish this interaction state using its surface color. */
     background: rgba(255, 255, 255, 0.06);
 }
 
@@ -257,6 +269,7 @@
 .conflict-button-danger,
 .conflict-button-primary,
 .conflict-button-plain {
+    /* Lay out the contents along a shared flex axis. */
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -265,6 +278,7 @@
     border-radius: 6px;
     font-size: 12.5px;
     font-weight: 600;
+    /* Keep this label on one line. */
     white-space: nowrap;
 }
 
@@ -276,6 +290,7 @@
     color: #ffffff;
 }
 
+/* Highlight the control while it is under the pointer. */
 .conflict-button-danger:hover {
     background: #991b1b;
 }
@@ -292,6 +307,7 @@
     color: #ffffff;
 }
 
+/* Give unavailable controls a distinct visual state. */
 .conflict-button-primary:hover:not(:disabled) {
     background: #2563eb;
 }
@@ -305,6 +321,7 @@
 }
 
 .conflict-button-plain:hover:not(:disabled) {
+    /* Distinguish this interaction state using its surface color. */
     background: rgba(255, 255, 255, 0.07);
     border-color: rgba(255, 255, 255, 0.2);
 }
@@ -339,6 +356,7 @@
 .conflict-header {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 12px;
 }
 
@@ -347,6 +365,7 @@
 .conflict-header-icon {
     flex: 0 0 38px;
     height: 38px;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     justify-content: center;
@@ -392,6 +411,7 @@
     border-radius: 5px;
     font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
     color: #f3f4f6;
+    /* Allow long text to break instead of widening its container. */
     overflow-wrap: anywhere;
 }
 
@@ -403,6 +423,7 @@
 .conflict-counter {
     height: 22px;
     padding: 0 9px;
+    /* Lay out the contents along a shared flex axis. */
     display: inline-flex;
     align-items: center;
     background: #181c25;
@@ -411,6 +432,7 @@
     color: #9ca3af;
     font-size: 11.5px;
     font-weight: 600;
+    /* Keep number widths stable as counts or durations change. */
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
@@ -427,6 +449,7 @@
 .conflict-versions {
     display: grid;
     grid-template-columns: 1fr 1fr;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 10px;
     margin-top: 14px;
 }
@@ -491,6 +514,7 @@
     margin: 3px 0 0;
     color: #9ca3af;
     font-size: 12px;
+    /* Keep number widths stable as counts or durations change. */
     font-variant-numeric: tabular-nums;
 }
 
@@ -511,6 +535,7 @@
     font-size: 11.5px;
     line-height: 1.55;
     white-space: pre-wrap;
+    /* Allow long text to break instead of widening its container. */
     overflow-wrap: anywhere;
 }
 
@@ -549,6 +574,7 @@
 .conflict-choice {
     display: flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 12px;
     padding: 11px 14px;
 }
@@ -564,6 +590,7 @@
 .conflict-choice-icon {
     flex: 0 0 32px;
     height: 32px;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     justify-content: center;
@@ -646,6 +673,7 @@
 .conflict-footer {
     display: flex;
     align-items: center;
+    /* Keep the outer items at opposite ends of the available space. */
     justify-content: space-between;
     gap: 12px;
     margin-top: 14px;
@@ -656,6 +684,7 @@
 .conflict-safe {
     display: inline-flex;
     align-items: center;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 6px;
     font-variant-numeric: tabular-nums;
 }
@@ -711,9 +740,11 @@
     position: fixed;
     top: 18px;
     left: 50%;
+    /* Order this surface relative to the surrounding layers. */
     z-index: 60;
     display: flex;
     align-items: flex-start;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 10px;
     width: min(440px, calc(100% - 32px));
     padding: 10px 14px;
@@ -722,6 +753,7 @@
     border-radius: 10px;
     box-shadow: 0 16px 38px rgba(0, 0, 0, 0.6);
     transform: translateX(-50%);
+    /* Animate the appearance change when the control enters its next state. */
     animation: conflict-fade-in 160ms ease-out;
 }
 
@@ -730,6 +762,7 @@
 @keyframes conflict-fade-in {
     from {
         opacity: 0;
+        /* Set the position or scale for this stage of the animation. */
         transform: translate(-50%, -8px);
     }
 
@@ -744,6 +777,7 @@
 .conflict-done-icon {
     flex: 0 0 26px;
     height: 26px;
+    /* Lay out the contents along a shared flex axis. */
     display: flex;
     align-items: center;
     justify-content: center;
@@ -776,6 +810,7 @@
 .conflict-saved-list {
     display: grid;
     grid-template-columns: auto 1fr;
+    /* Separate adjacent items without adding space around the container itself. */
     gap: 5px 10px;
     align-items: center;
     margin-top: 6px;
@@ -801,6 +836,7 @@
     color: #d1d5db;
     font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
     font-size: 11.5px;
+    /* Allow long text to break instead of widening its container. */
     overflow-wrap: anywhere;
 }
 
@@ -819,6 +855,7 @@
     }
 
     .conflict-choice {
+        /* Allow content to move onto another line when space runs out. */
         flex-wrap: wrap;
     }
 }
