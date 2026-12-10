@@ -1,8 +1,23 @@
-/* Author: Santosh Tripathee
-   Obsidian-slate styling for the Windows-style Settings page */
+/*
+   This Windows-style Settings interface was written by Santosh Tripathee.
 
-/* Cover the workspace with the settings view when it opens. */
-/* full page settings, opens on top of everything (like windows settings) */
+   It styles the full-page FileSync Settings view, including the left-side
+   settings navigation, selected-category state, individual setting rows,
+   folder controls, status messages, and responsive behavior.
+
+   The page follows the same obsidian-slate visual theme used throughout the
+   rest of the FileSync desktop application.
+*/
+
+
+/* ==========================================================================
+   SETTINGS PAGE CONTAINER
+   ========================================================================== */
+
+/*
+   Settings opens as a full-page view above the normal workspace, similar to
+   the way system Settings pages replace the current application content.
+*/
 .settings-page {
     position: fixed;
     inset: 0;
@@ -12,12 +27,19 @@
     background: #0c0e12;
     color: #f3f4f6;
 }
-/* Remove the settings view from the layout when it is closed. */
+
+
+/* Remove the Settings view completely when it is closed. */
 .settings-page[hidden] {
     display: none;
 }
 
-/* top bar with back arrow + title */
+
+/* ==========================================================================
+   SETTINGS TOP BAR
+   ========================================================================== */
+
+/* Header containing the Back control and Settings title. */
 .settings-top {
     display: flex;
     align-items: center;
@@ -28,7 +50,9 @@
     font-size: 13px;
     font-weight: 600;
 }
-/* back arrow */
+
+
+/* Compact back-arrow control used to return to the main FileSync workspace. */
 .settings-back {
     display: flex;
     align-items: center;
@@ -41,18 +65,33 @@
     border-radius: 7px;
     color: #f3f4f6;
 }
+
+
 .settings-back:hover {
     background: rgba(255, 255, 255, 0.07);
 }
 
-/* Split settings into navigation and the selected group's content. */
-/* menu on the left, content on the right */
+
+/* ==========================================================================
+   SETTINGS PAGE LAYOUT
+   ========================================================================== */
+
+/*
+   Split the Settings page into a navigation column on the left and the
+   currently selected settings category on the right.
+*/
 .settings-body {
     flex: 1;
     display: flex;
     min-height: 0;
 }
-/* left menu */
+
+
+/* ==========================================================================
+   SETTINGS NAVIGATION
+   ========================================================================== */
+
+/* Left-side list containing the available settings categories. */
 .settings-nav {
     flex: 0 0 220px;
     display: flex;
@@ -62,6 +101,9 @@
     border-right: 1px solid rgba(255, 255, 255, 0.08);
     background: #101319;
 }
+
+
+/* Shared appearance for each settings-category navigation button. */
 .settings-nav-item {
     position: relative;
     display: flex;
@@ -78,19 +120,27 @@
     font-weight: 500;
     text-align: left;
 }
+
+
 .settings-nav-item:hover {
     color: #f3f4f6;
     background: rgba(255, 255, 255, 0.05);
 }
-/* Show which settings group is currently open. */
-/* the group that is open now */
+
+
+/*
+   Highlight the settings category that is currently displayed in the
+   content area.
+*/
 .settings-nav-item.selected {
     color: #f3f4f6;
     font-weight: 600;
     border-color: rgba(255, 255, 255, 0.08);
     background: #13161d;
 }
-/* little blue bar next to the open group */
+
+
+/* Blue indicator bar marks the currently selected settings category. */
 .settings-nav-item.selected::before {
     content: "";
     position: absolute;
@@ -102,17 +152,30 @@
     border-radius: 2px;
     transform: translateY(-50%);
 }
+
+
+/* Use FileSync's blue accent color for navigation icons. */
 .settings-nav-item .settings-icon {
     display: flex;
     color: #3b82f6;
 }
 
-/* right side, scrolls by itself */
+
+/* ==========================================================================
+   SETTINGS CONTENT AREA
+   ========================================================================== */
+
+/*
+   The right side scrolls independently so long settings categories remain
+   usable without moving the navigation menu.
+*/
 .settings-content {
     flex: 1;
     overflow-y: auto;
     padding: 20px 28px 32px;
 }
+
+
 .settings-content h1 {
     margin: 0 0 16px;
     font-size: 20px;
@@ -120,8 +183,15 @@
     letter-spacing: -0.02em;
 }
 
-/* Keep each setting's label and control aligned. */
-/* one setting row: icon, text, control on the right */
+
+/* ==========================================================================
+   INDIVIDUAL SETTINGS ROWS
+   ========================================================================== */
+
+/*
+   Each row keeps its icon and description together while pushing the active
+   control, such as a dropdown or button, toward the right side.
+*/
 .settings-row {
     display: flex;
     align-items: center;
@@ -134,12 +204,25 @@
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 8px;
 }
+
+
+/* Icons inside settings rows use a neutral color instead of navigation blue. */
 .settings-row .settings-icon {
     display: flex;
     color: #d1d5db;
 }
-/* text fills the space so the control stays on the right */
-.settings-row-text { flex: 1; min-width: 0; }
+
+
+/*
+   Allow the descriptive text to take remaining space so controls stay aligned
+   along the right edge of the settings column.
+*/
+.settings-row-text {
+    flex: 1;
+    min-width: 0;
+}
+
+
 .settings-row-text label,
 .settings-row-title {
     display: block;
@@ -148,13 +231,23 @@
     font-weight: 600;
     color: #f3f4f6;
 }
+
+
 .settings-row-text p {
     margin: 2px 0 0;
     color: #9ca3af;
     font-size: 12px;
 }
 
-/* dropdowns (auto delete etc), dark list too */
+
+/* ==========================================================================
+   SETTINGS DROPDOWNS
+   ========================================================================== */
+
+/*
+   Dropdown controls use a dark color scheme so both the closed selector and
+   native option list match the FileSync interface.
+*/
 .settings-row select {
     min-width: 148px;
     height: 32px;
@@ -166,30 +259,51 @@
     font-size: 12.5px;
     color-scheme: dark;
 }
+
+
 .settings-row select option {
     background: #181c25;
     color: #f3f4f6;
 }
+
+
 .settings-row select:hover {
     border-color: rgba(255, 255, 255, 0.2);
 }
 
-/* info only rows, a bit darker */
+
+/* Informational rows use a slightly darker surface than interactive settings. */
 .settings-row-info {
     background: #101319;
 }
 
-/* "Saved" text after a change, red if it failed */
+
+/* ==========================================================================
+   SAVE STATUS
+   ========================================================================== */
+
+/* Green confirmation message shown after a setting is saved successfully. */
 .settings-saved {
     color: #34d399;
     font-size: 12.5px;
     font-weight: 500;
 }
+
+
+/* Red variation used when the settings update could not be saved. */
 .settings-saved-error {
     color: #fca5a5;
 }
-/* Wrap long paths inside the settings column. */
-/* folder path, cut off with ... if too long */
+
+
+/* ==========================================================================
+   FOLDER SETTINGS
+   ========================================================================== */
+
+/*
+   Display filesystem paths using a monospace font and truncate long values
+   rather than allowing them to push other controls out of the row.
+*/
 .settings-folder-path {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 11.5px;
@@ -198,7 +312,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-/* Open button for folders */
+
+
+/* Button used to open one of FileSync's configured folders. */
 .settings-open-button {
     flex-shrink: 0;
     height: 30px;
@@ -210,18 +326,24 @@
     font-size: 12px;
     font-weight: 600;
 }
+
+
 .settings-open-button:hover:not(:disabled) {
     background: #202633;
     border-color: rgba(255, 255, 255, 0.22);
 }
-/* folder error message */
+
+
+/* Error message displayed when a configured folder cannot be opened or read. */
 .settings-folder-status {
     max-width: 820px;
     margin: 0 0 10px;
     color: #fca5a5;
     font-size: 12.5px;
 }
-/* folder size on the right */
+
+
+/* Folder size shown at the right side of informational folder rows. */
 .settings-folder-size {
     flex-shrink: 0;
     color: #9ca3af;
@@ -229,21 +351,43 @@
     font-weight: 600;
     font-variant-numeric: tabular-nums;
 }
+
+
+/* Keep icon and text aligned inside copy-style controls. */
 .settings-copy-button {
     display: inline-flex;
     align-items: center;
     gap: 6px;
 }
-/* logs box, don't let it go past the window */
+
+
+/* ==========================================================================
+   LOG DISPLAY
+   ========================================================================== */
+
+/*
+   Constrain the settings log area so it does not extend below the application
+   window when many diagnostic messages are present.
+*/
 .settings-log-shell {
     max-width: 820px;
     max-height: calc(100vh - 165px);
 }
 
-/* Stack settings controls where two columns would be too narrow. */
-/* small window: menu goes to the top */
+
+/* ==========================================================================
+   RESPONSIVE SETTINGS LAYOUT
+   ========================================================================== */
+
+/*
+   On small windows the left navigation becomes a horizontal menu and settings
+   controls are allowed to wrap instead of being compressed.
+*/
 @media (max-width: 720px) {
-    .settings-body { flex-direction: column; }
+    .settings-body {
+        flex-direction: column;
+    }
+
     .settings-nav {
         flex: none;
         flex-direction: row;
@@ -251,7 +395,16 @@
         border-right: 0;
         border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     }
-    .settings-nav-item { width: auto; }
-    .settings-content { padding: 16px 18px 24px; }
-    .settings-row { flex-wrap: wrap; }
+
+    .settings-nav-item {
+        width: auto;
+    }
+
+    .settings-content {
+        padding: 16px 18px 24px;
+    }
+
+    .settings-row {
+        flex-wrap: wrap;
+    }
 }

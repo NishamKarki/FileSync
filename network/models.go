@@ -1,10 +1,17 @@
 // Author: Rabindra Neupane
+//
+// Shared network models used by FileSync's transfer, conflict, discovery,
+// device-registry, and distributed chunk-location systems.
 package network
 
 import "context"
 
 // FileMetadata describes a proposed file revision along with its ordered chunk SHA-256 digests.
 // BaseHash carries the last agreed whole-file digest for three-way conflict detection (with Santosh Tripathee).
+//
+// The receiver uses this metadata to determine which chunks are already
+// available, validate incoming data, reconstruct the file, and confirm that
+// the completed revision matches the sender's expected whole-file hash.
 type FileMetadata struct {
 	BaseHash    string   `json:"baseHash"`
 	DeviceID    string   `json:"deviceId"`
@@ -18,6 +25,9 @@ type FileMetadata struct {
 }
 
 // ReceivedTransferStats counts verified file data received over the network.
+//
+// These values are passed into the receiving/apply path so FileSync can record
+// how much network traffic was required for a completed synchronization.
 type ReceivedTransferStats struct {
 	ChunksReceived int
 	BytesReceived  int64
@@ -25,12 +35,18 @@ type ReceivedTransferStats struct {
 }
 
 // TransferPlan identifies an active staged transfer and the chunk indexes the receiver still needs.
+//
+// NeededChunks allows the sender to skip chunks that the receiver already has
+// and send only the missing or invalid parts of the file.
 type TransferPlan struct {
 	TransferID   string `json:"transferId"`
 	NeededChunks []int  `json:"neededChunks"`
 }
 
 // TransferCompletion carries the receiver's final acknowledgement or conflict/keep-local outcome.
+//
+// A normal completed transfer returns the verified file hash, while conflict
+// and keep-local results tell the sender why the update was not installed.
 type TransferCompletion struct {
 	KeepLocal    bool   `json:"keepLocal,omitempty"`
 	FileHash     string `json:"fileHash,omitempty"`
@@ -56,6 +72,9 @@ func (e *SyncConflictError) Error() string {
 }
 
 // Device represents a registered or discovered peer in the FileSync network.
+//
+// The same model is used for coordinator registry responses and LAN discovery,
+// allowing the frontend and transfer logic to work with one common peer format.
 type Device struct {
 	DeviceID      string `json:"id"`
 	CoordinatorID string `json:"coordinatorId,omitempty"`
@@ -69,18 +88,27 @@ type Device struct {
 }
 
 // ChunkLocationStore abstracts persistent chunk-to-device inventory tracking (implemented in SQLite).
+//
+// Implementations can replace the complete chunk inventory reported by one
+// device and query which registered devices currently advertise a chunk hash.
 type ChunkLocationStore interface {
 	ReplaceDeviceChunks(context.Context, string, []string) error
 	DeviceIDsForChunk(context.Context, string) ([]string, error)
 }
 
 // ChunkReport carries the full set of chunk digests currently cached by a peer.
+//
+// Peers report this inventory to the coordinator so FileSync can later locate
+// alternative sources for missing chunks.
 type ChunkReport struct {
 	DeviceID    string   `json:"deviceId"`
 	ChunkHashes []string `json:"chunkHashes"`
 }
 
 // ChunkLocations lists online registered peers that currently advertise a given chunk hash.
+//
+// This response is used when FileSync needs to retrieve a particular chunk
+// from another device rather than from the original sender.
 type ChunkLocations struct {
 	ChunkHash string   `json:"chunkHash"`
 	Devices   []Device `json:"devices"`

@@ -1,4 +1,11 @@
 // Author: Rabindra Neupane
+//
+// FileSync TLS, certificate, and mutual-authentication support.
+//
+// This file manages the coordinator certificate authority, peer key pairs,
+// certificate signing requests, short-lived peer certificates, mTLS server
+// and client configurations, bootstrap trust, certificate persistence,
+// certificate renewal, and certificate-backed device authentication.
 package network
 
 import (
@@ -25,28 +32,28 @@ import (
 
 const (
 	// Identify connections that are still establishing their initial trust.
-	bootstrapServerName     = "filesync-bootstrap.internal"
+	bootstrapServerName = "filesync-bootstrap.internal"
 	// Give each device certificate a URI namespace for its identity.
-	deviceURIPrefix         = "urn:filesync:device:"
+	deviceURIPrefix = "urn:filesync:device:"
 	// Set the lifetime for the coordinator's certificate authority.
 	coordinatorCertLifetime = 5 * 365 * 24 * time.Hour
 	// Keep peer certificates short-lived so they renew regularly.
-	peerCertLifetime        = 24 * time.Hour
+	peerCertLifetime = 24 * time.Hour
 	// Renew the peer certificate before its expiration can interrupt a connection.
-	peerCertRenewBefore     = 12 * time.Hour
+	peerCertRenewBefore = 12 * time.Hour
 	// Store the coordinator's public certificate under a stable filename.
-	caCertFileName          = "ca-cert.pem"
+	caCertFileName = "ca-cert.pem"
 	// Store the coordinator's private signing key separately from its certificate.
-	caKeyFileName           = "ca-key.pem"
+	caKeyFileName = "ca-key.pem"
 	// Store the issued certificate alongside the peer's local configuration.
-	peerCertFileName        = "peer-cert.pem"
+	peerCertFileName = "peer-cert.pem"
 	// Store the peer's private key separately from its certificate.
-	peerKeyFileName         = "peer-key.pem"
+	peerKeyFileName = "peer-key.pem"
 	// Backup filenames so switching to Coordinator does not overwrite saved Client mTLS credentials.
 	savedClientCACertFile   = "client-ca-cert.pem"
 	savedClientPeerCertFile = "client-peer-cert.pem"
 	// Keep the saved device settings filename consistent across restarts.
-	deviceSettingsFileName  = ".filesync-device.json"
+	deviceSettingsFileName = ".filesync-device.json"
 )
 
 // Rabindra Neupane
@@ -57,10 +64,12 @@ func defaultSecurityConfigDir() (string, error) {
 	if userConfigError != nil {
 		return "", fmt.Errorf("resolve user config directory: %w", userConfigError)
 	}
+
 	configDirectory := filepath.Join(baseConfigDirectory, "FileSync")
 	if folderCreationError := os.MkdirAll(configDirectory, 0700); folderCreationError != nil {
 		return "", fmt.Errorf("create FileSync config directory: %w", folderCreationError)
 	}
+
 	_ = os.Chmod(configDirectory, 0700)
 	return configDirectory, nil
 }
@@ -73,8 +82,10 @@ func writeProtectedFile(filePath string, data []byte, encrypt bool) error {
 	if folderCreationError := os.MkdirAll(parentDirectory, 0700); folderCreationError != nil {
 		return folderCreationError
 	}
+
 	_ = os.Chmod(parentDirectory, 0700)
 
+	// Private key material can additionally be protected by the operating system.
 	filePayload := data
 	if encrypt {
 		var secretProtectError error
@@ -84,26 +95,36 @@ func writeProtectedFile(filePath string, data []byte, encrypt bool) error {
 		}
 	}
 
+	/*
+		Write through a temporary file so an interrupted write does not leave a
+		partially written credential file at the final path.
+	*/
 	temporaryFile, temporaryCreationError := os.CreateTemp(parentDirectory, ".filesync-sec-*.tmp")
 	if temporaryCreationError != nil {
 		return temporaryCreationError
 	}
+
 	defer os.Remove(temporaryFile.Name())
 
 	if permissionError := temporaryFile.Chmod(0600); permissionError != nil {
 		temporaryFile.Close()
 		return permissionError
 	}
+
 	if _, fileWriteError := temporaryFile.Write(filePayload); fileWriteError != nil {
 		temporaryFile.Close()
 		return fileWriteError
 	}
+
 	if fileCloseError := temporaryFile.Close(); fileCloseError != nil {
 		return fileCloseError
 	}
+
+	// Replace the final credential only after the temporary file was completed successfully.
 	if fileRenameError := os.Rename(temporaryFile.Name(), filePath); fileRenameError != nil {
 		return fileRenameError
 	}
+
 	_ = os.Chmod(filePath, 0600)
 	return nil
 }
@@ -116,9 +137,11 @@ func readProtectedFile(filePath string, decrypt bool) ([]byte, error) {
 	if fileReadError != nil {
 		return nil, fileReadError
 	}
+
 	if !decrypt {
 		return storedBytes, nil
 	}
+
 	return unprotectLocalSecret(storedBytes)
 }
 
@@ -130,9 +153,12 @@ func randomCertSerial() (*big.Int, error) {
 	if randomGenerationError != nil {
 		return nil, randomGenerationError
 	}
+
+	// X.509 serial numbers must be positive.
 	if serialNumber.Sign() <= 0 {
 		serialNumber.SetInt64(1)
 	}
+
 	return serialNumber, nil
 }
 
@@ -142,42 +168,54 @@ func certFingerprintSHA256(certificate *x509.Certificate) string {
 	if certificate == nil {
 		return ""
 	}
+
 	certificateHash := sha256.Sum256(certificate.Raw)
 	return hex.EncodeToString(certificateHash[:])
 }
 
+// encodeECPrivateKeyPEM converts an ECDSA private key into the PEM representation
+// used by FileSync's protected credential files.
 func encodeECPrivateKeyPEM(key *ecdsa.PrivateKey) ([]byte, error) {
 	der, err := x509.MarshalECPrivateKey(key)
 	if err != nil {
 		return nil, err
 	}
+
 	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), nil
 }
 
+// decodeECPrivateKeyPEM parses a stored EC private key and requires the P-256
+// curve used by FileSync's certificate infrastructure.
 func decodeECPrivateKeyPEM(raw []byte) (*ecdsa.PrivateKey, error) {
 	blk, _ := pem.Decode(raw)
 	if blk == nil || blk.Type != "EC PRIVATE KEY" {
 		return nil, fmt.Errorf("invalid EC private key PEM")
 	}
+
 	key, err := x509.ParseECPrivateKey(blk.Bytes)
 	if err != nil {
 		return nil, err
 	}
+
 	if key.Curve != elliptic.P256() {
 		return nil, fmt.Errorf("expected ECDSA P-256 private key")
 	}
+
 	return key, nil
 }
 
+// encodeCertPEM converts DER-encoded certificate bytes into PEM format.
 func encodeCertPEM(der []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
+// decodeCertPEM parses one PEM-encoded X.509 certificate.
 func decodeCertPEM(raw []byte) (*x509.Certificate, error) {
 	blk, _ := pem.Decode(raw)
 	if blk == nil || blk.Type != "CERTIFICATE" {
 		return nil, fmt.Errorf("invalid certificate PEM")
 	}
+
 	return x509.ParseCertificate(blk.Bytes)
 }
 
@@ -187,6 +225,10 @@ func ensureCoordinatorCA(configDir string) (*x509.Certificate, *ecdsa.PrivateKey
 	certFile := filepath.Join(configDir, caCertFileName)
 	keyFile := filepath.Join(configDir, caKeyFileName)
 
+	/*
+		Reuse the existing coordinator CA when both certificate and private key
+		can be loaded and the CA still has sufficient remaining lifetime.
+	*/
 	certPEM, certErr := readProtectedFile(certFile, false)
 	keyPEM, keyErr := readProtectedFile(keyFile, true)
 	if certErr == nil && keyErr == nil {
@@ -198,14 +240,18 @@ func ensureCoordinatorCA(configDir string) (*x509.Certificate, *ecdsa.PrivateKey
 		}
 	}
 
+	// No suitable saved CA exists, so generate a new coordinator signing key.
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, "", "", fmt.Errorf("generate coordinator CA key: %w", err)
 	}
+
 	serial, err := randomCertSerial()
 	if err != nil {
 		return nil, nil, "", "", err
 	}
+
+	// Build a self-signed root CA restricted to signing FileSync peer certificates.
 	now := time.Now()
 	tmpl := x509.Certificate{
 		SerialNumber: serial,
@@ -221,25 +267,35 @@ func ensureCoordinatorCA(configDir string) (*x509.Certificate, *ecdsa.PrivateKey
 		MaxPathLen:            0,
 		MaxPathLenZero:        true,
 	}
+
 	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &caKey.PublicKey, caKey)
 	if err != nil {
 		return nil, nil, "", "", fmt.Errorf("create coordinator CA certificate: %w", err)
 	}
+
 	caCert, err := x509.ParseCertificate(der)
 	if err != nil {
 		return nil, nil, "", "", err
 	}
+
 	encodedKey, err := encodeECPrivateKeyPEM(caKey)
 	if err != nil {
 		return nil, nil, "", "", err
 	}
+
+	/*
+		Persist the private key using OS-backed protection where available while
+		the public CA certificate can remain readable as normal certificate data.
+	*/
 	encodedCert := encodeCertPEM(der)
 	if err := writeProtectedFile(keyFile, encodedKey, true); err != nil {
 		return nil, nil, "", "", err
 	}
+
 	if err := writeProtectedFile(certFile, encodedCert, false); err != nil {
 		return nil, nil, "", "", err
 	}
+
 	return caCert, caKey, string(encodedCert), certFingerprintSHA256(caCert), nil
 }
 
@@ -253,17 +309,22 @@ func ensurePeerKeyPair(configDirectory string) (*ecdsa.PrivateKey, error) {
 			return existingKey, nil
 		}
 	}
+
+	// Generate a new key only when no valid existing peer key can be restored.
 	privateKey, keyGenerationError := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if keyGenerationError != nil {
 		return nil, fmt.Errorf("generate peer private key: %w", keyGenerationError)
 	}
+
 	keyPEM, keyEncodeError := encodeECPrivateKeyPEM(privateKey)
 	if keyEncodeError != nil {
 		return nil, keyEncodeError
 	}
+
 	if keyWriteError := writeProtectedFile(peerKeyPath, keyPEM, true); keyWriteError != nil {
 		return nil, keyWriteError
 	}
+
 	return privateKey, nil
 }
 
@@ -273,11 +334,13 @@ func appendUniqueIP(ipAddresses []net.IP, candidateIP net.IP) []net.IP {
 	if candidateIP == nil {
 		return ipAddresses
 	}
+
 	for _, existingIP := range ipAddresses {
 		if existingIP.Equal(candidateIP) {
 			return ipAddresses
 		}
 	}
+
 	return append(ipAddresses, candidateIP)
 }
 
@@ -289,18 +352,26 @@ func createPeerCSR(privateKey *ecdsa.PrivateKey, deviceID, deviceName, localIP s
 	if commonName == "" {
 		commonName = "pending-device"
 	}
+
+	// Include the current LAN address together with loopback addresses.
 	var ipAddresses []net.IP
 	if parsedIP := net.ParseIP(strings.TrimSpace(localIP)); parsedIP != nil {
 		ipAddresses = appendUniqueIP(ipAddresses, parsedIP)
 	}
+
 	ipAddresses = appendUniqueIP(ipAddresses, net.ParseIP("127.0.0.1"))
 	ipAddresses = appendUniqueIP(ipAddresses, net.ParseIP("::1"))
 
+	// Add a safe device name as a DNS SAN when one is available.
 	dnsNames := []string{"localhost"}
 	if trimmedName := strings.TrimSpace(deviceName); trimmedName != "" && !strings.ContainsAny(trimmedName, " \t\r\n/\\") {
 		dnsNames = append(dnsNames, trimmedName)
 	}
 
+	/*
+		Once the coordinator has assigned a device ID, embed that identity in a
+		dedicated URI SAN as well as the certificate common name.
+	*/
 	var deviceURIs []*url.URL
 	if deviceID != "" {
 		if parsedURI, uriParseError := url.Parse(deviceURIPrefix + deviceID); uriParseError == nil {
@@ -317,10 +388,12 @@ func createPeerCSR(privateKey *ecdsa.PrivateKey, deviceID, deviceName, localIP s
 		IPAddresses: ipAddresses,
 		URIs:        deviceURIs,
 	}
+
 	csrDER, csrCreationError := x509.CreateCertificateRequest(rand.Reader, &csrTemplate, privateKey)
 	if csrCreationError != nil {
 		return nil, csrCreationError
 	}
+
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}), nil
 }
 
@@ -331,20 +404,27 @@ func signPeerCSR(caCertificate *x509.Certificate, caPrivateKey *ecdsa.PrivateKey
 	if caCertificate == nil || caPrivateKey == nil {
 		return "", nil, fmt.Errorf("coordinator CA is unavailable")
 	}
+
 	if !isHexToken(assignedDeviceID, 16) {
 		return "", nil, fmt.Errorf("invalid assigned device ID for peer certificate")
 	}
+
+	// Parse the submitted CSR and verify that the requester actually signed it.
 	csrBlock, _ := pem.Decode(csrPEM)
 	if csrBlock == nil || csrBlock.Type != "CERTIFICATE REQUEST" {
 		return "", nil, fmt.Errorf("invalid certificate signing request")
 	}
+
 	csr, csrParseError := x509.ParseCertificateRequest(csrBlock.Bytes)
 	if csrParseError != nil {
 		return "", nil, fmt.Errorf("parse CSR: %w", csrParseError)
 	}
+
 	if signatureError := csr.CheckSignature(); signatureError != nil {
 		return "", nil, fmt.Errorf("invalid CSR signature: %w", signatureError)
 	}
+
+	// FileSync peer certificates require ECDSA P-256 keys.
 	publicKey, isECDSA := csr.PublicKey.(*ecdsa.PublicKey)
 	if !isECDSA || publicKey.Curve != elliptic.P256() {
 		return "", nil, fmt.Errorf("CSR must use an ECDSA P-256 key")
@@ -354,10 +434,13 @@ func signPeerCSR(caCertificate *x509.Certificate, caPrivateKey *ecdsa.PrivateKey
 	if serialError != nil {
 		return "", nil, serialError
 	}
+
+	// Bind the issued certificate to the peer's known address and localhost.
 	var ipAddresses []net.IP
 	if parsedPeerIP := net.ParseIP(strings.TrimSpace(peerIP)); parsedPeerIP != nil {
 		ipAddresses = appendUniqueIP(ipAddresses, parsedPeerIP)
 	}
+
 	ipAddresses = appendUniqueIP(ipAddresses, net.ParseIP("127.0.0.1"))
 	ipAddresses = appendUniqueIP(ipAddresses, net.ParseIP("::1"))
 
@@ -365,11 +448,18 @@ func signPeerCSR(caCertificate *x509.Certificate, caPrivateKey *ecdsa.PrivateKey
 	if trimmedName := strings.TrimSpace(peerName); trimmedName != "" && !strings.ContainsAny(trimmedName, " \t\r\n/\\") {
 		dnsNames = append(dnsNames, trimmedName)
 	}
+
+	// The URI SAN provides the stable FileSync device identity used during mTLS authentication.
 	deviceURI, uriParseError := url.Parse(deviceURIPrefix + assignedDeviceID)
 	if uriParseError != nil {
 		return "", nil, uriParseError
 	}
 
+	/*
+		Peer certificates are deliberately short-lived and can act as both TLS
+		server and client certificates because FileSync peers communicate in both
+		directions.
+	*/
 	currentTime := time.Now()
 	peerTemplate := x509.Certificate{
 		SerialNumber: serialNumber,
@@ -387,14 +477,17 @@ func signPeerCSR(caCertificate *x509.Certificate, caPrivateKey *ecdsa.PrivateKey
 		IPAddresses:           ipAddresses,
 		URIs:                  []*url.URL{deviceURI},
 	}
+
 	certificateDER, signingError := x509.CreateCertificate(rand.Reader, &peerTemplate, caCertificate, publicKey, caPrivateKey)
 	if signingError != nil {
 		return "", nil, fmt.Errorf("sign peer certificate: %w", signingError)
 	}
+
 	leafCertificate, certParseError := x509.ParseCertificate(certificateDER)
 	if certParseError != nil {
 		return "", nil, certParseError
 	}
+
 	return string(encodeCertPEM(certificateDER)), leafCertificate, nil
 }
 
@@ -411,16 +504,23 @@ func deviceIDFromPeerCert(certificate *x509.Certificate) (string, bool) {
 	if certificate == nil {
 		return "", false
 	}
+
+	/*
+		Require both the certificate common name and FileSync URI SAN to identify
+		the same valid device ID before accepting the certificate identity.
+	*/
 	commonName := certificate.Subject.CommonName
 	if !isHexToken(commonName, 16) {
 		return "", false
 	}
+
 	expectedURI := deviceURIPrefix + commonName
 	for _, certificateURI := range certificate.URIs {
 		if certificateURI != nil && certificateURI.String() == expectedURI {
 			return commonName, true
 		}
 	}
+
 	return "", false
 }
 
@@ -431,6 +531,7 @@ func VerifiedPeerDeviceID(request *http.Request) (string, bool) {
 	if request == nil || request.TLS == nil || len(request.TLS.VerifiedChains) == 0 || len(request.TLS.VerifiedChains[0]) == 0 {
 		return "", false
 	}
+
 	return deviceIDFromPeerCert(request.TLS.VerifiedChains[0][0])
 }
 
@@ -441,14 +542,22 @@ func generateBootstrapTLSCert() (tls.Certificate, error) {
 	if keyGenerationError != nil {
 		return tls.Certificate{}, keyGenerationError
 	}
+
 	serialNumber, serialError := randomCertSerial()
 	if serialError != nil {
 		return tls.Certificate{}, serialError
 	}
+
+	// Make the temporary certificate usable on localhost and the current LAN address.
 	ipAddresses := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
 	if localIP, ipLookupError := GetLocalIP(); ipLookupError == nil {
 		ipAddresses = appendUniqueIP(ipAddresses, net.ParseIP(localIP))
 	}
+
+	/*
+		The bootstrap certificate exists only to establish initial TLS during
+		pairing. It is not the long-term peer identity certificate.
+	*/
 	currentTime := time.Now()
 	bootstrapTemplate := x509.Certificate{
 		SerialNumber:          serialNumber,
@@ -461,14 +570,17 @@ func generateBootstrapTLSCert() (tls.Certificate, error) {
 		DNSNames:              []string{"localhost"},
 		IPAddresses:           ipAddresses,
 	}
+
 	certificateDER, certCreationError := x509.CreateCertificate(rand.Reader, &bootstrapTemplate, &bootstrapTemplate, &privateKey.PublicKey, privateKey)
 	if certCreationError != nil {
 		return tls.Certificate{}, certCreationError
 	}
+
 	leafCertificate, certParseError := x509.ParseCertificate(certificateDER)
 	if certParseError != nil {
 		return tls.Certificate{}, certParseError
 	}
+
 	return tls.Certificate{
 		Certificate: [][]byte{certificateDER},
 		PrivateKey:  privateKey,
@@ -483,17 +595,23 @@ func buildPeerTLSCert(certificatePEM string, caCertificate *x509.Certificate, pr
 	if certParseError != nil {
 		return tls.Certificate{}, nil, certParseError
 	}
+
 	if privateKey == nil {
 		return tls.Certificate{}, nil, fmt.Errorf("peer private key is unavailable")
 	}
+
+	// Refuse a certificate that was issued for a different private key.
 	publicKey, isECDSA := leafCertificate.PublicKey.(*ecdsa.PublicKey)
 	if !isECDSA || !publicKey.Equal(&privateKey.PublicKey) {
 		return tls.Certificate{}, nil, fmt.Errorf("peer certificate does not match local private key")
 	}
+
+	// Include the coordinator CA after the leaf certificate when available.
 	certificateChain := [][]byte{leafCertificate.Raw}
 	if caCertificate != nil {
 		certificateChain = append(certificateChain, caCertificate.Raw)
 	}
+
 	return tls.Certificate{
 		Certificate: certificateChain,
 		PrivateKey:  privateKey,
@@ -507,6 +625,8 @@ func verifyLeafMatchesCA(leafCertificate, caCertificate *x509.Certificate, check
 	if leafCertificate == nil || caCertificate == nil {
 		return errors.New("missing certificate or CA")
 	}
+
+	// Build a one-CA trust pool and let x509 verify the signature and validity period.
 	caPool := x509.NewCertPool()
 	caPool.AddCert(caCertificate)
 	_, verificationError := leafCertificate.Verify(x509.VerifyOptions{
@@ -514,6 +634,7 @@ func verifyLeafMatchesCA(leafCertificate, caCertificate *x509.Certificate, check
 		CurrentTime: checkTime,
 		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	})
+
 	return verificationError
 }
 
@@ -523,6 +644,7 @@ func parseCertPoolFromCert(certificate *x509.Certificate) *x509.CertPool {
 	if certificate == nil {
 		return nil
 	}
+
 	certificatePool := x509.NewCertPool()
 	certificatePool.AddCert(certificate)
 	return certificatePool
@@ -546,11 +668,16 @@ func (registry *DeviceRegistry) tlsConfigForClient(clientHello *tls.ClientHelloI
 	// Use the requested server name to recognize a pairing connection.
 	wantsBootstrap := clientHello != nil && clientHello.ServerName == bootstrapServerName
 
+	/*
+		Without a registry, the server can still expose a bootstrap certificate,
+		but normal connections continue requiring verified client certificates.
+	*/
 	if registry == nil {
 		bootstrapCertificate, bootstrapError := generateBootstrapTLSCert()
 		if bootstrapError != nil {
 			return &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert}
 		}
+
 		if wantsBootstrap {
 			return &tls.Config{
 				MinVersion:   tls.VersionTLS12,
@@ -558,6 +685,7 @@ func (registry *DeviceRegistry) tlsConfigForClient(clientHello *tls.ClientHelloI
 				ClientAuth:   tls.NoClientCert,
 			}
 		}
+
 		return &tls.Config{
 			MinVersion:   tls.VersionTLS12,
 			Certificates: []tls.Certificate{bootstrapCertificate},
@@ -565,6 +693,7 @@ func (registry *DeviceRegistry) tlsConfigForClient(clientHello *tls.ClientHelloI
 		}
 	}
 
+	// Snapshot the active trust pool and certificates under the TLS lock.
 	registry.tlsMutex.RLock()
 	caPool := registry.caPool
 	activeCert := registry.peerTLSCert
@@ -572,9 +701,15 @@ func (registry *DeviceRegistry) tlsConfigForClient(clientHello *tls.ClientHelloI
 	bootstrapCertificate := registry.bootstrapCert
 	registry.tlsMutex.RUnlock()
 
+	// Use the temporary certificate until a signed peer certificate exists.
 	if !hasPeerCert {
 		activeCert = bootstrapCertificate
 	}
+
+	/*
+		Bootstrap connections deliberately do not require a client certificate,
+		because an unpaired device does not have one yet.
+	*/
 	if wantsBootstrap {
 		return &tls.Config{
 			MinVersion:   tls.VersionTLS12,
@@ -582,6 +717,8 @@ func (registry *DeviceRegistry) tlsConfigForClient(clientHello *tls.ClientHelloI
 			ClientAuth:   tls.NoClientCert,
 		}
 	}
+
+	// Normal peer traffic requires a certificate signed by the trusted FileSync CA.
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{activeCert},
@@ -593,10 +730,13 @@ func (registry *DeviceRegistry) tlsConfigForClient(clientHello *tls.ClientHelloI
 // Rabindra Neupane
 // initTLSState loads saved keys and certificates from configDir and builds pooled mTLS clients.
 func (registry *DeviceRegistry) initTLSState() error {
+	// Load or generate this installation's persistent peer private key.
 	peerPrivateKey, peerKeyError := ensurePeerKeyPair(registry.configDir)
 	if peerKeyError != nil {
 		return peerKeyError
 	}
+
+	// Create the temporary certificate used before a signed peer certificate is available.
 	bootstrapCertificate, bootstrapError := generateBootstrapTLSCert()
 	if bootstrapError != nil {
 		return bootstrapError
@@ -622,6 +762,11 @@ func (registry *DeviceRegistry) initTLSState() error {
 		}
 	}
 
+	/*
+		Coordinator mode needs signing credentials. Client mode instead restores
+		a previously issued peer certificate only when the CA, private key, and
+		device identity still agree.
+	*/
 	if registry.settings.Coordinator {
 		if coordinatorPKIError := registry.ensureCoordinatorPKILocked(); coordinatorPKIError != nil {
 			return coordinatorPKIError
@@ -647,6 +792,7 @@ func (registry *DeviceRegistry) initTLSState() error {
 		}
 	}
 
+	// Build reusable HTTP clients from the credentials that were successfully restored.
 	registry.rebuildHTTPClients()
 	return nil
 }
@@ -658,6 +804,7 @@ func (registry *DeviceRegistry) ensureCoordinatorPKILocked() error {
 	if caLoadError != nil {
 		return caLoadError
 	}
+
 	registry.tlsMutex.Lock()
 	registry.caCert = caCertificate
 	registry.caKey = caPrivateKey
@@ -668,6 +815,10 @@ func (registry *DeviceRegistry) ensureCoordinatorPKILocked() error {
 	existingPeerCert := registry.peerCert
 	registry.tlsMutex.Unlock()
 
+	/*
+		The coordinator also participates as a normal FileSync peer, so once it
+		has a device ID it needs its own CA-signed peer certificate.
+	*/
 	deviceID := registry.settings.DeviceID
 	localIP, _ := GetLocalIP()
 	if deviceID != "" && peerPrivateKey != nil {
@@ -677,28 +828,36 @@ func (registry *DeviceRegistry) ensureCoordinatorPKILocked() error {
 				needsIssue = true
 			}
 		}
+
+		// Issue or renew the coordinator's peer certificate when necessary.
 		if needsIssue {
 			csrPEM, csrCreateError := createPeerCSR(peerPrivateKey, deviceID, registry.name, localIP)
 			if csrCreateError != nil {
 				return csrCreateError
 			}
+
 			peerCertPEM, leafCertificate, csrSignError := signPeerCSR(caCertificate, caPrivateKey, csrPEM, deviceID, localIP, registry.name)
 			if csrSignError != nil {
 				return csrSignError
 			}
+
 			if certWriteError := writeProtectedFile(filepath.Join(registry.configDir, peerCertFileName), []byte(peerCertPEM), false); certWriteError != nil {
 				return certWriteError
 			}
+
 			peerTLSCert, _, certBuildError := buildPeerTLSCert(peerCertPEM, caCertificate, peerPrivateKey)
 			if certBuildError != nil {
 				return certBuildError
 			}
+
 			registry.tlsMutex.Lock()
 			registry.peerCert = leafCertificate
 			registry.peerTLSCert = peerTLSCert
 			registry.tlsMutex.Unlock()
 		}
 	}
+
+	// Any credential change requires fresh HTTP transports using the new TLS state.
 	registry.rebuildHTTPClients()
 	return nil
 }
@@ -717,6 +876,8 @@ func (registry *DeviceRegistry) clearPeerTLSMaterial() {
 	registry.peerCert = nil
 	registry.peerTLSCert = tls.Certificate{}
 	registry.tlsMutex.Unlock()
+
+	// Rebuild clients so future connections no longer use the cleared credentials.
 	registry.rebuildHTTPClients()
 }
 
@@ -726,6 +887,7 @@ func (registry *DeviceRegistry) backupClientTLSMaterial() {
 	if caBytes, err := readProtectedFile(filepath.Join(registry.configDir, caCertFileName), false); err == nil && len(caBytes) > 0 {
 		_ = writeProtectedFile(filepath.Join(registry.configDir, savedClientCACertFile), caBytes, false)
 	}
+
 	if peerBytes, err := readProtectedFile(filepath.Join(registry.configDir, peerCertFileName), false); err == nil && len(peerBytes) > 0 {
 		_ = writeProtectedFile(filepath.Join(registry.configDir, savedClientPeerCertFile), peerBytes, false)
 	}
@@ -738,9 +900,12 @@ func (registry *DeviceRegistry) restoreClientTLSMaterial(expectedDeviceID, expec
 	if caErr != nil || peerErr != nil {
 		return false
 	}
+
+	// Reuse the normal certificate validation path before trusting the backup.
 	if err := registry.applyClientCertificates(string(caBytes), expectedFingerprint, string(peerBytes), expectedDeviceID); err != nil {
 		return false
 	}
+
 	return true
 }
 
@@ -758,32 +923,42 @@ func (registry *DeviceRegistry) applyClientCertificates(caCertPEM, expectedFinge
 	if caParseError != nil || !caCertificate.IsCA {
 		return fmt.Errorf("invalid coordinator CA certificate")
 	}
+
+	// A pinned fingerprint prevents silently replacing the trusted coordinator CA.
 	actualFingerprint := certFingerprintSHA256(caCertificate)
 	if expectedFingerprint != "" && actualFingerprint != expectedFingerprint {
 		return fmt.Errorf("coordinator CA fingerprint mismatch")
 	}
 
+	// The issued certificate must correspond to this installation's existing private key.
 	registry.tlsMutex.RLock()
 	peerPrivateKey := registry.peerKey
 	registry.tlsMutex.RUnlock()
 	if peerPrivateKey == nil {
 		return fmt.Errorf("local peer private key unavailable")
 	}
+
 	peerTLSCert, leafCertificate, certBuildError := buildPeerTLSCert(peerCertPEM, caCertificate, peerPrivateKey)
 	if certBuildError != nil {
 		return certBuildError
 	}
+
+	// Verify that the certificate was signed by the coordinator CA and is currently valid.
 	if caVerifyError := verifyLeafMatchesCA(leafCertificate, caCertificate, time.Now()); caVerifyError != nil {
 		return fmt.Errorf("peer certificate does not verify against coordinator CA: %w", caVerifyError)
 	}
+
+	// The certificate identity must match the DeviceID assigned during registration.
 	certDeviceID, hasDeviceID := deviceIDFromPeerCert(leafCertificate)
 	if !hasDeviceID || certDeviceID != assignedDeviceID {
 		return fmt.Errorf("peer certificate device identity mismatch")
 	}
 
+	// Persist only certificates that passed all trust, key, and identity checks.
 	if caWriteError := writeProtectedFile(filepath.Join(registry.configDir, caCertFileName), []byte(caCertPEM), false); caWriteError != nil {
 		return caWriteError
 	}
+
 	if peerWriteError := writeProtectedFile(filepath.Join(registry.configDir, peerCertFileName), []byte(peerCertPEM), false); peerWriteError != nil {
 		return peerWriteError
 	}
@@ -797,6 +972,7 @@ func (registry *DeviceRegistry) applyClientCertificates(caCertPEM, expectedFinge
 	registry.peerTLSCert = peerTLSCert
 	registry.tlsMutex.Unlock()
 
+	// Refresh pooled clients so new connections immediately use the accepted certificate.
 	registry.rebuildHTTPClients()
 	return nil
 }
@@ -807,6 +983,7 @@ func (registry *DeviceRegistry) needsPeerCertRenewal() bool {
 	if registry == nil {
 		return false
 	}
+
 	registry.tlsMutex.RLock()
 	leafCertificate := registry.peerCert
 	caCertificate := registry.caCert
@@ -814,6 +991,7 @@ func (registry *DeviceRegistry) needsPeerCertRenewal() bool {
 	if leafCertificate == nil || caCertificate == nil {
 		return true
 	}
+
 	return time.Now().Add(peerCertRenewBefore).After(leafCertificate.NotAfter)
 }
 
@@ -823,6 +1001,7 @@ func (registry *DeviceRegistry) hasValidMTLSClientCert() bool {
 	if registry == nil {
 		return false
 	}
+
 	registry.tlsMutex.RLock()
 	leafCertificate := registry.peerCert
 	caCertificate := registry.caCert
@@ -831,6 +1010,8 @@ func (registry *DeviceRegistry) hasValidMTLSClientCert() bool {
 	if !hasTLSCert || leafCertificate == nil || caCertificate == nil {
 		return false
 	}
+
+	// Verify the current leaf against the trusted coordinator CA before reporting it usable.
 	return verifyLeafMatchesCA(leafCertificate, caCertificate, time.Now()) == nil
 }
 
@@ -843,10 +1024,12 @@ func (registry *DeviceRegistry) buildCSR(deviceID, localIP string) (string, erro
 	if peerPrivateKey == nil {
 		return "", fmt.Errorf("peer private key is unavailable")
 	}
+
 	csrPEM, csrCreationError := createPeerCSR(peerPrivateKey, deviceID, registry.name, localIP)
 	if csrCreationError != nil {
 		return "", csrCreationError
 	}
+
 	return string(csrPEM), nil
 }
 
@@ -857,15 +1040,18 @@ func (registry *DeviceRegistry) ClientTLSConfig() *tls.Config {
 	if registry == nil {
 		return &tls.Config{MinVersion: tls.VersionTLS12}
 	}
+
 	registry.tlsMutex.RLock()
 	caPool := registry.caPool
 	activeCert := registry.peerTLSCert
 	registry.tlsMutex.RUnlock()
 
+	// Present the issued peer certificate only when one is currently available.
 	var clientCertificates []tls.Certificate
 	if len(activeCert.Certificate) > 0 {
 		clientCertificates = []tls.Certificate{activeCert}
 	}
+
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		RootCAs:      caPool,
@@ -883,6 +1069,7 @@ func (registry *DeviceRegistry) newMTLSHTTPClient(timeout time.Duration, maxIdle
 		IdleConnTimeout:     90 * time.Second,
 		TLSClientConfig:     registry.ClientTLSConfig(),
 	}
+
 	return &http.Client{
 		Transport: transport,
 		Timeout:   timeout,
@@ -898,10 +1085,13 @@ func (registry *DeviceRegistry) rebuildHTTPClients() {
 	if registry == nil {
 		return
 	}
+
+	// Use separate timeout and pooling settings for transfer, coordinator, and chunk traffic.
 	transferClient := registry.newMTLSHTTPClient(2*time.Minute, 16)
 	coordinatorClient := registry.newMTLSHTTPClient(5*time.Second, 8)
 	chunkClient := registry.newMTLSHTTPClient(10*time.Second, 8)
 
+	// Swap the clients under the TLS lock before closing old idle connections.
 	registry.tlsMutex.Lock()
 	previousTransferClient := registry.transferClient
 	previousCoordClient := registry.coordClient
@@ -914,9 +1104,11 @@ func (registry *DeviceRegistry) rebuildHTTPClients() {
 	if previousTransferClient != nil {
 		previousTransferClient.CloseIdleConnections()
 	}
+
 	if previousCoordClient != nil {
 		previousCoordClient.CloseIdleConnections()
 	}
+
 	if previousChunkClient != nil {
 		previousChunkClient.CloseIdleConnections()
 	}
@@ -929,12 +1121,14 @@ func (registry *DeviceRegistry) TransferHTTPClient() *http.Client {
 	if registry == nil {
 		return transferHTTPClient
 	}
+
 	registry.tlsMutex.RLock()
 	client := registry.transferClient
 	registry.tlsMutex.RUnlock()
 	if client == nil {
 		return transferHTTPClient
 	}
+
 	return client
 }
 
@@ -945,12 +1139,14 @@ func (registry *DeviceRegistry) ChunkRetrievalHTTPClient() *http.Client {
 	if registry == nil {
 		return chunkRetrievalHTTPClient
 	}
+
 	registry.tlsMutex.RLock()
 	client := registry.chunkClient
 	registry.tlsMutex.RUnlock()
 	if client == nil {
 		return chunkRetrievalHTTPClient
 	}
+
 	return client
 }
 
@@ -961,18 +1157,25 @@ func (registry *DeviceRegistry) CoordinatorHTTPClient() *http.Client {
 	if registry == nil {
 		return coordinatorHTTPClient
 	}
+
 	registry.tlsMutex.RLock()
 	client := registry.coordClient
 	registry.tlsMutex.RUnlock()
 	if client == nil {
 		return coordinatorHTTPClient
 	}
+
 	return client
 }
 
 // Rabindra Neupane
 // bootstrapTLSHTTPClient builds a short-lived TLS client for pairing and ping checks while pinning the CA fingerprint.
 func bootstrapTLSHTTPClient(expectedFingerprint string, timeout time.Duration, pinnedCertificateOut **x509.Certificate) *http.Client {
+	/*
+		Bootstrap TLS cannot use the normal CA trust pool yet because pairing is
+		the process that establishes that trust. Instead, the handshake is
+		verified manually and can be pinned to a previously known CA fingerprint.
+	*/
 	// Set the temporary TLS options used while pairing establishes trust.
 	return &http.Client{
 		Transport: &http.Transport{
@@ -985,6 +1188,8 @@ func bootstrapTLSHTTPClient(expectedFingerprint string, timeout time.Duration, p
 					if len(rawCertificates) == 0 {
 						return fmt.Errorf("peer presented no TLS certificate")
 					}
+
+					// Parse every certificate supplied by the bootstrap server.
 					parsedCertificates := make([]*x509.Certificate, 0, len(rawCertificates))
 					for _, rawBytes := range rawCertificates {
 						parsedCertificate, parseError := x509.ParseCertificate(rawBytes)
@@ -993,11 +1198,18 @@ func bootstrapTLSHTTPClient(expectedFingerprint string, timeout time.Duration, p
 						}
 						parsedCertificates = append(parsedCertificates, parsedCertificate)
 					}
+
+					// Reject an expired or not-yet-valid bootstrap leaf certificate.
 					leafCertificate := parsedCertificates[0]
 					currentTime := time.Now()
 					if currentTime.Before(leafCertificate.NotBefore) || currentTime.After(leafCertificate.NotAfter) {
 						return fmt.Errorf("peer certificate is outside validity period")
 					}
+
+					/*
+						Find the CA included in the presented chain. During the earliest
+						bootstrap case the leaf may itself be the self-signed certificate.
+					*/
 					var rootCA *x509.Certificate
 					for _, candidateCertificate := range parsedCertificates {
 						if candidateCertificate.IsCA {
@@ -1005,18 +1217,30 @@ func bootstrapTLSHTTPClient(expectedFingerprint string, timeout time.Duration, p
 							break
 						}
 					}
+
 					if rootCA == nil && leafCertificate.IsCA {
 						rootCA = leafCertificate
 					}
+
+					/*
+						A pinned coordinator must present a CA certificate so its
+						fingerprint can be compared. An unpinned first pairing can
+						continue without a CA only because the user-supplied pairing
+						code is establishing the initial trust relationship.
+					*/
 					if rootCA == nil {
 						if expectedFingerprint != "" {
 							return fmt.Errorf("coordinator did not present CA certificate for fingerprint verification")
 						}
 						return nil
 					}
+
+					// Verify that the leaf actually chains to the presented CA.
 					if chainVerifyError := verifyLeafMatchesCA(leafCertificate, rootCA, currentTime); chainVerifyError != nil {
 						return fmt.Errorf("coordinator certificate chain invalid: %w", chainVerifyError)
 					}
+
+					// Refuse a changed CA unless the user explicitly re-pairs the device.
 					actualFingerprint := certFingerprintSHA256(rootCA)
 					if expectedFingerprint != "" && actualFingerprint != expectedFingerprint {
 						return &coordinatorError{
@@ -1025,9 +1249,12 @@ func bootstrapTLSHTTPClient(expectedFingerprint string, timeout time.Duration, p
 							StatusCode: http.StatusUnauthorized,
 						}
 					}
+
+					// Return the observed CA so registration can compare it with coordinator metadata.
 					if pinnedCertificateOut != nil {
 						*pinnedCertificateOut = rootCA
 					}
+
 					return nil
 				},
 			},
@@ -1046,16 +1273,23 @@ func authenticatePeerMTLS(registry *DeviceRegistry, request *http.Request, expec
 	if registry == nil {
 		return "", fmt.Errorf("device registry unavailable")
 	}
+
+	// Extract the device identity only from the certificate chain already verified by TLS.
 	certificateDeviceID, certificateValid := VerifiedPeerDeviceID(request)
 	if !certificateValid {
 		return "", fmt.Errorf("valid mutual TLS client certificate required")
 	}
+
+	// Some transfer operations additionally require one specific expected sender identity.
 	if expectedDeviceID != "" && certificateDeviceID != expectedDeviceID {
 		return "", fmt.Errorf("sender device identity does not match authenticated mTLS certificate")
 	}
+
+	// mTLS proves certificate identity; registry authorization determines whether that identity is still trusted.
 	if !registry.IsDeviceAuthorized(certificateDeviceID) {
 		return "", fmt.Errorf("device %s is not authorized or has been revoked", certificateDeviceID)
 	}
+
 	return certificateDeviceID, nil
 }
 
@@ -1066,6 +1300,7 @@ func (registry *DeviceRegistry) CAFingerprint() string {
 	if registry == nil {
 		return ""
 	}
+
 	registry.tlsMutex.RLock()
 	caFingerprint := registry.caFingerprint
 	registry.tlsMutex.RUnlock()

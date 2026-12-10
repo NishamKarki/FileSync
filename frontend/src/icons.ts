@@ -1,5 +1,9 @@
-// Author: Rabindra Neupane
-// Shared Lucide icon helpers so all buttons and nav items use consistent stroke icons.
+/*
+ * This shared icon utility was written by Rabindra Neupane.
+ * It keeps FileSync's Lucide icons consistent across navigation items,
+ * buttons, dialogs, and other interface controls.
+ */
+
 import {
     Activity,
     AlertTriangle,
@@ -36,6 +40,11 @@ import {
     type IconNode,
 } from 'lucide';
 
+
+/*
+ * Re-export the Lucide icons used throughout FileSync so other frontend
+ * modules can import them from one shared location.
+ */
 export {
     Activity,
     AlertTriangle,
@@ -67,22 +76,37 @@ export {
     SlidersHorizontal,
     Terminal,
     Trash2,
-    X,
+    X
 };
 
-// Rabindra Neupane
-// Builds an inline SVG icon element from a Lucide icon definition.
+
+/*
+ * This icon helper was implemented by Rabindra Neupane.
+ *
+ * Build an inline SVG element from a Lucide icon definition while applying
+ * FileSync's shared default size, stroke width, CSS class, and accessibility
+ * settings.
+ */
 export function createLucideIcon(
     iconNode: IconNode,
     options: { size?: number; strokeWidth?: number; className?: string } = {},
 ): SVGElement {
-    // Apply consistent defaults when the caller does not request a size or stroke.
+
+    // Use FileSync's standard 16px icon size unless the caller overrides it.
     const iconSize = options.size ?? 16;
-    // Use the standard stroke unless the caller asks for a different weight.
+
+    // Use the normal Lucide stroke weight unless a different weight is requested.
     const strokeWidth = options.strokeWidth ?? 1.75;
-    // Keep the shared icon class when the caller supplies additional styling.
-    const className = options.className ? `lucide-icon ${options.className}` : 'lucide-icon';
-    // Hide the decorative SVG from assistive technology.
+
+    // Always retain the shared lucide-icon class when custom styling is added.
+    const className = options.className
+        ? `lucide-icon ${options.className}`
+        : 'lucide-icon';
+
+    /*
+     * The SVG is decorative because the surrounding button or control already
+     * provides its accessible label.
+     */
     return createElement(iconNode, {
         width: iconSize,
         height: iconSize,
@@ -92,18 +116,29 @@ export function createLucideIcon(
     });
 }
 
-// Rabindra Neupane
-// Replaces the contents of a target element with a mounted Lucide icon.
+
+/*
+ * This icon mounting helper was implemented by Rabindra Neupane.
+ *
+ * Replace the contents of a target element with a generated Lucide icon.
+ * The target may be provided directly or located through a CSS selector.
+ */
 export function mountIcon(
     selectorOrElement: string | Element | null,
     iconNode: IconNode,
     options: { size?: number; strokeWidth?: number; className?: string } = {},
 ): void {
-    // Resolve either a selector or an existing element to its mount point.
+
+    // Resolve either a CSS selector or an already available DOM element.
     const targetElement = typeof selectorOrElement === 'string'
         ? document.querySelector(selectorOrElement)
         : selectorOrElement;
-    // Skip icons for controls that are absent in the current view.
+
+    // Some controls are optional, so silently skip mounting when none exists.
     if (!targetElement) return;
-    targetElement.replaceChildren(createLucideIcon(iconNode, options));
+
+    // Replace any previous contents so each icon slot contains only one icon.
+    targetElement.replaceChildren(
+        createLucideIcon(iconNode, options),
+    );
 }

@@ -1,0 +1,492 @@
+
+i am going to edit at the beginning of the file
+
+Table of Contents
+Abstract	2
+Clients Project Goals – From Initial client Interview	2
+Statement of Problem / need	3
+Meet Our Team – Alphabetical order	4
+GROUP MEMBER 1: Nisham Karki	6
+Deep Dive into Nisham Karkis anticipated project contributions	7
+Task 1	7
+PROJECT RELATED SKILLS – PERCENTAGE NEW	7
+Task 2	8
+PROJECT RELATED SKILLS – PERCENTAGE NEW	8
+GROUP MEMBER 2: Rabindra Neupane	9
+Deep Dive into Rabindra Neupane’s anticipated project contributions	10
+Task 1	10
+PROJECT RELATED SKILLS – PERCENTAGE NEW	10
+Task 2	10
+PROJECT RELATED SKILLS – PERCENTAGE NEW	11
+GROUP MEMBER 3: Santosh Tripathee	12
+Deep Dive into Santosh Tripathee anticipated project contributions	13
+Task 1	13
+PROJECT RELATED SKILLS – PERCENTAGE NEW	13
+Task 2	13
+PROJECT RELATED SKILLS – PERCENTAGE NEW ………………………………………………………………………………………………..14
+The Opportunity - GoalS Deep dive	14
+TECHNICAL/PROJECT APPROACH	16
+Appendix A - references	23
+Appendix B - Project Provisions and Constraints	23
+
+
+
+
+ABSTRACT
+FileSync is a distributed file synchronization and storage system designed to keep files consistent across multiple devices without the need to retransmit the entire file after every modification. The system is designed to automatically detect changes in files, divide the files into fixed sized chunks, transfer only the modified chunks, and reconstruct a complete and usable file on every synchronized devices. The system verifies the integrity of files using cryptographic hashing, track file versions, and detects simultaneous modification on multiple devices before synchronization. 
+This project is an educational prototype that draws inspiration from the existing tools such as SyncThing to evaluate a distributed peer-to-peer block level file synchronization system. Our team is dedicated to designing, implementing and experimenting upon the underlying mechanism of the project ourselves, including chunk change detection, incremental data transfer, metadata and version management, and conflict resolution. 
+The project’s core research question revolves around how much block-level synchronization can reduce network traffic compared to whole file synchronization across different types of file modifications. We will evaluate total bytes transmitted, synchronization time, CPU and disk usage, chunk size performance, and conflict detection latency. This project targets multiple operating devices running across the same local network. 
+
+CLIENTS PROJECT GOALS – From Initial Client Interview
+1) FileSync automatically detects changes in a file and divides the modified files into a fixed-size chunk for comparison and transfer
+2) FileSynce will synchronize only the modified chunks of files across multiple devices and reconstructs the chunks into a complete and usable file on each device. 
+3) FileSync will verify integrity of the modified files and detect simultaneous modifications made independently across multiple devices. 
+
+
+STATEMENT OF PROBLEM / NEED
+File synchronization can become inefficient when an entire file is transmitted when only a small portion of the file has been changed. The problem becomes more noticeable as the size of the files become larger. Furthermore, a minor modification over a large file may result in unnecessary network traffic and longer synchronization time. FileSync is an educational project of a distributed peer-to-peer, block level file synchronization system that examines this problem. FileSync will divide files into smaller chunks, automatically detect file modifications, identify which part of the chunks have changed, and transfer only the modified chunk across the devices. Then the receiving computers will use the newly synchronized chunk and construct a complete and usable file. This project also addresses file integrity verification, version tracking, simultaneous modification conflicts, and maintains synchronization in case additional computers participate. 
+Our team’s client, Dr. Bei Xie, has placed particular emphasis on evaluating whether block-level synchronization provides measurable benefits over whole level file synchronization. Therefore, FileSync will implement not only the synchronization system, but also collect experimental data while it operates. The primary research question of this project is how much block-level synchronization can reduce network traffic compared to whole file synchronization across different types of file modifications. The system will record total bytes transmitted, synchronization time, CPU usage, disk usage, and number of chunks transferred. Testing consists of different file sizes, multiple fixed chunk sizes, and modifications made near the beginning, middle and end of the files. 
+The project will also implement data integrity and conflict handling. If the same file is modified simultaneously across multiple files, FileSync should be able to detect such conflict before synchronization instead of overwriting one modification over another. The system will store conflicting versions and measure how quickly such conflicts are detected. 
+These experiments will provide documented results showing both the advantages and limitations of the synchronization system. The completed project will provide our client, Dr. Bei Xie, with a working prototype and measurable evidence showing when chunk based synchronization is beneficial, how different chunk sizes affect performance, and how the system behaves when synchronization conflict occurs. 
+
+
+
+
+MEET OUR TEAM – Alphabetical Order
+
+
+
+
+Dr. Bei Xie
+
+
+Job Title/Role: Client/Domain Expert
+
+
+Location of Origin: 
+
+
+Email: bxie@mcneese.edu
+
+
+Fun Fact:
+
+
+
+Nisham Karki
+
+
+Job Title/Role: Sync Engine & Data Integrity Lead 
+
+
+Location of Origin: Nepal
+
+
+Email: nkarki1@mcneese.edu
+
+
+Fun fact: I have arachnophobia 
+
+
+
+Rabindra Neupane 
+
+
+Job Title/Role: Networking & Distributed Storage Lead
+
+
+Location of Origin: Nepal
+
+
+Email: rneupane1@mcneese.edu
+
+
+Fun Fact: I love cars
+
+
+
+Santosh Tripathee 
+
+
+Job Title/Role: Version Management & Conflict Resolution Lead
+
+
+Location of Origin: Nepal
+
+
+Email: stripathee@mcneese.edu
+
+
+Fun Facts: Served in the Nepal Police for almost six years before coming to the United States
+GROUP MEMBER 1: NISHAM KARKI
+
+Education
+
+McNeese State University | Lake Charles, La
+BS Computer Science
+
+
+2022 - current
+Relevant Experience/Projects
+
+Project/Experience 1
+* Developed playable Tetris game implementing piece movement, rotation, collision detection and scoring
+
+FALL 2023
+Project/Experience 2
+* McNeese Bookstore Web Application
+
+SPRING 2025
+Project/Experience 3
+* Task Manager Application
+
+Spring 2025
+Technical Skills
+
+Languages: Java, Python, PHP
+Web: HTML, CSS, AJAX/Fetch API
+Database: MySQL
+Tools: Git/GitHub
+
+
+Deep Dive into Nisham Karki’s anticipated project contributions
+Task 1
+Assigned Features: Automatic File Change Detection and File Chunking System
+Technical Tasks:
+* Implement a file system watcher in Go that detects create, modify, delete, and rename events within synchronized files.
+* Divide modified files into fixed-sized chunks and compute a SHA-256 hash for each chunk
+* Compare new and previous chunk lists to identify exactly which chunks are changed.
+* Transfer modified chunks and their metadata to the synchronization process. 
+Dependencies: Requires the initial Wails and Go project setup and access to selected synchronized files.
+PROJECT RELATED SKILLS – PERCENTAGE NEW
+
+Task 2
+Assigned Features: Data Integrity Verification and File Reconstruction
+Technical Tasks:
+* Calculate SHA-256 hash for each chunk and compare it with the expected hash to verify data integrity
+* Reject corrupted or incomplete chunks and notify synchronization process.
+* Reconstruct the complete file by arranging the chunk in correct order and marking the synchronization as successfully completed.
+Dependencies: Requires the file chunking and hashing system from Task 1, transferring chunk data from Rabindra Neupane’s Network communication system, and file metadata/version management system from Santosh Tripathee. 
+PROJECT RELATED SKILLS – PERCENTAGE NEW
+
+
+GROUP MEMBER 2: Rabindra Neupane
+
+Education
+
+McNeese State University | Lake Charles, La
+BS Computer Science
+
+
+2022 - current
+Relevant Experience/Projects
+
+Project/Experience 1
+* Webpage Stress Management
+
+SPRING 2025
+Project/Experience 2
+* McNeese BookStore Web Application
+
+SPRING 2026
+Project/Experience 3
+* Tetris 
+
+Spring 2024
+Technical Skills
+
+Languages: JAVA, HTML, Python, CSS
+Database: MySQL, SQLite
+Frameworks: Express.js 
+Tools: Git, Github 
+
+Deep Dive into Rabindra Neupane’s anticipated project contributions
+Task 1
+Assigned Features: Network Communication Layers
+Technical Tasks:
+* Implement HTTP-based communication between FileSync clients
+* Design the request/response format used to transfer chunk data and file metadata.
+* Implement dynamic device registration with the coordinator/metadata service.
+* Track which devices are online and available for synchronization.  
+* Test communication between multiple FileSync clients on the same local network.
+Dependencies: Requires chunk data structure from Nisham Karki’s chunking engine.
+PROJECT RELATED SKILLS – PERCENTAGE NEW
+
+
+Task 2
+Assigned Features: Distributed Chunk Storage and Replication
+Technical Tasks:
+* Design chunk location tracking so FileSync knows which devices contain each chunk.
+* Implement distributed chunk storage and chunk replication so that each chunk is stored on more than one device.
+* Retrieve required chunk from an available device during file reconstruction or synchronization.
+* Test scalability by running additional FileSync clients. 
+Dependencies: Requires metadata schema and file version information from Santosh Tripathee, and chunking and hashing system from Nisham Karki
+PROJECT RELATED SKILLS – PERCENTAGE NEW
+ 
+
+GROUP MEMBER 3: Santosh Tripathee
+
+
+Education
+
+McNeese State University | Lake Charles, La
+BS Computer Science
+
+
+2022 - current
+Relevant Experience/Projects
+
+Project/Experience 1
+* Restaurant Kiosk System
+
+SPRING 2026
+Project/Experience 2
+* Web Developmental Course Project
+
+SPRING 2026
+Project/Experience 3
+* WordVerse – Picture Puzzle Game
+
+FALL 2025
+Technical Skills
+
+Languages: JAVA, HTML, Python, CSS
+Database: MySQL, SQLite, SQL Server
+Frameworks: Node.js, Express, FastAPI
+Tools: Git, Github, Docker, Selenium
+
+Deep Dive into Santosh Tripathee’s anticipated project contributions
+Task 1
+Assigned Features: Metadata and Version Management 
+Technical Tasks:
+* Design SQLite schema to store file metadata such as file ID, version number, chunk list, and chunk hashes.
+* Implement version incrementing whenever a synchronized file change is detected.
+* Record previous versions whenever new modification is created.
+* Maintain file metadata and version information required to identify if a device has the latest version of a file.
+Dependencies: Requires chunk and hash data from Nisham Karki’s chunking system.
+PROJECT RELATED SKILLS – PERCENTAGE NEW
+
+
+Task 2
+Assigned Features: Conflict Detection, Resolution and Performance Evaluation 
+Technical Tasks:
+* Detect when multiple devices have modified the same file simultaneously. 
+* Store both conflicting versions instead of overwriting one version with another.
+* Implement conflict information notify users through conflict notification interface. 
+* Measure conflict detection latency after conflicting versions are available.
+* Implement logging for total bytes transmitted, synchronization time, CPU and disk usage, and number of chunks transferred. 
+Dependencies: Requires version metadata from Task 1 and network layer from Rabindra Neupane.
+PROJECT RELATED SKILLS – PERCENTAGE NEW
+
+
+
+THE OPPORTUNITY - GOALS DEEP DIVE
+Goal 1
+
+FileSynce’s first goal is to automatically detect changes in files, divide the modified files into fixed size chunks. Rather than a user notifying when a file has been changed, FileSync will constantly monitor files for modification, deletion, and renaming. The system will calculate SHA-256 hash for each modified chunks and compare them with the hashes from the previous version. This will allow the system to determine which chunk of the file has been changed/modified. This is an important step for synchronization because the system needs to be able to correctly identify changed chunks before transferring them. 
+Issues
+File watcher misses file change or falsely detects file change.
+
+Small edit may cause multiple chunks to seem modified. 
+
+Chunking and hashing may cause high CPU usage
+AOLs
+File system monitoring and event-driven programming in GO. [5]
+
+Fixed-size vs content-defined chunking algorithms and their trade-offs. [2]
+
+Cryptographic hashing (SHA-256) for change detection and data integrity. [3]
+Goal 2
+
+Second goal of FileSync is to synchronize only the required modified chunks across devices and reconstruct a complete and usable file. After goal 1 successfully identifies modified chunks, FileSync will transfer only chunk data and file metadata instead of transmitting the entire file across the local network using its network communication layers. Devices will be able to dynamically register with the system rather than just the three computers used by the group members. The distributed storage system will also keep track of devices containing specific chunks and supports chunk replication across computers. Once all the required chunks are received, FileSync will combine the existing and the newly modified chunks to reconstruct the latest version of the file by following the correct order of the chunks. This particular functionality will allow the team to compare block level synchronization with the whole file transfer process. 
+Issues
+Network interruption causes corrupted chunk transfers.
+
+Missing chunk if one or more device is offline.
+
+More FileSync clients could increase synchronization time.
+AOLs
+Network programming and client-server communication in Go using HTTP-based data transfer. [5]
+
+Incremental-based file synchronization protocols. [1]
+
+Distributed metadata management and coordinator-based architecture design. [4], [6]
+Goal 3
+
+Third goal of FileSync is to maintain file reliability by checking the integrity of the modified and transferred chunks and handling simultaneous modification conflict. The system will calculate modified chunk’s SHA-256 hash and compare it with expected hash to verify integrity before it allows chunks to be synchronized and reconstructed. If there is mismatch in hash values, the chunk will be marked as either corrupted or incomplete and will request retransfer. The system will also maintain files version information in order to determine while multiple devices have created modification on the same previous version of a file. When conflict occurs, the system will keep both versions instead of deleting and overwriting one version over another. The system will also track conflict detection latency during performance evaluation.
+Issues
+Transferred chunks may fail hash verification.
+
+Incorrect metadata may cause missed conflicts.
+
+One conflicting version may overwrite over another. 
+AOLs
+Version tracking and conflict detection strategies in distributed systems. [7]
+
+Data integrity verification using cryptographic hash comparison. [3]
+
+Software testing and performance evaluation methodology for distributed systems.
+TECHNICAL/PROJECT APPROACH
+
+Report Meeting 1 - Deliverable 1
+% 25
+For the first report meeting, the team will demonstrate FileSync’s local file monitoring and chunking system. The prototype will allow users to select file for synchronization and chunking, and automatically detect file change such as modification, deletion, or renaming. When a file is modified, FileSync will divide it into fixed-sized chunks and create SHA-256 hashing for each chunk. The team will demonstrate this process by using test files and show how file changes are detected and chunking is produced for modified files. File monitoring and chunk identification are the key foundation for the entire synchronization process which network transfer, changed chunk comparison, reconstruction and version tracking, and conflict detection relies on to process file correctly.
+This is the first stage of the synchronization process for processing a file. Chunking and hashing is necessary to generate chunks’ information which is a necessary component for comparison, transfer metadata management, and files construction in the later stages of this project. Nisham Karki will lead the development of this deliverable. 
+Leader
+Nisham Karki
+Technical Tools
+Go Programming, GO File I/O
+
+File system monitoring
+
+SHA-256
+How to Complete Deliverable?
+1. FileSync monitor user selected files for synchronization and chunking
+2. Implement file change detection and read modified files.
+3. Generate SHA-256 hash for each of the chunks
+4. Log file events, chunk information
+5. Test process using files of different sizes and confirm modification is detected and processed correctly 
+Anticipated
+Constraints/
+Issues?
+1. File may get temporarily locked when the system is processing modification.
+2. Large files size may take longer to divide chunks and hash
+3. Inefficient fixed chunk size may affect synchronization efficiency.
+Report Meeting 2 - Deliverable 2
+% 50
+For the second report meeting, the team will demonstrate FileSync synchronizing modified files between two or more FileSync clients participating under the same local network. When a synchronized file is modified, the system will detect change, identify the changed chunks, and use network communicaitn to tranfer only the modified chunks and required metadata to other devices instead of sending the entire file. After the clients receive the modified chunks, it will begin reconstruction using the modified chunks along with the existing one into a complete and usable file. Device registration and file metadata will be used to identify the chunk locations and which version of a synchronized file is current. 
+This core synchronization process is important to support distributed storage, replication, integrity verification, conflict handling, and performance evaluation in the later goals. Rabindra Neupane will lead the network communication, and chunk transfer over local network. Nisham Karki will provide support with chunk change comparison and file reconstruction components. Santosh Tripathee will provide metadata and file version tracking required for the synchronization process.
+Leader
+Rabindra Neupane
+Technical Tools
+Go Programming, Go net/http
+
+HTTP client/server communication
+
+SQLite
+How to Complete Deliverable?
+1. Communication across multiple FileSync clients over the same local network. 
+2. Implementing dynamic registration for FileSync clients
+3. Modify a synchronized file and detect changed chunk 
+4. Send modified chunk, chunk information, and metadata over HTTP communication layer.
+5. Use metadata and existing chunks to reconstruct the latest version of a file
+Anticipated
+Constraints/
+Issues?
+1. Firewall or network settings may block FileSync clients communication 
+2. Interrupted communication may corrupt files and modified chunks.
+3. File may become inconsistent if metadata is not updated properly.
+4. FileSync may crash due to additional FileSync client registration
+
+Report Meeting 3 - Deliverable 3
+% 75
+For the third report meeting, the team will demonstrate a working FileSync capable of synchronizing files across multiple devices through local network while maintain file’s integrity and correctly detecting simultaneous modification conflicts. The system will use the distributed storage and chunk’s location information to identify where the required file chunk are stored. Transferred chunks will go through verification using SHA-256 hashing to detect data corruption and begin reconstruction. FileSync will use metadata to identify simultaneous modification across devices. If a conflict is detected, both of the modified versions will be stored instead of overwriting or deleting, and the conflict will be notified to the user. Performance tests will be conducted using serval test files to evaluate synchronization time, transferred bytes, total chunks transferred, CPU and disk usage, conflict detection latency. 
+This deliverable is an important milestone for the project in order to test for scalability and performance evaluation. Santosh Tripathee will lead the version tracking, conflict detection, preservation and procure test files. Nisham Karki will provide file reconstruction, and integrity verification. Rabindra Neupane will provide distributed chunk storage, device communication and handling. 
+Leader
+Santosh Tripathee
+Technical Tools
+SQLite, SHA-256
+
+Go Programming, Go net/http
+
+Perfomance logging
+How to Complete Deliverable?
+1. Integrete file version tracking, conflict detection
+2. Preserve both conflicting versions, and notify users.
+3. Verify chunk integrity using SHA-256 hash verification before reconstructing file
+4. Implement logging for synchronization time, transferred bytes, total chunks transferred, CPU and disk usage, conflict detection latency
+5. Run FileSync performance test
+Anticipated
+Constraints/
+Issues?
+1. Incorrect metadata may incorrectly identify divided chunks as conflicts.
+2. Conflicting versions may overwrite over one another. 
+3. Hash verification failure 
+4. Unexpected bug may appear due to independently developed hashing, metadata construction, and network communication.
+
+Report Meeting 4 - Deliverable 4
+% 100
+For the fourth and final report meeting, the team will deliver a fully integrated FileSync. FileSync will fully implement automatic detect file change, have fixed size chunking, modified chunk synchronization, network communication, distributed chunk storage, file reconstruction, integrity verification, version tracking, and conflict handling in a desktop application. The project will also consist of experimental evaluation requested by Dr. Bei Xie. The FileSync will compare whole file transfer with it own block level synchronization system. The evaluation will record bytes transferred, synchronization time, CPU and disk usage, number of chunks transferred, conflict detection latency. 
+This deliverable is an important milestone for the project in order to test for scalability and performance evaluation. Santosh Tripathee will lead the version tracking, conflict detection, preservation and procure test files. Nisham Karki will provide file reconstruction, and integrity verification. Rabindra Neupane will provide distributed chunk storage, device communication and handling. 
+Leader
+Nisham Karki
+Technical Tools
+SQLite, SHA-256
+
+Go Programming, Wail, Go net/http
+
+Perfomance logging
+How to Complete Deliverable?
+1. Fully integrate every component of FileSync system into a complete application
+2. Test multiple fixed chunk sizes, multiple file sizes, modification near the beginning, middle and the end of the file for evaluation
+3. Measure conflict detection latency and test scalability.
+Anticipated
+Constraints/
+Issues?
+1. Full integration of independently developed components could reveal unexpected bugs at the last minute. 
+2. FileSync may perform differently depending on the file size and modification location. 
+3. Running repeated trials may require significant time. 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+GANTT CHART
+
+
+FILESYNC FLOWCHART
+APPENDIX A - REFERENCES
+[1] A. Tridgell and P. Mackerras, "The rsync algorithm," Technical Report TR-CS-96-05, Dept. of Computer Science, Australian National University, Canberra, Australia, Jun. 1996.
+[2] A. Muthitacharoen, B. Chen, and D. Mazières, "A low-bandwidth network file system," in Proc. 18th ACM Symp. Operating Systems Principles (SOSP '01), Banff, AB, Canada, Oct. 2001, pp. 174–187.
+[3] National Institute of Standards and Technology, "Secure Hash Standard (SHS)," Federal Information Processing Standards Publication (FIPS) 180-4, Gaithersburg, MD, USA, Aug. 2015.
+[4] Syncthing Project, "Syncthing — Open Source Continuous File Synchronization." [Online]. Available: https://syncthing.net/. [Accessed: Sep. 2026].
+[5] The Go Authors, "The Go Programming Language Documentation." [Online]. Available: https://go.dev/doc/. [Accessed: Sep. 2026].
+[6] SQLite, "SQLite Documentation." [Online]. Available: https://www.sqlite.org/docs.html. [Accessed: Sep. 2026].
+[7] D. S. Parker et al., "Detection of mutual inconsistency in distributed systems," IEEE Trans. Software Eng., vol. SE-9, no. 3, pp. 240–247, May 1983.
+APPENDIX B - PROJECT PROVISIONS AND CONSTRAINTS
+Special Provisions
+1. FileSync will be tested only using the test files created by the team.
+2. FileSync will operate only on local network rather than public internet.
+3. FileSync is an educational project intended to test block-level synchronization over whole file transfer process.
+Project Assumptions
+1.  All three members of the group will have access to their personal computers capable of running FileSync.
+2. All members’ computers have sufficient storage and operating capabilities to store files, chunks, metadata, and replication chunks.
+3. Only fixed size chunking will be used for this semester’s project. Variable sized chunking is considered out of scope due to the time limit to complete the project.
+4. The access to the synchronized files in FIleSync will not be blocked by another application. 
+Project Constraints
+1. The project is being developed by three members using technologies and concepts new to them. 
+2. Internet based synchronization and remote cloud infrastructure is outside the scope to the members of the team. 
+3. Variable network speed, CPU performance, disk speed, etc. of multiple computers participating in FileSync may affect performance.
+4. Production level encryption, security and authentication may be outside the scope of this class.
+
+
+
+1 | Page
+
+
+
+
+1 | Page
+
+page 2   
+
+pge 3
+
+page 4
+
+page 5
+
+page 6 
+
+page 7  
+
+
