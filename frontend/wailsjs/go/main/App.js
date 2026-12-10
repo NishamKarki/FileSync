@@ -26,12 +26,24 @@ export function CheckArchive() {
   return window['go']['main']['App']['CheckArchive']();
 }
 
+export function CheckArchiveCopyIntegrity() {
+  return window['go']['main']['App']['CheckArchiveCopyIntegrity']();
+}
+
 export function ChunkFile(arg1) {
   return window['go']['main']['App']['ChunkFile'](arg1);
 }
 
+export function ChunkWorkspaceFileContents(arg1) {
+  return window['go']['main']['App']['ChunkWorkspaceFileContents'](arg1);
+}
+
 export function ConfigureCoordinator(arg1, arg2, arg3) {
   return window['go']['main']['App']['ConfigureCoordinator'](arg1, arg2, arg3);
+}
+
+export function ConfigureCoordinatorConnection(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ConfigureCoordinatorConnection'](arg1, arg2, arg3);
 }
 
 export function CreateSyncFolder(arg1) {
@@ -50,8 +62,16 @@ export function DisconnectCoordinator() {
   return window['go']['main']['App']['DisconnectCoordinator']();
 }
 
+export function DisconnectFromCoordinator() {
+  return window['go']['main']['App']['DisconnectFromCoordinator']();
+}
+
 export function DiscoverDevices() {
   return window['go']['main']['App']['DiscoverDevices']();
+}
+
+export function DiscoverSyncPeerDevices() {
+  return window['go']['main']['App']['DiscoverSyncPeerDevices']();
 }
 
 export function FetchMissingChunkFromPeers(arg1, arg2, arg3, arg4) {
@@ -102,6 +122,10 @@ export function GetFileSyncStatuses() {
   return window['go']['main']['App']['GetFileSyncStatuses']();
 }
 
+export function GetOpenFileConflicts() {
+  return window['go']['main']['App']['GetOpenFileConflicts']();
+}
+
 export function GetReceiveMetrics() {
   return window['go']['main']['App']['GetReceiveMetrics']();
 }
@@ -124,6 +148,14 @@ export function GetWorkspaceFolders() {
 
 export function HandleFileEvent(arg1) {
   return window['go']['main']['App']['HandleFileEvent'](arg1);
+}
+
+export function ImportSelectedWorkspaceFiles() {
+  return window['go']['main']['App']['ImportSelectedWorkspaceFiles']();
+}
+
+export function ImportSelectedWorkspaceFolder() {
+  return window['go']['main']['App']['ImportSelectedWorkspaceFolder']();
 }
 
 export function ListSyncedFiles() {
@@ -150,12 +182,24 @@ export function PullFile(arg1, arg2) {
   return window['go']['main']['App']['PullFile'](arg1, arg2);
 }
 
+export function PullFileFromPeer(arg1, arg2) {
+  return window['go']['main']['App']['PullFileFromPeer'](arg1, arg2);
+}
+
 export function ReconnectCoordinator() {
   return window['go']['main']['App']['ReconnectCoordinator']();
 }
 
+export function ReconnectToCoordinator() {
+  return window['go']['main']['App']['ReconnectToCoordinator']();
+}
+
 export function ReconstructFile(arg1) {
   return window['go']['main']['App']['ReconstructFile'](arg1);
+}
+
+export function ReconstructStoredFileContents(arg1) {
+  return window['go']['main']['App']['ReconstructStoredFileContents'](arg1);
 }
 
 export function RemoveRegisteredDevice(arg1) {
@@ -168,6 +212,10 @@ export function RenameSyncedEntry(arg1, arg2) {
 
 export function ResolveConflict(arg1, arg2) {
   return window['go']['main']['App']['ResolveConflict'](arg1, arg2);
+}
+
+export function ResolveFileVersionConflict(arg1, arg2) {
+  return window['go']['main']['App']['ResolveFileVersionConflict'](arg1, arg2);
 }
 
 export function RestoreArchivedFile(arg1) {
@@ -190,6 +238,10 @@ export function SendFile(arg1, arg2) {
   return window['go']['main']['App']['SendFile'](arg1, arg2);
 }
 
+export function SendWholeFileToPeer(arg1, arg2) {
+  return window['go']['main']['App']['SendWholeFileToPeer'](arg1, arg2);
+}
+
 export function SetAutoSync(arg1, arg2) {
   return window['go']['main']['App']['SetAutoSync'](arg1, arg2);
 }
@@ -210,6 +262,10 @@ export function StartCoordinatorPairing() {
   return window['go']['main']['App']['StartCoordinatorPairing']();
 }
 
+export function StartWorkspaceFileWatcher(arg1) {
+  return window['go']['main']['App']['StartWorkspaceFileWatcher'](arg1);
+}
+
 export function StopCoordinator() {
   return window['go']['main']['App']['StopCoordinator']();
 }
@@ -218,10 +274,18 @@ export function StopCoordinatorPairing() {
   return window['go']['main']['App']['StopCoordinatorPairing']();
 }
 
+export function StopCoordinatorRegistry() {
+  return window['go']['main']['App']['StopCoordinatorRegistry']();
+}
+
 export function SwitchToClientMode() {
   return window['go']['main']['App']['SwitchToClientMode']();
 }
 
 export function SyncFile(arg1, arg2) {
   return window['go']['main']['App']['SyncFile'](arg1, arg2);
+}
+
+export function SyncFileWithPeer(arg1, arg2) {
+  return window['go']['main']['App']['SyncFileWithPeer'](arg1, arg2);
 }

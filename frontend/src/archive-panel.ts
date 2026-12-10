@@ -4,7 +4,7 @@
 // The dialog refreshes its rows when the backend publishes an archive change.
 
 import {
-    CheckArchive,
+    CheckArchiveCopyIntegrity,
     DeleteArchivedFilePermanently,
     GetArchivedFiles,
     GetArchiveSettings,
@@ -572,7 +572,7 @@ async function runArchiveCheck() {
 
 
     try {
-        const currentOperationResult = await CheckArchive();
+        const currentOperationResult = await CheckArchiveCopyIntegrity();
 
         lastArchiveCheck = new Date();
 

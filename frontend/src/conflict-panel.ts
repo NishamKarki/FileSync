@@ -3,7 +3,7 @@
 // The conflict panel gives the user both revisions and the available resolution choices.
 // After a successful resolution, the workspace can show where the copies were saved.
 
-import { GetConflictDetails, GetConflicts, GetRegisteredDevices, GetRegistrationStatus, ResolveConflict } from '../wailsjs/go/main/App';
+import { GetConflictDetails, GetOpenFileConflicts, GetRegisteredDevices, GetRegistrationStatus, ResolveFileVersionConflict } from '../wailsjs/go/main/App';
 import { main } from '../wailsjs/go/models';
 import { EventsOn } from '../wailsjs/runtime/runtime';
 import { AlertTriangle, ArrowLeftRight, Check, Copy, Download, Laptop, ShieldCheck, X, createLucideIcon } from './icons';
@@ -260,7 +260,7 @@ function setConflictBadge(pendingItemCount: number) {
  */
 async function syncConflictBadge() {
     try {
-        const conflictBadgeList = await GetConflicts();
+        const conflictBadgeList = await GetOpenFileConflicts();
         setConflictBadge(conflictBadgeList.length);
 
     } catch (currentOperationError) {
@@ -293,7 +293,7 @@ async function renderActiveConflict() {
     let pendingItemCount: main.ConflictRecord[];
 
     try {
-        pendingItemCount = await GetConflicts();
+        pendingItemCount = await GetOpenFileConflicts();
 
     } catch (currentOperationError) {
         conflictBodyEl.textContent = `Cannot load conflicts: ${currentOperationError}`;
@@ -628,7 +628,7 @@ async function applyResolutionChoice(
 
 
     try {
-        const resolutionChoiceOutcome = await ResolveConflict(currentDatabaseRecord.id, resolutionChoiceChoice);
+        const resolutionChoiceOutcome = await ResolveFileVersionConflict(currentDatabaseRecord.id, resolutionChoiceChoice);
 
 
         /*
@@ -658,7 +658,7 @@ async function applyResolutionChoice(
          * Reload unresolved conflicts after the backend finishes. Close the
          * dialog when the queue is empty; otherwise advance to the next one.
          */
-        const resolutionChoiceLeft = await GetConflicts();
+        const resolutionChoiceLeft = await GetOpenFileConflicts();
         setConflictBadge(resolutionChoiceLeft.length);
 
         if (resolutionChoiceLeft.length === 0) {
