@@ -10,7 +10,7 @@ import (
 	"fmt"
 )
 
-// ConflictRecord contains an unresolved sync conflict entry exposed to the desktop UI.
+// ConflictRecord includes an unresolved sync conflict entry exposed to the desktop UI.
 //
 // The three hashes capture the state used by FileSync's conflict detector: LocalVersionDigest is the
 // receiver's file, IncomingVersionDigest is the peer's proposed version, and AgreedBaseDigest is the last digest of
@@ -29,7 +29,7 @@ type ConflictRecord struct {
 	ConflictDetectionTime string `json:"detectedAt"`
 }
 
-// RecordFileVersionConflict saves an incoming conflict entry unless an identical pair is already stored.
+// RecordFileVersionConflict records an incoming conflict entry unless an identical pair is already stored.
 //
 // Duplicate suppression uses the file ID together with the local and incoming
 // hashes. This prevents repeated sync attempts involving the same two versions
@@ -138,8 +138,8 @@ func GetOpenConflict(metadataDatabaseHandle *sql.DB, conflictRecordID int64) (Co
 	return selectedConflictRecord, currentOperationError
 }
 
-// MarkConflictResolved commits the user's resolution choice and updates the file's last agreed
-// revision hash.
+// MarkConflictResolved saves the chosen outcome and updates the shared
+// digest for that file.
 //
 // The conflict row update and any synchronization-base change occur inside one
 // transaction so FileSync never records a resolution without also applying the
@@ -167,7 +167,7 @@ func MarkConflictResolved(metadataDatabaseHandle *sql.DB, selectedConflictRecord
 		return transactionStartError
 	}
 
-	// Confirm that exactly one open conflict row was changed.
+	// Verify that exactly one open conflict row was changed.
 	// Zero affected rows means another operation already resolved it or the ID
 	// was invalid, so the transaction must not continue.
 	affectedDatabaseRowCount, transactionStartError := databaseExecutionResult.RowsAffected()

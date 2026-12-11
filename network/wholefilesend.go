@@ -21,16 +21,16 @@ import (
 	"strings"
 )
 
-// DefaultMaxWholeFileUploadBytes caps whole-file multipart benchmark uploads at 512 MiB.
+// DefaultMaxWholeFileUploadBytes sets the default 512 MiB limit for whole-file benchmark uploads.
 const DefaultMaxWholeFileUploadBytes int64 = 512 << 20
 
-// NewWholeFileSendHandler installs the multipart receiver with the standard upload limit and
+// NewWholeFileSendHandler builds a multipart receiver that uses the default size limit and
 // mutual TLS authentication.
 func NewWholeFileSendHandler(activeStorageRoot string, applyTransferCallback func(FileMetadata, string, ReceivedTransferStats) error, onTransferAccepted func(), localDeviceRegistry *DeviceRegistry, requestedChunkIndex *ChunkFileIndex) http.Handler {
 	return NewWholeFileSendHandlerWithLimit(activeStorageRoot, applyTransferCallback, onTransferAccepted, localDeviceRegistry, requestedChunkIndex, DefaultMaxWholeFileUploadBytes)
 }
 
-// NewWholeFileSendHandlerWithLimit handles whole-file multipart uploads over mTLS up to maxUploadBytes.
+// NewWholeFileSendHandlerWithLimit processes whole-file multipart uploads over mTLS up to maxUploadBytes.
 //
 // The handler authenticates the sender, validates transfer metadata, streams
 // and verifies the complete uploaded file, applies the verified revision, and
@@ -47,7 +47,7 @@ func NewWholeFileSendHandlerWithLimit(activeStorageRoot string, applyTransferCal
 			return
 		}
 
-		// Authenticate the sending FileSync device using its verified mTLS certificate.
+		// Derive the sender identity from the verified mutual TLS certificate.
 		authenticatedPeerID, peerAuthenticationError := authenticatePeerMTLS(localDeviceRegistry, incomingHTTPRequest, "")
 		if peerAuthenticationError != nil {
 			http.Error(httpResponseWriter, peerAuthenticationError.Error(), http.StatusUnauthorized)
@@ -183,7 +183,7 @@ func readWholeFileMetadataPart(httpResponseWriter http.ResponseWriter, uploadMul
 		return proposedFileMetadata, false
 	}
 
-	// Decode one strict metadata object and reject unknown fields.
+	// Parse one strict metadata object and reject unknown fields.
 	responseJSONDecoder := json.NewDecoder(bytes.NewReader(rawInputBytes))
 	responseJSONDecoder.DisallowUnknownFields()
 	if jsonDecodingError := responseJSONDecoder.Decode(&proposedFileMetadata); jsonDecodingError != nil {
@@ -219,7 +219,7 @@ func readWholeFileMetadataPart(httpResponseWriter http.ResponseWriter, uploadMul
 	return proposedFileMetadata, true
 }
 
-// streamAndVerifyWholeFile loads the multipart file sequentially and rebuilds the same fixed-size
+// streamAndVerifyWholeFile reads the multipart file sequentially and rebuilds the same fixed-size
 // chunk layout described by the transfer metadata.
 //
 // Each chunk's SHA-256 digest is checked before the chunk is staged. Once all chunks are
@@ -237,7 +237,7 @@ func streamAndVerifyWholeFile(httpResponseWriter http.ResponseWriter, uploadedFi
 			currentChunkLength = leftComparedValue
 		}
 
-		// Read exactly the number of bytes expected for this chunk.
+		// Load exactly the number of bytes expected for this chunk.
 		chunkReadBuffer := make([]byte, int(currentChunkLength))
 		if _, currentOperationError := io.ReadFull(uploadedFilePart, chunkReadBuffer); currentOperationError != nil {
 			var payloadLimitError *http.MaxBytesError

@@ -582,7 +582,7 @@ export function showPromptDialog(
         );
 
 
-        // Pressing Enter submits the current input value.
+        // Pressing Enter submits the active input value.
         input.addEventListener(
             'keydown',
             event => {

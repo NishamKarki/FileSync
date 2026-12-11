@@ -1,4 +1,4 @@
-// Shared in-memory store for live activity feed and diagnostic system logs.
+// Common in-memory store for live activity feed and diagnostic system logs.
 // Keeps recent monitoring data available to different frontend components
 // without requiring each view to maintain its own separate copy.
 
@@ -41,7 +41,7 @@ const logSubscribers = new Set<() => void>();
 
 
 /*
- * Return the current local time in the compact format displayed beside
+ * Provide the active local time in the compact format displayed beside
  * activity and system-log entries.
  */
 function currentClockLabel(): string {
@@ -249,7 +249,7 @@ export function renderActivityEntriesInto(
     counter: HTMLElement | null,
 ) {
 
-    // Keep the visible counter synchronized with the current buffer size.
+    // Keep the visible counter synchronized with the active buffer size.
     if (counter) {
         const unit =
             activityBuffer.length === 1

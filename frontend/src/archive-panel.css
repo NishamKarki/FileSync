@@ -96,7 +96,7 @@
 
 
 /*
-   Explicitly remove a closed archive dialog from the page layout.
+   A closed archive dialog occupies no layout space.
 
    Although the native <dialog> element already has its own open/closed
    behavior, keeping this rule makes the intended hidden state unambiguous.
@@ -154,7 +154,7 @@
    ========================================================================== */
 
 /*
-   Header containing the archive icon/title/subtitle on the left and the
+   Heading containing the archive icon/title/subtitle on the left and the
    close control on the right.
 */
 .archive-panel-title {
@@ -286,7 +286,7 @@
    ========================================================================== */
 
 /*
-   Three-column summary region near the top of the archive dialog.
+   Archive status totals displayed in three columns.
 
    The first two tiles show archive statistics while the wider final tile
    contains the integrity-check information and action button.
@@ -429,7 +429,7 @@
 
 
 /* ==========================================================================
-   VERIFIED SUMMARY COLOR
+   COLOR FOR VERIFIED TOTALS
    ========================================================================== */
 
 /*
@@ -494,7 +494,7 @@
 
 
 /* ==========================================================================
-   INDIVIDUAL ARCHIVED FILE ROW
+   ROW FOR A RETAINED COPY
    ========================================================================== */
 
 /*
@@ -524,7 +524,7 @@
    ========================================================================== */
 
 /*
-   Compact box at the beginning of each row showing the file extension or
+   Small box at the beginning of each row showing the file extension or
    type, such as DOCX or TXT.
 */
 .archive-type {
@@ -535,7 +535,7 @@
     flex: 0 0 40px;
     height: 40px;
 
-    /* Center the extension label horizontally and vertically. */
+    /* Align the extension badge at the center of its tile. */
     display: flex;
     align-items: center;
     justify-content: center;
@@ -567,7 +567,7 @@
 
 
 /* ==========================================================================
-   ARCHIVED FILE DETAILS
+   DETAILS FOR A RETAINED FILE
    ========================================================================== */
 
 /*
@@ -584,8 +584,8 @@
 
 
 /*
-   Place the filename and integrity-status badge on the same line when space
-   allows, while permitting them to wrap on narrower windows.
+   Display the file name and status side by side when the available width
+   permits it, and wrap the items at narrower widths.
 */
 .archive-name-line {
     display: flex;
@@ -688,7 +688,7 @@
 
 
 /*
-   Informational archive state.
+   Archive status used for informational messages.
 
    Blue is used when the status communicates information without warning the
    user about an error or integrity concern.
@@ -712,7 +712,7 @@
 
 
 /*
-   Error/problem archive state.
+   Archive warning and error styling.
 
    Used when the archived copy is damaged, changed unexpectedly, missing, or
    otherwise requires user attention.
@@ -768,7 +768,7 @@
 
 
 /*
-   Darken the primary blue slightly when the Restore button is interactive and
+   Use the darker blue hover state when restoration is enabled and
    the user hovers over it.
 */
 .archive-primary:hover:not(:disabled) {
@@ -853,7 +853,7 @@
 
 
 /*
-   Keep individual empty-state paragraphs compact and evenly spaced.
+   Give the empty-state paragraphs small, uniform gaps.
 */
 .archive-empty p {
     margin: 4px 0;

@@ -42,8 +42,8 @@ func GetLocalIP() (string, error) {
 
 // This LAN peer discovery routine was implemented by Rabindra Neupane.
 //
-// DiscoverSyncPeerDevices probes every host in the local /24 IPv4 subnet on port 8080
-// and returns FileSync peers that respond successfully to the /ping endpoint.
+// DiscoverSyncPeerDevices probes candidate addresses in the local IPv4 /24 on port 8080
+// and collects devices that answer the FileSync ping.
 func DiscoverSyncPeerDevices() []Device {
 	localOutboundIP, currentOperationError := GetLocalIP()
 	if currentOperationError != nil {
@@ -51,7 +51,7 @@ func DiscoverSyncPeerDevices() []Device {
 		return []Device{}
 	}
 
-	// Use the IPv4 form so the subnet scan can reuse the first three address octets.
+	// Apply the IPv4 form so the subnet scan can reuse the first three address octets.
 	localIPv4Address := net.ParseIP(localOutboundIP).To4()
 	if localIPv4Address == nil {
 		fmt.Println("Could not parse local IPv4 address:", localOutboundIP)

@@ -13,41 +13,41 @@ import (
 	"os"
 )
 
-// Use 4 KiB chunks by default so small edits transfer less data while large files remain practical.
+// Apply 4 KiB chunks by default so small edits transfer less data while large files remain practical.
 //
 // A smaller fixed chunk size gives FileSync finer-grained change detection,
 // although it also increases the number of chunk records that must be managed.
 const defaultChunkSize = 4 * 1024
 
 // Rabindra Neupane
-// effectiveChunkSize reports the active fixed chunk size for this App instance.
+// effectiveChunkSize returns the active fixed chunk size for this App instance.
 //
 // The application may override the default chunk size for testing or benchmark
 // runs, but only values within the supported transfer limits are accepted.
 func (fileSyncApp *App) effectiveChunkSize() int {
-	// Use a valid per-app setting when one has been configured.
+	// Apply a valid per-app setting when one has been configured.
 	// The lower and upper bounds keep local chunking consistent with the
 	// limits enforced by the network transfer protocol.
 	if fileSyncApp != nil && fileSyncApp.configuredChunkSize >= 1024 && fileSyncApp.configuredChunkSize <= 16<<20 {
 		return fileSyncApp.configuredChunkSize
 	}
 
-	// Fall back to the safe default for a new or unset application.
+	// Use the default chunk size until an application setting supplies a value.
 	return defaultChunkSize
 }
 
 // Rabindra Neupane
-// GetChunkSize reports the active fixed chunk size in bytes.
+// GetChunkSize returns the active fixed chunk size in bytes.
 //
 // The returned value is always validated through effectiveChunkSize, so callers
 // receive either the configured value or the 4 KiB fallback.
 func (fileSyncApp *App) GetChunkSize() int {
-	// Return the validated size used by the next chunking operation.
+	// Provide the validated size used by the next chunking operation.
 	return fileSyncApp.effectiveChunkSize()
 }
 
 // Rabindra Neupane
-// SetChunkSize refreshes the fixed chunk size in bytes for subsequent sync and benchmark runs.
+// SetChunkSize updates the fixed chunk size in bytes for subsequent sync and benchmark runs.
 //
 // Existing chunks are not rewritten here. The setting affects later chunking
 // operations performed after the new value has been accepted.
@@ -59,15 +59,15 @@ func (fileSyncApp *App) SetChunkSize(requestedChunkSize int) error {
 		return fmt.Errorf("chunk size must be between 1024 bytes and 16 MiB")
 	}
 
-	// Store the chosen size for future local snapshots.
+	// Save the chosen size for future local snapshots.
 	fileSyncApp.configuredChunkSize = requestedChunkSize
 	return nil
 }
 
 // Rabindra Neupane
-// Chunk models one fixed-size file block and its SHA-256 hash.
+// Chunk contains a block's bytes, its position in the file, and its SHA-256 digest.
 //
-// Index preserves the original byte order during reconstruction, Data contains
+// Catalog preserves the original byte order during reconstruction, Data contains
 // the actual block bytes, and Hash provides the content identity used for
 // comparison, transfer planning, caching, and integrity verification.
 type Chunk struct {
@@ -76,17 +76,17 @@ type Chunk struct {
 	FileChunkDigest string `json:"Hash"` // SHA-256 hash of Data, hex-encoded
 }
 
-// ChunkWorkspaceFileContents divides a file into fixed blocks and hashes each block for comparison.
+// ChunkWorkspaceFileContents reads a workspace file as blocks and records a digest for each block.
 //
 // This convenience wrapper uses a background context because callers using
 // this method do not provide cancellation or progress reporting themselves.
 func (fileSyncApp *App) ChunkWorkspaceFileContents(targetFilePath string) ([]Chunk, error) {
-	// Keep standalone chunking available for callers that do not own a transfer.
+	// Use a standalone context for chunking that runs outside a transfer.
 	return fileSyncApp.chunkFileContext(context.Background(), targetFilePath, nil)
 }
 
 // Rabindra Neupane
-// chunkFileContext splits a source file into fixed blocks while honoring context cancellation.
+// chunkFileContext reads fixed-size blocks and checks the caller's context between units of work.
 //
 // The file is streamed sequentially rather than loaded completely into memory.
 // Each block is copied into its own byte slice before hashing and storage so

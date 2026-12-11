@@ -16,7 +16,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// StartWorkspaceFileWatcher monitors the Synced Files directory tree for local edits and schedules sync work.
+// StartWorkspaceFileWatcher subscribes to local filesystem notifications under Synced Files and starts the event handler.
 //
 // fsnotify watches individual directories rather than an entire recursive tree,
 // so every existing directory is registered during startup. New directories are
@@ -69,7 +69,7 @@ func isTransientEditorFile(entryBaseName string) bool {
 		filepath.Ext(lowercaseEntryName) == ".tmp"
 }
 
-// HandleFileEvent filters fsnotify events, updates directory watches, and queues debounced processing.
+// HandleFileEvent classifies watcher notifications and updates directory subscriptions or delayed file work.
 //
 // Raw filesystem notifications can arrive rapidly and may represent changes
 // produced either locally or by an incoming synchronization. This handler
@@ -194,7 +194,7 @@ func (fileSyncApp *App) watchAddedDirectory(targetDirectoryPath string) {
 	})
 }
 
-// ScheduleFileProcessing debounces rapid save bursts by waiting 700ms before chunking and versioning.
+// ScheduleFileProcessing waits 700 milliseconds after the latest event before processing the file.
 //
 // Editors commonly generate several create/write notifications for one logical
 // save. FileSync keeps one timer per path and resets it whenever another event
@@ -255,7 +255,7 @@ func (fileSyncApp *App) processDebouncedFile(targetFilePath string) {
 		return
 	}
 
-	// Directories are handled by watcher registration rather than file chunking.
+	// Directory events update which paths the watcher observes.
 	if currentFileDetails.IsDir() {
 		return
 	}

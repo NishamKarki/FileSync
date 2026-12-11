@@ -1,6 +1,6 @@
 // Author: Santosh Tripathee
-// Settings page in the Windows Settings layout: back arrow and "Settings" header,
-// group navigation on the left, and the selected group's rows on the right.
+// The settings view places a back button next to the title,
+// with categories on the left and the active category's controls on the right.
 
 import {
     GetArchiveSettings,
@@ -26,13 +26,13 @@ import {
 
 import './settings-page.css';
 
-// Check whether this view has access to Go settings.
+// Detect whether the Wails settings API is available in this view.
 function hasGoBindings(): boolean {
-    // Check for the native bridge before loading saved settings.
+    // Validate for the native bridge before loading saved settings.
     return Boolean((window as { go?: unknown }).go);
 }
 
-// Archive auto-delete choices. The values match archiveAutoDeleteChoices in archive.go.
+// Use the retention values recognized by archiveAutoDeleteChoices in archive.go.
 const autoDeleteChoices = [
     { value: 'off', label: 'Off' },
     { value: '15', label: '15 days' },
@@ -40,7 +40,7 @@ const autoDeleteChoices = [
     { value: '45', label: '45 days' },
 ];
 
-// The groups in the left list, in order. Each one draws its own page.
+// The groups in the navigation list, in order. Each one draws its own page.
 const settingsGroups = [
     { id: 'sync', title: 'Sync & Chunking', icon: SlidersHorizontal, render: renderSyncPage },
     { id: 'folders', title: 'Folders', icon: Folder, render: renderFoldersPage },
@@ -56,7 +56,7 @@ let selectedGroupID = settingsGroups[0].id;
 let savedTimer: number | undefined;
 let cleanupActiveGroup: (() => void) | null = null;
 
-// Called once by main-window.ts, after the main window is on the screen
+// Invoked once by main-window.ts, after the workspace window is on the screen
 export function setupSettingsPage() {
     settingsButton = document.querySelector<HTMLButtonElement>('#settings-button');
     settingsButton?.addEventListener('click', openSettingsPage);
@@ -79,16 +79,16 @@ export function setupSettingsPage() {
 
     document.getElementById('settings-back')?.addEventListener('click', closeSettingsPage);
 
-    // Esc works like the back arrow
+    // Escape triggers the same navigation as the back arrow.
     document.addEventListener('keydown', (keyEvent) => {
-        // Let Escape return the user to the workspace.
+        // Bind Escape to the same return action as the back button.
         if (keyEvent.key === 'Escape' && settingsPage && !settingsPage.hidden) closeSettingsPage();
     });
 }
 
-// Open Settings and restore the last selected group.
+// Show Settings with the previously selected group active.
 function openSettingsPage() {
-    // Skip opening until the settings page has been mounted.
+    // Bypass opening until the settings page has been mounted.
     if (!settingsPage) return;
     settingsPage.hidden = false;
     renderNav();
@@ -96,24 +96,24 @@ function openSettingsPage() {
     document.getElementById('settings-back')?.focus();
 }
 
-// Close Settings and release its active subscriptions.
+// Dismiss the settings view and unsubscribe from the active group.
 function closeSettingsPage() {
-    // Stop the current group from receiving updates after Settings closes.
+    // End the active group from receiving updates after Settings closes.
     cleanupActiveGroup?.();
     cleanupActiveGroup = null;
     if (settingsPage) settingsPage.hidden = true;
     settingsButton?.focus();
 }
 
-// Left list of groups, with the open one highlighted
+// Navigation list of groups, with the open one highlighted
 function renderNav() {
-    // Find the container for the settings tabs.
+    // Locate the container for the settings tabs.
     const nav = document.getElementById('settings-nav');
     if (!nav) return;
     nav.replaceChildren();
-    // Build the settings navigation from the available groups.
+    // Assemble the settings navigation from the available groups.
     for (const group of settingsGroups) {
-        // Build one navigation button per settings group.
+        // Assemble one navigation button per settings group.
         const item = document.createElement('button');
         item.type = 'button';
         item.className = 'settings-nav-item';
@@ -137,27 +137,27 @@ function renderNav() {
     }
 }
 
-// Select a group and render its settings.
+// Choose a group and render its settings.
 async function showGroup(groupID: string) {
     cleanupActiveGroup?.();
     cleanupActiveGroup = null;
-    // Find the shared content area for the selected group.
+    // Locate the shared content area for the selected group.
     const content = document.getElementById('settings-content');
-    // Look up the selected group's title and renderer.
+    // Resolve the active category to its heading and render function.
     const group = settingsGroups.find(settingsGroup => settingsGroup.id === groupID);
-    // Skip rendering when the requested group or its container is missing.
+    // Bypass rendering when the requested group or its container is missing.
     if (!content || !group) return;
     content.replaceChildren();
-    // Create the heading for the selected settings group.
+    // Prepare the heading for the selected settings group.
     const heading = document.createElement('h1');
     heading.textContent = group.title;
     content.appendChild(heading);
     await group.render(content);
 }
 
-// Show the current session's activity feed.
+// Display the active session's activity feed.
 async function renderActivityHistoryPage(content: HTMLElement) {
-    // Create the section that holds the history and its controls.
+    // Prepare the section that holds the history and its controls.
     const shell = document.createElement('section');
     shell.className = 'activity-log-section settings-log-shell';
     shell.innerHTML = `
@@ -168,19 +168,19 @@ async function renderActivityHistoryPage(content: HTMLElement) {
         <div id="settings-activity-list" class="activity-log-list"></div>`;
     content.appendChild(shell);
 
-    // Find the element that will display activity rows.
+    // Locate the element that will display activity rows.
     const list = shell.querySelector<HTMLElement>('#settings-activity-list');
-    // Find the label that shows the activity count.
+    // Locate the label that shows the activity count.
     const countLabel = shell.querySelector<HTMLElement>('#settings-activity-count');
     shell.querySelector('#settings-clear-activity')?.addEventListener('click', clearActivityFeedEntries);
 
-    // Redraw the history whenever its entries change.
+    // Rerender the activity list when its data changes.
     const render = () => renderActivityEntriesInto(list, countLabel);
     render();
     cleanupActiveGroup = subscribeActivityFeed(render);
 }
 
-// Show diagnostic entries with severity filters.
+// Display diagnostic entries with severity filters.
 async function renderSystemLogsPage(content: HTMLElement) {
     let filterLevel: 'all' | SystemLogLevel = 'all';
     const panel = document.createElement('section');
@@ -236,9 +236,9 @@ function formatFolderBytes(bytes: number): string {
     return `${(bytes / gb).toFixed(2)} GB`;
 }
 
-// Show the saved chunk size and automatic sync preferences.
+// Display the saved chunk size and automatic sync preferences.
 async function renderSyncPage(content: HTMLElement) {
-    // Create the row that holds the chunk size selector.
+    // Prepare the row that holds the chunk size selector.
     const chunkRow = document.createElement('div');
     chunkRow.className = 'settings-row';
     chunkRow.innerHTML = `
@@ -253,7 +253,7 @@ async function renderSyncPage(content: HTMLElement) {
         </select>`;
     chunkRow.querySelector('[data-slot="chunk"]')?.appendChild(createLucideIcon(SlidersHorizontal, { size: 16 }));
 
-    // Create the row that holds the auto-sync switch.
+    // Prepare the row that holds the auto-sync switch.
     const autoSyncRow = document.createElement('div');
     autoSyncRow.className = 'settings-row';
     autoSyncRow.innerHTML = `
@@ -266,20 +266,20 @@ async function renderSyncPage(content: HTMLElement) {
     autoSyncRow.querySelector('[data-slot="autosync"]')?.appendChild(createLucideIcon(Clock, { size: 16 }));
 
     content.append(chunkRow, autoSyncRow);
-    // Find the chunk size control created in the settings row.
+    // Locate the chunk size control created in the settings row.
     const chunkSelect = chunkRow.querySelector<HTMLSelectElement>('#settings-chunk-size');
-    // Find the switch that enables automatic sync.
+    // Locate the switch that enables automatic sync.
     const autoSyncCheckbox = autoSyncRow.querySelector<HTMLInputElement>('#settings-auto-sync');
-    // Find the note that displays the result of saving a change.
+    // Locate the note that displays the result of saving a change.
     const note = chunkRow.querySelector<HTMLElement>('#settings-sync-saved');
 
-    // Show whether the sync preference was saved.
+    // Display whether the sync preference was saved.
     const notifySyncSaved = (message: string, isError: boolean) => {
         if (!note) return;
         note.textContent = message;
         note.classList.toggle('settings-saved-error', isError);
         window.clearTimeout(savedTimer);
-        // Clear successful save feedback after two seconds.
+        // Remove successful save feedback after two seconds.
         if (!isError) savedTimer = window.setTimeout(() => { note.textContent = ''; }, 2000);
     };
 
@@ -289,9 +289,9 @@ async function renderSyncPage(content: HTMLElement) {
     }
 
     try {
-        // Load both sync preferences together before updating the controls.
+        // Read both sync preferences together before updating the controls.
         const [chunkSize, autoSync] = await Promise.all([GetChunkSize(), GetAutoSync()]);
-        // Populate the controls with the settings reported by Go.
+        // Initialize the controls from the values returned by the backend.
         if (chunkSelect) chunkSelect.value = String(chunkSize);
         if (autoSyncCheckbox) autoSyncCheckbox.checked = autoSync;
     } catch (loadError) {
@@ -319,7 +319,7 @@ async function renderSyncPage(content: HTMLElement) {
     });
 }
 
-// Show the active device and its coordinator status.
+// Display the active device and its coordinator status.
 async function renderDevicePage(content: HTMLElement) {
     if (!hasGoBindings()) {
         const notice = document.createElement('div');
@@ -386,10 +386,10 @@ async function renderDevicePage(content: HTMLElement) {
     }
 }
 
-// Show the folders this installation uses.
+// Display the folders this installation uses.
 async function renderFoldersPage(content: HTMLElement) {
     if (!hasGoBindings()) {
-        // Explain why folder information is unavailable in a browser preview.
+        // Show why managed folders require the desktop runtime.
         const emptyRow = document.createElement('div');
         emptyRow.className = 'settings-row settings-row-info';
         emptyRow.textContent = 'Folder paths are available when running the desktop app.';
@@ -397,7 +397,7 @@ async function renderFoldersPage(content: HTMLElement) {
         return;
     }
 
-    // Reserve a place for folder loading and action feedback.
+    // Provide one status element for loading and folder actions.
     const statusBanner = document.createElement('p');
     statusBanner.className = 'settings-folder-status';
     statusBanner.hidden = true;
@@ -406,7 +406,7 @@ async function renderFoldersPage(content: HTMLElement) {
     try {
         // Read the local paths and sizes from Go.
         const folders = await GetWorkspaceFolders();
-        // Show each app folder with its path and size.
+        // Display each app folder with its path and size.
         for (const folder of folders) {
             // Create one settings row for each folder.
             const row = document.createElement('div');
@@ -463,9 +463,9 @@ async function renderFoldersPage(content: HTMLElement) {
     }
 }
 
-// Archive page: one setting row, saved as soon as it changes
+// Archive page: one setting row, saved once it changes
 async function renderArchivePage(content: HTMLElement) {
-    // Create the row that controls automatic archive deletion.
+    // Prepare the row that controls automatic archive deletion.
     const autoDeleteRow = document.createElement('div');
     autoDeleteRow.className = 'settings-row';
     autoDeleteRow.innerHTML = `
@@ -480,7 +480,7 @@ async function renderArchivePage(content: HTMLElement) {
         </select>`;
     autoDeleteRow.querySelector('[data-slot="clock"]')?.appendChild(createLucideIcon(Clock, { size: 16 }));
 
-    // Show the retention lock as a separate setting.
+    // Display the retention lock as a separate setting.
     const lockRow = document.createElement('div');
     lockRow.className = 'settings-row settings-row-info';
     lockRow.innerHTML = `
@@ -493,7 +493,7 @@ async function renderArchivePage(content: HTMLElement) {
 
     content.append(autoDeleteRow, lockRow);
 
-    // Find the archive retention selector after creating the row.
+    // Locate the archive retention selector after creating the row.
     const dropdown = autoDeleteRow.querySelector<HTMLSelectElement>('#archive-auto-delete');
     if (!hasGoBindings()) {
         if (dropdown) dropdown.value = 'off';
@@ -501,7 +501,7 @@ async function renderArchivePage(content: HTMLElement) {
     }
 
     try {
-        // Read the saved retention preference and lock length.
+        // Load the saved retention preference and lock length.
         const settings = await GetArchiveSettings();
         if (dropdown) dropdown.value = settings.autoDeleteDays;
     } catch (loadError) {
@@ -510,9 +510,9 @@ async function renderArchivePage(content: HTMLElement) {
     dropdown?.addEventListener('change', () => { void saveAutoDelete(dropdown.value); });
 }
 
-// Persist the archive retention choice.
+// Send the chosen retention period to the backend for storage.
 async function saveAutoDelete(autoDeleteDays: string) {
-    // Skip saving when the archive settings binding is unavailable.
+    // Bypass saving when the archive settings binding is unavailable.
     if (!hasGoBindings()) return;
     try {
         await SaveArchiveSettings(autoDeleteDays);
@@ -522,9 +522,9 @@ async function saveAutoDelete(autoDeleteDays: string) {
     }
 }
 
-// Small "Saved" note next to the dropdown that disappears after 2 seconds
+// Compact "Saved" note next to the dropdown that disappears after 2 seconds
 function showSaved(message: string, isError: boolean) {
-    // Find the archive note used for save feedback.
+    // Locate the archive note used for save feedback.
     const note = document.getElementById('archive-saved');
     if (!note) return;
     note.textContent = message;

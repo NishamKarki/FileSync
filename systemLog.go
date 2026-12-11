@@ -11,9 +11,9 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// SystemLogEvent holds a normalized diagnostic log record to the desktop UI.
+// SystemLogEvent contains a normalized diagnostic log record to the desktop UI.
 //
-// Level controls how the frontend presents the event, Source identifies the
+// LogSeverityLevel drives presentation in the frontend. LogSourceSubsystem identifies the
 // subsystem that produced it, and Message contains the user-readable detail.
 type SystemLogEvent struct {
 	LogSeverityLevel   string `json:"level"`
@@ -21,7 +21,7 @@ type SystemLogEvent struct {
 	SystemLogMessage   string `json:"message"`
 }
 
-// emitSystemLog forwards a milestone log entry to the frontend when an event context is active.
+// emitSystemLog delivers a diagnostic event through Wails when an event context exists.
 //
 // Send a consistent event shape to the desktop log after trimming user-visible fields and
 // confirming that the frontend can receive events.

@@ -23,13 +23,13 @@ import './archive-panel.css';
 /*
  * Check whether the generated Wails Go bindings are currently available.
  * This prevents frontend code from calling backend methods before Wails
- * has mounted the Go API.
+ * has exposed the backend bindings.
  */
 const bindingsAvailable = () => Boolean((window as { go?: unknown }).go);
 
 
 /*
- * Check whether the Wails runtime is available before registering
+ * Confirm the Wails runtime is present before subscribing to
  * runtime event listeners.
  */
 const runtimeAvailable = () => Boolean((window as { runtime?: unknown }).runtime);
@@ -171,7 +171,7 @@ async function refreshArchiveCount() {
         const items = await GetArchivedFiles();
         updateNavBadge(items.length);
     } catch {
-        // Optional when backend bindings are not mounted yet.
+        // The native bridge may still be unavailable.
     }
 }
 
@@ -616,7 +616,7 @@ function formatByteCount(bytes: number): string {
 
 
 /*
- * Convert an archive Date into a short timestamp using the device's locale.
+ * Translate an archive Date into a short timestamp using the device's locale.
  */
 function formatTimestamp(dt: Date): string {
     return Number.isNaN(dt.getTime())

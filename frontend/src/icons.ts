@@ -42,7 +42,7 @@ import {
 
 
 /*
- * Re-export the Lucide icons used throughout FileSync so other frontend
+ * Expose the application's Lucide icons from one module so frontend
  * modules can import them from one shared location.
  */
 export {
@@ -83,7 +83,7 @@ export {
 /*
  * This icon helper was implemented by Rabindra Neupane.
  *
- * Build an inline SVG element from a Lucide icon definition while applying
+ * Assemble an inline SVG element from a Lucide icon definition while applying
  * FileSync's shared default size, stroke width, CSS class, and accessibility
  * settings.
  */
@@ -95,10 +95,10 @@ export function createLucideIcon(
     // Use FileSync's standard 16px icon size unless the caller overrides it.
     const iconSize = options.size ?? 16;
 
-    // Use the normal Lucide stroke weight unless a different weight is requested.
+    // Apply the normal Lucide stroke weight unless a different weight is requested.
     const strokeWidth = options.strokeWidth ?? 1.75;
 
-    // Always retain the shared lucide-icon class when custom styling is added.
+    // Append custom classes while preserving the base lucide-icon class.
     const className = options.className
         ? `lucide-icon ${options.className}`
         : 'lucide-icon';
@@ -120,7 +120,7 @@ export function createLucideIcon(
 /*
  * This icon mounting helper was implemented by Rabindra Neupane.
  *
- * Replace the contents of a target element with a generated Lucide icon.
+ * Update the contents of a target element with a generated Lucide icon.
  * The target may be provided directly or located through a CSS selector.
  */
 export function mountIcon(
@@ -129,7 +129,7 @@ export function mountIcon(
     options: { size?: number; strokeWidth?: number; className?: string } = {},
 ): void {
 
-    // Resolve either a CSS selector or an already available DOM element.
+    // Find the target element by selector or use the supplied element directly.
     const targetElement = typeof selectorOrElement === 'string'
         ? document.querySelector(selectorOrElement)
         : selectorOrElement;

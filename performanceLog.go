@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// SyncMetrics represents one outgoing synchronization measurement.
+// SyncMetrics describes one outgoing synchronization measurement.
 //
 // The structure keeps network volume, timing, CPU usage, chunk-storage cost,
 // and the final result together so one completed sync attempt can be written as
@@ -69,22 +69,22 @@ var receiveMetricsHeader = []string{
 // and detection latency rather than network throughput.
 var conflictMetricsHeader = []string{"time", "file", "file_size_bytes", "decision", "detection_ms"}
 
-// performanceLogFolder reports the runtime metrics folder beside Synced Files.
+// performanceLogFolder returns the runtime metrics folder beside Synced Files.
 //
 // Keeping logs outside Synced Files prevents FileSync from treating its own
 // performance measurements as user files that need chunking and synchronization.
 func (fileSyncApp *App) performanceLogFolder() string {
-	// Keep performance logs beside the watched folder.
+	// Resolve the performance log directory relative to the workspace parent.
 	return filepath.Join(filepath.Dir(fileSyncApp.syncFolderPath), "Performance Logs")
 }
 
-// appendCSVRow safely adds one row and writes the header if the file is new.
+// appendCSVRow serializes log writes and adds the header when it creates a CSV.
 //
 // The same helper is used for every performance log so directory creation,
 // header initialization, CSV formatting, and concurrent access are handled
 // consistently.
 func appendCSVRow(logFilePath string, responseHeaderValues []string, currentCSVRow []string) error {
-	// Keep concurrent metric writers from interleaving CSV rows.
+	// Hold the log mutex while appending the row.
 	performanceLogMutex.Lock()
 	defer performanceLogMutex.Unlock()
 
@@ -109,7 +109,7 @@ func appendCSVRow(logFilePath string, responseHeaderValues []string, currentCSVR
 	}
 	defer performanceLogFile.Close()
 
-	// Use the CSV writer to quote fields correctly when a value contains a separator or newline.
+	// Apply the CSV writer to quote fields correctly when a value contains a separator or newline.
 	metricCSVWriter := csv.NewWriter(performanceLogFile)
 
 	// Set up a newly created CSV with the schema expected by the Insights reader.
@@ -135,16 +135,16 @@ func appendCSVRow(logFilePath string, responseHeaderValues []string, currentCSVR
 // Durations are stored as text in CSV, so this helper gives all timing metrics
 // the same millisecond precision.
 func formatDurationAsMilliseconds(operationElapsedDuration time.Duration) string {
-	// Translate microseconds to milliseconds while keeping three decimal places.
+	// Convert microseconds to milliseconds while keeping three decimal places.
 	return strconv.FormatFloat(float64(operationElapsedDuration.Microseconds())/1000, 'f', 3, 64)
 }
 
-// logSyncMetrics saves one outgoing sync row to sync_metrics.csv.
+// logSyncMetrics records one outgoing sync row to sync_metrics.csv.
 //
 // The method derives total transmitted bytes and bandwidth savings before
 // converting the measurement into the CSV schema used by Sync Insights.
 func (fileSyncApp *App) logSyncMetrics(syncPerformanceMetrics SyncMetrics) {
-	// Include metadata overhead in total bytes sent and byte savings.
+	// Add metadata overhead in total bytes sent and byte savings.
 	// This gives a fairer comparison than counting only chunk payload bytes.
 	totalBytesSent := syncPerformanceMetrics.ChunkBytesSent + syncPerformanceMetrics.SentMetadataBytes
 
@@ -223,7 +223,7 @@ func (fileSyncApp *App) logReceiveMetrics(proposedFileMetadata network.FileMetad
 // Metadata contributes real network overhead, so it is included when FileSync
 // calculates total bytes sent and percentage savings.
 func metadataSizeBytes(transferFileMetadata network.FileMetadata) int64 {
-	// Encode the metadata to measure its size as it is sent.
+	// Measure the metadata using its serialized byte count.
 	// If encoding unexpectedly fails, return zero rather than preventing the
 	// synchronization itself for a benchmarking-only measurement.
 	encodedFileMetadata, jsonEncodingError := json.Marshal(transferFileMetadata)
@@ -234,12 +234,12 @@ func metadataSizeBytes(transferFileMetadata network.FileMetadata) int64 {
 	return int64(len(encodedFileMetadata))
 }
 
-// folderSizeBytes adds up the sizes of regular files inside a folder.
+// folderSizeBytes counts the storage bytes of the regular files in the directory tree.
 //
 // Sync performance uses this to report the current disk footprint of FileSync's
 // chunk cache after an outgoing synchronization.
 func folderSizeBytes(workspaceFolderPath string) int64 {
-	// Include file sizes as the walk visits each entry under the folder.
+	// Add file sizes as the walk visits each entry under the folder.
 	var totalContentBytes int64
 
 	// This is a best-effort diagnostic measurement. Individual unreadable
@@ -258,7 +258,7 @@ func folderSizeBytes(workspaceFolderPath string) int64 {
 	return totalContentBytes
 }
 
-// recordSyncPerformance translates an outgoing sync result into a CSV measurement.
+// recordSyncPerformance writes one benchmark row for the outgoing synchronization attempt.
 //
 // This helper is called after a transfer attempt and combines preparation time,
 // network time, CPU time, bytes sent, chunk counts, cache storage, and the final
@@ -266,7 +266,7 @@ func folderSizeBytes(workspaceFolderPath string) int64 {
 func (fileSyncApp *App) recordSyncPerformance(workspaceFileName string, usedWholeFileTransfer bool, fileSizeBytes int64, chunkSizeBytes int64,
 	totalChunkCount int, transferMetadataBytes int64, filePreparationTime time.Duration, networkTransferStart time.Time, cpuTimeAtStart time.Duration,
 	fileSyncResult *SyncResult, syncOperationError error) {
-	// Distinguish the normal incremental block-transfer path from the whole-file
+	// Record whether the run used chunk negotiation or the whole-file
 	// benchmark so the two approaches can be compared later.
 	fileSyncMode := "incremental"
 	if usedWholeFileTransfer {
@@ -313,17 +313,17 @@ func (fileSyncApp *App) recordSyncPerformance(workspaceFileName string, usedWhol
 	})
 }
 
-// startConflictCheckTimer stores how long one conflict decision takes.
+// startConflictCheckTimer maps how long one conflict decision takes.
 //
 // It reports a closure to let the caller start timing immediately before conflict detection and
 // then provide the resulting decision once the check finishes, without manually passing timestamps
 // around.
 func (fileSyncApp *App) startConflictCheckTimer(workspaceFileName string, fileSizeBytes int64) func(ConflictDecision) {
-	// Capture the start time before conflict detection begins.
+	// Start the benchmark timer before evaluating the version digests.
 	integrityCheckStartTime := time.Now()
 
 	return func(fileConflictDecision ConflictDecision) {
-		// Assemble the row only after a decision has been reached so detection_ms measures the
+		// Build the row only after a decision has been reached so detection_ms measures the
 		// complete conflict-evaluation interval.
 		currentCSVRow := []string{
 			time.Now().Format(time.RFC3339),

@@ -44,8 +44,8 @@ var transferHTTPClient = &http.Client{
 	},
 }
 
-// selectTransferClient reports an optional caller-provided HTTP client when available, otherwise
-// it falls back to FileSync's shared transfer client.
+// selectTransferClient returns an optional caller-provided HTTP client when available, otherwise
+// the default is FileSync's shared transfer client.
 func selectTransferClient(optionalHTTPClients []*http.Client) *http.Client {
 	if len(optionalHTTPClients) > 0 && optionalHTTPClients[0] != nil {
 		return optionalHTTPClients[0]
@@ -54,7 +54,7 @@ func selectTransferClient(optionalHTTPClients []*http.Client) *http.Client {
 	return transferHTTPClient
 }
 
-// StartChunkTransfer begins an incremental transfer with the receiver.
+// StartChunkTransfer asks the receiver to negotiate the chunks it needs.
 //
 // File metadata is validated locally first, then sent to /transfer/start.
 // The receiver responds with a TransferPlan containing a transfer ID and the
@@ -75,7 +75,7 @@ func StartChunkTransfer(
 		return nil, fmt.Errorf("chunk size exceeds 16 MiB transfer limit")
 	}
 
-	// Serialize the file metadata used by the receiver to compare chunk hashes.
+	// Encode the file and chunk digests that the receiver will compare with its cache.
 	requestPayloadBytes, jsonEncodingError := json.Marshal(proposedFileMetadata)
 	if jsonEncodingError != nil {
 		return nil, jsonEncodingError
@@ -125,7 +125,7 @@ func StartChunkTransfer(
 	return &chunkTransferPlan, nil
 }
 
-// httpStatusError preserves an HTTP response status code together with the
+// httpStatusError combines the peer's HTTP status with the
 // receiver's bounded error message so retry logic can inspect the failure.
 type httpStatusError struct {
 	ResponseStatusCode   int    `json:"StatusCode"`
@@ -227,7 +227,7 @@ func SendTransferChunk(
 	)
 }
 
-// CompleteChunkTransfer tells the receiver that all requested chunks have
+// CompleteChunkTransfer asks the receiver to finalize after the requested blocks have
 // been uploaded and validates its final transfer result.
 //
 // PreserveConflictingRevisions and keep-local responses are translated into FileSync's dedicated
@@ -305,7 +305,7 @@ func CompleteChunkTransfer(
 	}
 }
 
-// transferRequestWithClient performs a bounded HTTPS POST request to one of
+// transferRequestWithClient sends an HTTPS POST with response size limits to one of
 // FileSync's transfer endpoints and optionally decodes a JSON response.
 func transferRequestWithClient(
 	operationRequestContext context.Context,
@@ -356,7 +356,7 @@ func transferRequestWithClient(
 
 	defer receivedHTTPResponse.Body.Close()
 
-	// Preserve receiver error details instead of treating every failure equally.
+	// Retain receiver error details instead of treating every failure equally.
 	if receivedHTTPResponse.StatusCode != http.StatusOK {
 		return parseBoundedHTTPError(receivedHTTPResponse)
 	}
@@ -387,7 +387,7 @@ func transferRequestWithClient(
 		)
 	}
 
-	// Refuse unknown JSON fields rather than silently accepting malformed data.
+	// Reject unknown JSON fields rather than silently accepting malformed data.
 	responseJSONDecoder := json.NewDecoder(
 		bytes.NewReader(rawInputBytes),
 	)
@@ -408,7 +408,7 @@ func transferRequestWithClient(
 	return nil
 }
 
-// parseBoundedHTTPError loads a limited amount of error text from a failed receiver response and
+// parseBoundedHTTPError reads a limited amount of error text from a failed receiver response and
 // wraps it together with the HTTP status code.
 func parseBoundedHTTPError(
 	receivedHTTPResponse *http.Response,
@@ -465,8 +465,8 @@ func parseBoundedHTTPError(
 	}
 }
 
-// PingSyncPeerDevice queries a peer's /ping endpoint over HTTPS and returns its public
-// FileSync identity information and CA fingerprint.
+// PingSyncPeerDevice reads a peer's public
+// device information and coordinator CA fingerprint from /ping over HTTPS.
 func PingSyncPeerDevice(
 	requestedNetworkAddress string,
 	optionalHTTPClients ...*http.Client,
@@ -474,8 +474,8 @@ func PingSyncPeerDevice(
 	var requestHTTPClient *http.Client
 
 	/*
-		Use a supplied authenticated client when available. Otherwise create a
-		short-lived bootstrap TLS client suitable for the initial peer query.
+		Apply a supplied authenticated client when available. Otherwise create a
+		short-lived bootstrap TLS client suitable for the first peer query.
 	*/
 	if len(optionalHTTPClients) > 0 && optionalHTTPClients[0] != nil {
 		requestHTTPClient = optionalHTTPClients[0]
@@ -517,7 +517,7 @@ func PingSyncPeerDevice(
 	return &peerPingResponse, nil
 }
 
-// SendWholeFileToPeer transmits a complete file together with its metadata in a multipart request over the
+// SendWholeFileToPeer uploads the metadata and complete file as multipart form data over the
 // selected TLS HTTP client.
 //
 // This path is used for whole-file transfer/benchmark behavior rather than
@@ -655,7 +655,7 @@ func SendWholeFileToPeer(
 	}
 }
 
-// FetchFileMetadata retrieves the current metadata for a named file from an
+// FetchFileMetadata retrieves the active metadata for a named file from an
 // authorized peer and validates the returned metadata before using it.
 func FetchFileMetadata(
 	operationRequestContext context.Context,
@@ -707,7 +707,7 @@ func FetchFileMetadata(
 		)
 	}
 
-	// Restrict the metadata response before decoding it.
+	// Limit the metadata response before decoding it.
 	var proposedFileMetadata FileMetadata
 
 	if currentOperationError := json.NewDecoder(
@@ -787,7 +787,7 @@ func FetchChunkFromAddress(
 	}
 
 	/*
-		Read no more than one byte beyond the maximum legal chunk size so an
+		Load no more than one byte beyond the maximum legal chunk size so an
 		oversized peer response can be detected without unbounded allocation.
 	*/
 	requestPayloadBytes, httpRequestCreationError := io.ReadAll(

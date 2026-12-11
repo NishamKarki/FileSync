@@ -273,7 +273,7 @@ function formatTime(timeText: string): string {
 
 
 /*
- * Estimate what sending the same data as a whole file would cost by combining
+ * Estimate the bytes a whole-file upload would require by adding
  * the file payload with the logged metadata overhead.
  */
 function wholeFileBytes(row: SyncRow): number {
@@ -644,7 +644,7 @@ function historyCard(): string {
 
 
 /*
- * Shorten a filename for compact chart-axis labels while retaining the full
+ * Abbreviate names on the chart axis while preserving the complete
  * name elsewhere as a tooltip.
  */
 function shortName(fileName: string): string {

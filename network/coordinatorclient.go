@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-// Reuse coordinator connections for registration, heartbeats, and device queries.
+// Share the connection pool across registry and heartbeat requests.
 var coordinatorHTTPClient = &http.Client{
 	Transport: &http.Transport{
 		Proxy:               nil,
@@ -43,19 +43,19 @@ var coordinatorHTTPClient = &http.Client{
 // runDeviceRegistryService retains this device registered while FileSync is running by sending an immediate heartbeat
 // and then waiting for the next timer, settings update, or application shutdown.
 func (localDeviceRegistry *DeviceRegistry) runDeviceRegistryService() {
-	// Close the completion signal when the heartbeat loop stops.
+	// Signal service completion when the heartbeat loop returns.
 	defer close(localDeviceRegistry.registryCompletionSignal)
 
-	// Transmit a heartbeat every five seconds.
+	// Send a heartbeat every five seconds.
 	coordinatorHeartbeatTimer := time.NewTicker(5 * time.Second)
 	defer coordinatorHeartbeatTimer.Stop()
 
-	// Continue until the application cancels the registry service.
+	// Proceed until the application cancels the registry service.
 	for {
-		// Transmit immediately, then wait for a timer, settings change, or shutdown.
+		// Send immediately, then wait for a timer, settings change, or shutdown.
 		localDeviceRegistry.sendCoordinatorHeartbeat()
 
-		// Pause for shutdown, the next heartbeat, or a settings change.
+		// Suspend for shutdown, the next heartbeat, or a settings change.
 		select {
 		case <-localDeviceRegistry.registryServiceContext.Done():
 			return
@@ -84,24 +84,24 @@ func (localDeviceRegistry *DeviceRegistry) sendCoordinatorHeartbeat() {
 	currentSettingsGeneration := localDeviceRegistry.settingsRevisionNumber
 	localDeviceRegistry.registryStateMutex.Unlock()
 
-	// Stop when a client has no coordinator configured yet.
+	// End when a client has no coordinator configured yet.
 	if !persistedDeviceSettings.IsCoordinatorDevice && persistedDeviceSettings.ConfiguredCoordinatorAddress == "" {
 		return
 	}
 
-	// Pause rejected pairing attempts until the user submits a new code.
+	// Suspend rejected pairing attempts until the user submits a new code.
 	if !persistedDeviceSettings.IsCoordinatorDevice && pairingRetryPaused {
 		return
 	}
 
-	// Pause for the current retry/backoff period before another network attempt.
+	// Suspend for the active retry/backoff period before another network attempt.
 	if nextRetryAttempt.After(time.Now()) {
 		return
 	}
 
 	/*
-		Registration and heartbeat requests receive their own short timeout so
-		an unavailable coordinator cannot block the background registry service.
+		Give each registration or heartbeat request a short deadline so
+		the registry loop can continue when the coordinator is unreachable.
 	*/
 	peerRequestContext, cancelRequestContext := context.WithTimeout(
 		localDeviceRegistry.registryServiceContext,
@@ -115,9 +115,9 @@ func (localDeviceRegistry *DeviceRegistry) sendCoordinatorHeartbeat() {
 	var currentRegisteredDevice registrationResponse
 	var handshakeRootCertificate *x509.Certificate
 
-	// Continue registration only when the local network address is available.
+	// Proceed registration only when the local network address is available.
 	if deviceRegistrationError == nil {
-		// Assemble the identity message sent to the coordinator.
+		// Build the identity message sent to the coordinator.
 		incomingRegistrationData := registrationRequest{
 			DeviceRegistrationKey: persistedDeviceSettings.DeviceRegistrationKey,
 			RequestingDeviceID:    persistedDeviceSettings.InstallationDeviceID,
@@ -259,13 +259,15 @@ func (localDeviceRegistry *DeviceRegistry) sendCoordinatorHeartbeat() {
 		return
 	}
 
-	// Store the public local address even when registration fails.
-	localDeviceRegistry.localDeviceAddress = net.JoinHostPort(
-		localDeviceIP,
-		strconv.Itoa(localDeviceRegistry.localServerPort),
-	)
+	// Refresh the listener address when lookup succeeds, even if registration fails.
+	if localDeviceIP != "" {
+		localDeviceRegistry.localDeviceAddress = net.JoinHostPort(
+			localDeviceIP,
+			strconv.Itoa(localDeviceRegistry.localServerPort),
+		)
+	}
 
-	// Check that successful registration returned a stable device ID.
+	// Validate that successful registration returned a stable device ID.
 	if deviceRegistrationError == nil &&
 		currentRegisteredDevice.PeerDeviceID == "" {
 		deviceRegistrationError =
@@ -275,7 +277,7 @@ func (localDeviceRegistry *DeviceRegistry) sendCoordinatorHeartbeat() {
 	}
 
 	/*
-		For remote coordinators, require the response to match the coordinator
+		For a remote coordinator, check the response against the coordinator
 		identity and CA fingerprint that the client already trusts.
 	*/
 	if deviceRegistrationError == nil &&
@@ -433,13 +435,13 @@ func (localDeviceRegistry *DeviceRegistry) sendCoordinatorHeartbeat() {
 				currentRegisteredDevice.CoordinatorCAFingerprint
 		}
 
-		// Store the new identity before updating shared memory.
+		// Save the new identity before updating shared memory.
 		settingsSavingError :=
 			localDeviceRegistry.saveSettingsLocked(
 				nextDeviceSettings,
 			)
 
-		// Keep the old identity when saving fails.
+		// Preserve the in-memory identity if the settings write fails.
 		if settingsSavingError != nil {
 			deviceRegistrationError =
 				settingsSavingError
@@ -504,7 +506,7 @@ func (localDeviceRegistry *DeviceRegistry) sendCoordinatorHeartbeat() {
 		deviceRegistrationError,
 		&classifiedCoordinatorError,
 	) {
-		// Refresh attempt details only when the coordinator evaluated a submitted code.
+		// Update attempt details only when the coordinator evaluated a submitted code.
 		if classifiedCoordinatorError.CoordinatorErrorCode ==
 			coordinatorErrorPairingInvalid ||
 			classifiedCoordinatorError.CoordinatorErrorCode ==
@@ -589,7 +591,7 @@ func (localDeviceRegistry *DeviceRegistry) sendCoordinatorHeartbeat() {
 		localDeviceRegistry.scheduleRetryLocked()
 	}
 
-	// Store and log the latest registration error for the frontend.
+	// Save and log the latest registration error for the frontend.
 	localDeviceRegistry.lastRegistrationError =
 		deviceRegistrationError.Error()
 
@@ -668,8 +670,8 @@ func (localDeviceRegistry *DeviceRegistry) scheduleRetryLocked() {
 
 // This bootstrap registration request helper was implemented by Rabindra Neupane.
 //
-// bootstrapRegistryRequest transmits an initial pairing/registration request using a bootstrap TLS
-// client that can pin the expected coordinator CA fingerprint.
+// bootstrapRegistryRequest sends the pairing request through a bootstrap TLS
+// client configured with the expected coordinator CA fingerprint when available.
 func (localDeviceRegistry *DeviceRegistry) bootstrapRegistryRequest(
 	operationRequestContext context.Context,
 	configuredCoordinatorAddress string,
@@ -721,8 +723,8 @@ func (localDeviceRegistry *DeviceRegistry) sendDeviceRegistryRequest(
 
 // This coordinator request implementation was written by Rabindra Neupane.
 //
-// executeCoordinatorRequest prepares, signs, sends, and decodes a bounded JSON
-// request to the configured coordinator.
+// executeCoordinatorRequest signs the request and decodes a size-limited JSON
+// response from the selected coordinator.
 func (localDeviceRegistry *DeviceRegistry) executeCoordinatorRequest(
 	operationRequestContext context.Context,
 	activeHTTPClient *http.Client,
@@ -736,7 +738,7 @@ func (localDeviceRegistry *DeviceRegistry) executeCoordinatorRequest(
 	var encodedRequestBody []byte
 
 	/*
-		Requests without a payload use GET. Supplying a payload serializes it as
+		Choose GET for an empty payload. Encode a supplied payload as
 		JSON and changes the request to POST.
 	*/
 	if requestPayloadBytes != nil {
@@ -852,7 +854,7 @@ func (localDeviceRegistry *DeviceRegistry) executeCoordinatorRequest(
 	}
 
 	/*
-		Coordinator success responses are limited to 1 MiB before decoding so
+		Cap a successful response at 1 MiB before JSON decoding so
 		a malformed or unexpected response cannot grow memory usage without bound.
 	*/
 	peerResponseBytes, currentOperationError :=

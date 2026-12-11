@@ -67,7 +67,7 @@ type transferReceiver struct {
 	stagingCleanupInterval     time.Duration
 }
 
-// newTransferReceiver sets up the receiver state used by the transfer HTTP handlers and applies
+// newTransferReceiver initializes the receiver state used by the transfer HTTP handlers and applies
 // the default staging/cleanup intervals.
 func newTransferReceiver(
 	activeStorageRoot string,
@@ -147,8 +147,8 @@ func (incomingTransferReceiver *transferReceiver) runTransferCleanupLoop(operati
 	}
 }
 
-// cleanupExpiredAndStaleStaging removes expired in-memory transfers and old
-// staging directories that are no longer associated with an active session.
+// cleanupExpiredAndStaleStaging clears expired in-memory transfers and old
+// staging folders abandoned by expired or ended transfers.
 func (incomingTransferReceiver *transferReceiver) cleanupExpiredAndStaleStaging() {
 	currentReferenceTime := time.Now()
 
@@ -325,7 +325,7 @@ func (incomingTransferReceiver *transferReceiver) startStagedChunkTransfer(
 		return
 	}
 
-	// Also place a global ceiling on staged receiver sessions.
+	// Limit the total number of sessions staged by this receiver.
 	if len(incomingTransferReceiver.activeTransferSessions) >= 64 {
 		http.Error(
 			httpResponseWriter,
@@ -335,7 +335,7 @@ func (incomingTransferReceiver *transferReceiver) startStagedChunkTransfer(
 		return
 	}
 
-	// Create a random transfer identifier instead of using predictable IDs.
+	// Prepare a random transfer identifier instead of using predictable IDs.
 	var uniqueRequestNonce [16]byte
 	if _, inputReadError := rand.Read(uniqueRequestNonce[:]); inputReadError != nil {
 		http.Error(
@@ -501,7 +501,7 @@ var errChunkMismatch = fmt.Errorf(
 	"chunk size or hash mismatch",
 )
 
-// readVerifiedChunk loads a chunk from disk and verifies it against the expected size and
+// readVerifiedChunk reads a chunk from disk and verifies it against the expected size and
 // SHA-based integrity metadata before returning its bytes.
 func readVerifiedChunk(
 	currentFilePath string,
@@ -534,7 +534,7 @@ func readVerifiedChunk(
 	}
 
 	/*
-		Read at most one byte beyond the expected size. This lets integrity
+		Load at most one byte beyond the expected size. This lets integrity
 		validation detect an oversized chunk without loading unlimited data.
 	*/
 	chunkReadBuffer, inputOpenError := io.ReadAll(
@@ -605,7 +605,7 @@ func (incomingTransferReceiver *transferReceiver) receiveTransferChunk(
 	}
 
 	/*
-		The session read lock prevents completion from changing or removing
+		Hold the session read lock so finalization cannot modify or discard
 		transfer state while this chunk upload is being validated and stored.
 	*/
 	activeTransferSession.transferStateMutex.RLock()
@@ -827,7 +827,7 @@ func (incomingTransferReceiver *transferReceiver) completeStagedChunkTransfer(
 	}
 
 	/*
-		Completion is idempotent. If the sender retries after receiving an
+		Repeated completion requests can reuse the saved result. If the sender receives an
 		uncertain response, return the already recorded final outcome instead
 		of reconstructing the file again.
 	*/
@@ -1146,7 +1146,7 @@ func (incomingTransferReceiver *transferReceiver) materializeAndVerifyStaging(
 	return true
 }
 
-// findPriorStagingFolders reports older staging directories for the same file, excluding the
+// findPriorStagingFolders returns older staging directories for the same file, excluding the
 // directory belonging to the newly created transfer session.
 func findPriorStagingFolders(
 	localStagingRoot string,
@@ -1186,7 +1186,7 @@ func findPriorStagingFolders(
 	return matchingStagingDirectories
 }
 
-// readResumedStagedChunk searches previous staging folders for the requested
+// readResumedStagedChunk scans previous staging folders for the requested
 // chunk and returns it only when it still passes current integrity validation.
 func readResumedStagedChunk(
 	previousStagingDirectories []string,

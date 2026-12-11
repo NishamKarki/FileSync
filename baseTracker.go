@@ -11,7 +11,7 @@ import (
 )
 
 // Rabindra Neupane
-// HashFileOnDisk returns a hexadecimal SHA-256 digest for a local path. A missing file yields an
+// HashFileOnDisk formats the SHA-256 of a local file as hex. A missing path produces an
 // empty digest, which the reconciliation logic uses to represent the absence of a local copy.
 func HashFileOnDisk(currentFilePath string) (string, error) {
 	// Hash through the same helper used for stored versions so all comparisons use the same digest
@@ -45,7 +45,7 @@ func GetBaseHash(metadataDatabaseHandle *sql.DB, trackedFileID string) (string, 
 }
 
 // Rabindra Neupane
-// SetBaseHash records the digest agreed upon during synchronization so the next transfer can
+// SetBaseHash persists the shared synchronization digest so a later transfer can
 // compare both revisions against it.
 func SetBaseHash(metadataDatabaseHandle *sql.DB, trackedFileID string, agreedFileDigest string) error {
 	// Store the digest of the complete file that both peers most recently agreed on.

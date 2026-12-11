@@ -19,26 +19,26 @@ import (
 )
 
 // Rabindra Neupane
-// reportLocalChunkInventory provides every verified chunk currently stored here. The coordinator
-// uses this complete list to locate available peer copies.
+// reportLocalChunkInventory supplies every verified chunk at present stored here. The coordinator
+// looks for peers that have a copy of a requested digest.
 func (fileSyncApp *App) reportLocalChunkInventory() error {
-	// Skip reporting until this device has a registered coordinator identity.
+	// An unregistered device has no coordinator identity to attach to an inventory report.
 	if fileSyncApp.peerDeviceRegistry == nil || !fileSyncApp.peerDeviceRegistry.GetDeviceRegistrationState().IsDeviceRegistered {
 		return nil
 	}
 
-	// Read the accepted per-file chunk folders from local storage.
+	// List the published chunk directories under the local cache root.
 	cachedFileFolders, folderReadingError := os.ReadDir(fileSyncApp.chunkStoragePath)
 	if folderReadingError != nil {
 		return fmt.Errorf("read local chunk storage: %w", folderReadingError)
 	}
 
-	// Hash each stored chunk and keep each content identity only once.
+	// Build a set of SHA-256 digests from the cached blocks.
 	uniqueChunkDigests := make(map[string]struct{})
 
-	// Walk each file's cache folder to find chunks held on this device.
+	// Traverse each file's cache folder to find chunks held on this device.
 	for _, cachedFileFolder := range cachedFileFolders {
-		// Ignore transfer staging and non-folder entries because they are not accepted chunks.
+		// Skip transfer staging and non-folder entries since they are not accepted chunks.
 		if !cachedFileFolder.IsDir() || cachedFileFolder.Name() == ".transfers" {
 			continue
 		}
@@ -49,9 +49,9 @@ func (fileSyncApp *App) reportLocalChunkInventory() error {
 			return fmt.Errorf("read chunk folder %s: %w", cachedFileFolder.Name(), chunkFolderReadingError)
 		}
 
-		// Read cached chunks so the inventory reflects the current bytes.
+		// Load cached chunks so the inventory reflects the active bytes.
 		for _, cachedChunkFile := range orderedChunkFiles {
-			// Report only the normal chunk files produced by FileSync.
+			// Use the chunk filename convention to exclude unrelated cache files.
 			if cachedChunkFile.IsDir() || !strings.HasSuffix(cachedChunkFile.Name(), ".chunk") {
 				continue
 			}
@@ -65,10 +65,10 @@ func (fileSyncApp *App) reportLocalChunkInventory() error {
 		}
 	}
 
-	// Use stable ordering so identical inventories produce predictable requests.
+	// Apply stable ordering so identical inventories produce predictable requests.
 	orderedChunkDigests := make([]string, 0, len(uniqueChunkDigests))
 
-	// Turn the hash set into a list without duplicate entries.
+	// Collect the unique digests into the slice sent to the coordinator.
 	for expectedChunkDigest := range uniqueChunkDigests {
 		orderedChunkDigests = append(orderedChunkDigests, expectedChunkDigest)
 	}
@@ -77,7 +77,7 @@ func (fileSyncApp *App) reportLocalChunkInventory() error {
 	// the inventory.
 	sort.Strings(orderedChunkDigests)
 
-	// Restrict inventory reporting so a slow coordinator does not block FileSync.
+	// Limit inventory reporting so a slow coordinator does not block FileSync.
 	inventoryReportContext := fileSyncApp.desktopRuntimeContext
 	if inventoryReportContext == nil {
 		inventoryReportContext = context.Background()
@@ -90,9 +90,9 @@ func (fileSyncApp *App) reportLocalChunkInventory() error {
 }
 
 // Rabindra Neupane
-// scheduleLocalChunkInventoryReport refreshes locations without delaying a sync.
+// scheduleLocalChunkInventoryReport updates locations outside the critical path for a sync.
 func (fileSyncApp *App) scheduleLocalChunkInventoryReport() {
-	// Report in the background because verified file handling is already complete.
+	// Report in the background since verified file handling is already complete.
 	go func() {
 		if inventoryReportingError := fileSyncApp.reportLocalChunkInventory(); inventoryReportingError != nil {
 			fmt.Println("Chunk inventory report error:", inventoryReportingError)
@@ -101,7 +101,7 @@ func (fileSyncApp *App) scheduleLocalChunkInventoryReport() {
 }
 
 // Rabindra Neupane
-// FetchMissingChunkFromPeers downloads one missing chunk from a peer and saves it locally.
+// FetchMissingChunkFromPeers fetches one missing chunk from a peer and saves it locally.
 func (fileSyncApp *App) FetchMissingChunkFromPeers(peerRequestContext context.Context, workspaceFileName string, requestedChunkIndex int, expectedChunkDigest string) error {
 	_, currentOperationError := fileSyncApp.fetchMissingChunkFromPeers(peerRequestContext, workspaceFileName, requestedChunkIndex, expectedChunkDigest)
 	return currentOperationError
@@ -128,7 +128,7 @@ func (fileSyncApp *App) fetchMissingChunkFromPeers(peerRequestContext context.Co
 		peerRequestContext = context.Background()
 	}
 
-	// Ask the coordinator for a peer copy of this chunk and check its hash.
+	// Query the coordinator for a peer copy of this chunk and check its hash.
 	currentChunkBytes, sourcePeerDevice, chunkRetrievalError := fileSyncApp.peerDeviceRegistry.RetrieveCachedPeerChunk(peerRequestContext, expectedChunkDigest)
 	if chunkRetrievalError != nil {
 		return network.Device{}, fmt.Errorf("retrieve missing chunk: %w", chunkRetrievalError)
@@ -140,10 +140,10 @@ func (fileSyncApp *App) fetchMissingChunkFromPeers(peerRequestContext context.Co
 		return network.Device{}, fmt.Errorf("retrieved chunk hash does not match requested hash")
 	}
 
-	// Stage the verified bytes first so a partial chunk never appears in cache.
+	// Prepare the verified bytes first so a partial chunk never appears in cache.
 	fileChunkDirectory := filepath.Join(fileSyncApp.chunkStoragePath, workspaceFileName)
 
-	// Set up the cache folder for the file being rebuilt.
+	// Assign up the cache folder for the file being rebuilt.
 	if directoryCreationError := os.MkdirAll(fileChunkDirectory, 0755); directoryCreationError != nil {
 		return network.Device{}, fmt.Errorf("create missing chunk directory: %w", directoryCreationError)
 	}
@@ -164,15 +164,15 @@ func (fileSyncApp *App) fetchMissingChunkFromPeers(peerRequestContext context.Co
 		return network.Device{}, fmt.Errorf("write missing chunk: %w", chunkWritingError)
 	}
 
-	// Check for a close error here because it can surface a failure completing the output.
+	// Validate for a close error here since it can surface a failure completing the output.
 	if temporaryClosingError := temporaryChunkFile.Close(); temporaryClosingError != nil {
 		return network.Device{}, fmt.Errorf("close missing chunk: %w", temporaryClosingError)
 	}
 
-	// Relocate the verified chunk into place and update our local chunk index.
+	// Move the verified chunk into place and update our local chunk index.
 	finalChunkPath := filepath.Join(fileChunkDirectory, fmt.Sprintf("chunk_%d.chunk", requestedChunkIndex))
 
-	// Publish the verified chunk after the temporary write succeeds.
+	// Install the verified block after the staging file has been written successfully.
 	if chunkRenameError := os.Rename(temporaryChunkPath, finalChunkPath); chunkRenameError != nil {
 		return network.Device{}, fmt.Errorf("install missing chunk: %w", chunkRenameError)
 	}

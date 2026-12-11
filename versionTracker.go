@@ -17,8 +17,8 @@ import (
 )
 
 // Rabindra Neupane
-// RecordFileVersion stores a file's chunks and metadata as a new revision when its content
-// changes.
+// RecordFileVersion maps a file's chunks and metadata as a new revision when its content
+// differs from the latest recorded revision.
 // Version management: Santosh Tripathee.
 //
 // This convenience wrapper uses a background context for callers that do not
@@ -28,7 +28,7 @@ func RecordFileVersion(metadataDatabaseHandle *sql.DB, syncFolderPath, targetFil
 }
 
 // Rabindra Neupane
-// recordFileVersionContext executes version deduplication and persistence within a cancelable transaction.
+// recordFileVersionContext checks for duplicate revisions and updates version metadata in a context-aware transaction.
 //
 // The file is first allowed a short period to become readable, which helps with
 // editors that temporarily lock files while saving. FileSync then derives the
@@ -98,7 +98,7 @@ func recordFileVersionContext(operationRequestContext context.Context, metadataD
 			return currentOperationError
 		}
 
-		// compareRecordedChunks requires exact equality of chunk count, numeric
+		// compareRecordedChunks checks that both layouts have the same block count, numeric
 		// positions, and SHA-256 hashes.
 		fileComparisonError := compareRecordedChunks(metadataWriteTransaction, verRowID, orderedFileChunks)
 
@@ -206,7 +206,7 @@ func hashChunksWithContext(operationRequestContext context.Context, orderedFileC
 }
 
 // Rabindra Neupane
-// waitForFileReadyContext retries opening a file briefly to let external editors release locks.
+// waitForFileReadyContext retries briefly while another process may still hold the file open.
 //
 // Some applications temporarily hold exclusive locks while saving. Rather than
 // failing version processing immediately, FileSync makes a small number of

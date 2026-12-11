@@ -13,7 +13,7 @@ import (
 )
 
 // Rabindra Neupane
-// saveFileChunkCache saves modified chunks into the local chunk store and prunes obsolete trailing blocks.
+// saveFileChunkCache records modified chunks into the local chunk store and prunes obsolete trailing blocks.
 // Chunk storage implementation: Nisham Karki. Error propagation: Rabindra Neupane.
 //
 // Each synchronized file receives its own directory inside File Chunks. Existing
@@ -32,7 +32,7 @@ func (fileSyncApp *App) saveFileChunkCache(targetFilePath string, orderedFileChu
 		return directoryCreationError
 	}
 
-	// Process each chunk produced by the latest file snapshot independently.
+	// Write the blocks produced from the new file snapshot one at a time.
 	for _, currentFileChunk := range orderedFileChunks {
 		// The numeric chunk index determines both the on-disk filename and the
 		// position this block will occupy during reconstruction.

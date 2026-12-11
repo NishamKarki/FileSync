@@ -1,6 +1,6 @@
 // Author: Nisham Karki
 //
-// Import tries the original filename, then numbered variants that retain its extension. An
+// Import checks the requested name and then adds numeric suffixes before the extension. An
 // occupied candidate can be reused when its SHA-256 digest matches the imported file.
 
 package main
@@ -12,8 +12,8 @@ import (
 	"strings"
 )
 
-// GetAvailableFilePath determines a non-colliding path inside the target sync directory. It
-// returns true when an existing file at the candidate path already matches byte-for-byte.
+// GetAvailableFilePath identifies a non-colliding path inside the target sync directory. It
+// returns true when an existing file at the candidate path already matches by exact content.
 //
 // Candidates are checked in suffix order so a prior import of the same bytes can be reused.
 func GetAvailableFilePath(sourceInputPath string, targetFolderDirectory string) (string, bool) {

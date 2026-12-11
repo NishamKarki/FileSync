@@ -306,6 +306,12 @@ func OpenDeviceRegistryWithConfigDir(parentApplicationContext context.Context, s
 		registeredDeviceName = customDeviceName
 	}
 
+	// Resolve the local listener address even when the device has no coordinator.
+	var localListenerAddress string
+	if localDeviceIP, addressLookupError := GetLocalIP(); addressLookupError == nil {
+		localListenerAddress = net.JoinHostPort(localDeviceIP, strconv.Itoa(peerServerPort))
+	}
+
 	// Set up a cancellable context for the background registration service.
 	backgroundServiceContext, cancelServiceContext := context.WithCancel(parentApplicationContext)
 
@@ -342,6 +348,7 @@ func OpenDeviceRegistryWithConfigDir(parentApplicationContext context.Context, s
 		deviceSettingsFilePath:      deviceSettingsPath,
 		localDeviceName:             registeredDeviceName,
 		localServerPort:             peerServerPort,
+		localDeviceAddress:          localListenerAddress,
 		isRegistryServiceStarted:    time.Now().UnixNano(),
 		registryServiceContext:      backgroundServiceContext,
 		cancelRegistryService:       cancelServiceContext,

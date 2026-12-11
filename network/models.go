@@ -1,13 +1,13 @@
 // Author: Rabindra Neupane
 //
-// The network package shares these types across metadata exchange, device discovery, and transfer
+// These types provide a common representation for peer discovery, metadata exchange, and file
 // result handling.
 
 package network
 
 import "context"
 
-// FileMetadata represents a proposed file revision along with its ordered chunk SHA-256 digests.
+// FileMetadata describes a proposed file revision along with its ordered chunk SHA-256 digests.
 // AgreedBaseDigest carries the last agreed whole-file digest for three-way conflict detection (with Santosh Tripathee).
 //
 // The receiver uses this metadata to determine which chunks are already available, validate
@@ -35,8 +35,8 @@ type ReceivedTransferStats struct {
 	UsedWholeFileTransfer bool  `json:"WholeFile"`
 }
 
-// TransferPlan determines an active staged transfer and the chunk indexes the receiver still
-// needs.
+// TransferPlan identifies an active staged transfer and the chunk indexes the receiver still
+// has to download.
 //
 // MissingChunkIndexes allows the sender to skip chunks that the receiver already has
 // and send only the missing or invalid parts of the file.
@@ -45,7 +45,7 @@ type TransferPlan struct {
 	MissingChunkIndexes []int  `json:"neededChunks"`
 }
 
-// TransferCompletion holds the receiver's final acknowledgement or conflict/keep-local outcome.
+// TransferCompletion contains the receiver's final acknowledgement or conflict/keep-local outcome.
 //
 // A normal completed transfer returns the verified file hash, while conflict
 // and keep-local results tell the sender why the update was not installed.
@@ -57,25 +57,25 @@ type TransferCompletion struct {
 	SavedConflictFile   string `json:"conflictFile,omitempty"`
 }
 
-// SyncConflictError identifies the receiver kept its local file and archived the incoming copy.
+// SyncConflictError indicates that the receiver saved the transfer as a conflict copy and kept its local revision.
 type SyncConflictError struct {
 	SavedConflictFile string `json:"ConflictFile"`
 }
 
-// KeepLocalError identifies the receiver holds a newer revision and declined the incoming update.
+// KeepLocalError tells the sender that the receiving device retained its newer revision.
 type KeepLocalError struct{}
 
-// Error reports a user-facing message explaining that the peer has a newer revision.
+// Error describes why the receiving peer declined the older revision.
 func (*KeepLocalError) Error() string {
 	return "receiver has a newer version; pull it before syncing this older copy"
 }
 
-// Error reports the relative path where the incoming conflict copy was saved.
+// Error includes the saved path of the peer's conflict copy.
 func (reportedErrorDetails *SyncConflictError) Error() string {
 	return "sync conflict: incoming copy preserved at " + reportedErrorDetails.SavedConflictFile
 }
 
-// Device models a registered or discovered peer in the FileSync network.
+// Device holds the identity, address, and current status of a FileSync peer.
 //
 // The same model is used for coordinator registry responses and LAN discovery,
 // allowing the frontend and transfer logic to work with one common peer format.
@@ -91,7 +91,7 @@ type Device struct {
 	IsCoordinatorDevice      bool   `json:"coordinator"`
 }
 
-// ChunkLocationStore abstracts persistent chunk-to-device inventory tracking (implemented in SQLite).
+// ChunkLocationStore defines how the coordinator records and looks up peer chunk inventories.
 //
 // Implementations can replace the complete chunk inventory reported by one
 // device and query which registered devices currently advertise a chunk hash.
@@ -100,7 +100,7 @@ type ChunkLocationStore interface {
 	DeviceIDsForChunk(context.Context, string) ([]string, error)
 }
 
-// ChunkReport holds the full set of chunk digests currently cached by a peer.
+// ChunkReport contains the full set of chunk digests at present cached by a peer.
 //
 // Peers report this inventory to the coordinator so FileSync can later locate
 // alternative sources for missing chunks.
@@ -109,7 +109,7 @@ type ChunkReport struct {
 	ReportedChunkDigests []string `json:"chunkHashes"`
 }
 
-// ChunkLocations enumerates online registered peers that currently advertise a given chunk hash.
+// ChunkLocations enumerates online registered peers that at present advertise a given chunk hash.
 //
 // This response is used when FileSync needs to retrieve a particular chunk
 // from another device rather than from the original sender.

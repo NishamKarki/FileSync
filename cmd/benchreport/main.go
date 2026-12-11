@@ -1,7 +1,7 @@
 // Author: Rabindra Neupane
 //
-// The benchreport command reads synchronization and conflict CSV logs, groups recorded
-// measurements by benchmark scenario, and writes aggregate statistics as a CSV report.
+// The benchreport command combines synchronization and conflict timing logs and groups
+// measurements by scenario before exporting summary statistics.
 
 package main
 
@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-// groupSummary collects benchmark measurements for one file size, edit place, chunk size, and mode.
+// groupSummary holds samples for a specific combination of file size, edit location, chunk size, and transfer mode.
 type groupSummary struct {
 	scenarioFileSize, scenarioEditLocation, scenarioChunkSize, scenarioTransferMode                                                                                string
 	sentChunkByteSamples, sentMetadataByteSamples, totalBytesSent, transferSavingsSamples                                                                          []float64
@@ -38,14 +38,14 @@ func main() {
 	}
 }
 
-// exitBenchmarkReportWithError prints the error to stderr and exits with a failure code.
+// exitBenchmarkReportWithError writes the error to stderr and exits with a failure code.
 func exitBenchmarkReportWithError(benchmarkReportError error) {
 	// Print the error to standard error before exiting.
 	fmt.Fprintln(os.Stderr, "benchreport:", benchmarkReportError)
 	os.Exit(1)
 }
 
-// loadBenchmarkScenarioSummaries loads sync and conflict CSV logs into grouped benchmark buckets.
+// loadBenchmarkScenarioSummaries reads sync and conflict CSV logs into grouped benchmark buckets.
 func loadBenchmarkScenarioSummaries(performanceLogDirectory string) (map[string]*groupSummary, error) {
 	// Gather the sync and conflict metrics in the same scenario map.
 	scenarioMetricSummaries := make(map[string]*groupSummary)
@@ -58,7 +58,7 @@ func loadBenchmarkScenarioSummaries(performanceLogDirectory string) (map[string]
 	return scenarioMetricSummaries, nil
 }
 
-// mapHeaderIndexes associates CSV column names so old and new log formats both parse cleanly.
+// mapHeaderIndexes resolves field names to column positions across CSV formats.
 func mapHeaderIndexes(csvHeaderRow []string) map[string]int {
 	csvColumnIndexes := make(map[string]int, len(csvHeaderRow))
 	// Index CSV headers so the reader can find named columns.
@@ -80,7 +80,7 @@ func readBenchmarkColumnValue(currentCSVRow []string, csvColumnIndexes map[strin
 	return ""
 }
 
-// readSyncMetrics parses completed transfer rows from sync_metrics.csv.
+// readSyncMetrics adds samples from completed synchronization attempts to the corresponding groups.
 func readSyncMetrics(metricsCSVPath string, scenarioMetricSummaries map[string]*groupSummary) error {
 	openedCSVFile, fileOpenError := os.Open(metricsCSVPath)
 	if fileOpenError != nil {
@@ -139,7 +139,7 @@ func readSyncMetrics(metricsCSVPath string, scenarioMetricSummaries map[string]*
 	return nil
 }
 
-// readConflictMetrics matches conflict detection timing rows to existing scenario groups.
+// readConflictMetrics attaches recorded conflict timings to the matching benchmark scenarios.
 func readConflictMetrics(metricsCSVPath string, scenarioMetricSummaries map[string]*groupSummary) error {
 	openedCSVFile, fileOpenError := os.Open(metricsCSVPath)
 	if fileOpenError != nil {
@@ -174,7 +174,7 @@ func readConflictMetrics(metricsCSVPath string, scenarioMetricSummaries map[stri
 	return nil
 }
 
-// parseScenarioName pulls the size and edit location out of names like bench_4MB_middle_trial1.bin.
+// parseScenarioName decodes the size and edit position embedded in a benchmark filename.
 func parseScenarioName(targetFileName, fallbackFileSize string) (string, string) {
 	// Read the size and edit scenario from the benchmark filename.
 	splitNameParts := strings.Split(strings.TrimSuffix(targetFileName, filepath.Ext(targetFileName)), "_")
@@ -184,7 +184,7 @@ func parseScenarioName(targetFileName, fallbackFileSize string) (string, string)
 	return fallbackFileSize, "unspecified"
 }
 
-// getSummaryGroup finds or creates the bucket for a single benchmark scenario.
+// getSummaryGroup reuses or initializes the accumulator for one scenario key.
 func getSummaryGroup(allScenarioGroups map[string]*groupSummary, currentFileSize, scenarioEditLocation, configuredChunkSize, requestedTransferMode string) *groupSummary {
 	// Assemble the grouping key from the scenario fields.
 	scenarioGroupKey := strings.Join([]string{currentFileSize, scenarioEditLocation, configuredChunkSize, requestedTransferMode}, "|")
@@ -194,7 +194,7 @@ func getSummaryGroup(allScenarioGroups map[string]*groupSummary, currentFileSize
 	return allScenarioGroups[scenarioGroupKey]
 }
 
-// writeBenchmarkScenarioSummaries exports grouped benchmark results to CSV and Markdown files.
+// writeBenchmarkScenarioSummaries writes the aggregate CSV and Markdown reports.
 func writeBenchmarkScenarioSummaries(performanceLogDirectory string, scenarioMetricSummaries map[string]*groupSummary) error {
 	if folderCreationError := os.MkdirAll(performanceLogDirectory, 0755); folderCreationError != nil {
 		return folderCreationError
@@ -248,23 +248,23 @@ func writeBenchmarkScenarioSummaries(performanceLogDirectory string, scenarioMet
 	return os.WriteFile(filepath.Join(performanceLogDirectory, "benchmark_summary.md"), []byte(strings.Join(markdownOutputLines, "\n")+"\n"), 0644)
 }
 
-// parseFloatOrZero parses a numeric CSV field and treats blank/bad text as zero.
+// parseFloatOrZero reads a CSV number and yields zero if the field cannot be parsed.
 func parseFloatOrZero(rawInputValue string) float64 {
 	// Decode the CSV metric as a number or use the parser's zero value.
 	parsedColumnValue, _ := strconv.ParseFloat(rawInputValue, 64)
 	return parsedColumnValue
 }
 
-// divideOrReturnZero divides two numbers without crashing on a zero denominator.
+// divideOrReturnZero reports zero for an undefined ratio.
 func divideOrReturnZero(metricRatioNumerator, metricRatioDenominator float64) float64 {
-	// Return zero when there are no samples to average.
+	// Provide zero when there are no samples to average.
 	if metricRatioDenominator == 0 {
 		return 0
 	}
 	return metricRatioNumerator / metricRatioDenominator
 }
 
-// calculateMetricMean reports the average of the recorded trial values.
+// calculateMetricMean returns the average of the recorded trial values.
 func calculateMetricMean(metricSampleValues []float64) float64 {
 	if len(metricSampleValues) == 0 {
 		return 0
@@ -277,7 +277,7 @@ func calculateMetricMean(metricSampleValues []float64) float64 {
 	return aggregateMetricTotal / float64(len(metricSampleValues))
 }
 
-// calculateMetricMedian reports the middle value from a copy of the trial slice.
+// calculateMetricMedian returns the middle value from a copy of the trial slice.
 func calculateMetricMedian(metricSampleValues []float64) float64 {
 	// Process missing samples before sorting a copy to find the median.
 	if len(metricSampleValues) == 0 {
@@ -292,7 +292,7 @@ func calculateMetricMedian(metricSampleValues []float64) float64 {
 	return sortedMetricValues[sortedMiddleIndex]
 }
 
-// formatBenchmarkMetricValue renders summary numbers with three decimal places.
+// formatBenchmarkMetricValue outputs fixed-point values with three fractional digits.
 func formatBenchmarkMetricValue(currentInputValue float64) string {
 	// Use a consistent three-decimal display in the summary.
 	return strconv.FormatFloat(currentInputValue, 'f', 3, 64)

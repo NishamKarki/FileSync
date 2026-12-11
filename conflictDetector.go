@@ -6,7 +6,7 @@
 
 package main
 
-// ConflictDecision classifies the outcome of comparing a received file against local state.
+// ConflictDecision describes how to handle a received revision after comparing the available digests.
 //
 // The decision is later used by the receiver to determine whether the received revision can be
 // applied automatically, should be ignored in favor of the local copy, or must be preserved as a
@@ -19,7 +19,7 @@ const (
 	// devices already contain the same file contents.
 	FileRevisionsInSync ConflictDecision = "in-sync"
 
-	// AcceptRemoteRevision indicates only the peer modified the file since the last agreed revision. The
+	// AcceptRemoteRevision means the local file is absent or still matches the shared digest. The
 	// received version can therefore replace the unchanged local version without losing an
 	// independent local edit.
 	AcceptRemoteRevision ConflictDecision = "accept-remote"
@@ -29,15 +29,15 @@ const (
 	// in Synced Files.
 	KeepLocalRevision ConflictDecision = "keep-local"
 
-	// PreserveConflictingRevisions indicates both endpoints diverged independently or lack a shared history.
+	// PreserveConflictingRevisions records a difference that cannot be reconciled automatically.
 	// FileSync preserves both versions instead of choosing one automatically.
 	PreserveConflictingRevisions ConflictDecision = "conflict"
 )
 
-// DetectFileVersionConflict evaluates base, local, and remote SHA-256 digests to determine
-// whether an incoming transfer can be applied directly or must be flagged as a conflict.
+// DetectFileVersionConflict compares the SHA-256 digests of the two versions and their common base to decide
+// whether to install the transfer, retain local bytes, or save both copies for review.
 //
-// baseHash models the last digest of the complete file both peers agreed on. localHash represents
+// The base digest identifies the most recently synchronized contents. The local digest identifies
 // the receiver's current file, while remoteHash represents the received revision. Comparing all
 // three values provides a simple three-way conflict check without relying only on timestamps or
 // version numbers.

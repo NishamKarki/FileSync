@@ -12,8 +12,8 @@ import (
 	"strings"
 )
 
-// conflictFilePaths determines and confines the local and archived copy paths to Synced Files and
-// Synced Files Conflict respectively.
+// conflictFilePaths identifies and confines the local and archived copy paths to Synced Files and
+// the conflict-copy folder, respectively.
 //
 // PreserveConflictingRevisions stores come from the database, so their stored paths are validated again before any
 // filesystem operation. This prevents malformed or stale conflict metadata from pointing outside
@@ -46,8 +46,8 @@ func (fileSyncApp *App) conflictFilePaths(selectedConflictRecord ConflictRecord)
 	return localWorkspaceFile, retainedArchiveCopy, nil
 }
 
-// checkSavedCopy confirms that the archived conflict copy exists and matches its recorded SHA-256
-// digest.
+// checkSavedCopy checks that the archived conflict copy exists and matches its recorded SHA-256
+// checksum.
 //
 // PreserveConflictingRevisions resolution never trusts the preserved file only because it exists
 // on disk. Its current bytes must still match the digest recorded when the
@@ -69,8 +69,8 @@ func checkSavedCopy(savedCopyPath string, expectedContentDigest string) error {
 	return nil
 }
 
-// keepBothVersions promotes the archived remote copy into Synced Files under a
-// non-colliding "(conflict copy)" filename while keeping the local file untouched.
+// keepBothVersions restores the peer revision to Synced Files under a
+// free filename marked "(conflict copy)", preserving the local revision.
 //
 // This option preserves the user's current working file and creates another complete file from the
 // verified received version so neither side of the conflict is discarded.
@@ -120,8 +120,8 @@ func (fileSyncApp *App) keepBothVersions(selectedConflictRecord ConflictRecord) 
 	return "", fmt.Errorf("too many conflict copies of %s already exist in Synced Files", selectedConflictRecord.ConflictingFileID)
 }
 
-// useIncomingVersion backs up the current local file in Synced Files Conflict and
-// atomically swaps the verified incoming copy into Synced Files.
+// useIncomingVersion backs up the active local file in Synced Files Conflict and
+// renames the verified incoming file into the workspace as a single operation.
 //
 // The local version is preserved before replacement, and the active file is
 // checked twice to ensure it was not edited while the user was resolving the
@@ -203,7 +203,7 @@ func (fileSyncApp *App) useIncomingVersion(selectedConflictRecord ConflictRecord
 	return localBackupName, nil
 }
 
-// checkLocalFileUnchanged confirms the local file was not modified after the conflict was logged.
+// checkLocalFileUnchanged checks the local file was not modified after the conflict was logged.
 //
 // PreserveConflictingRevisions decisions are based on the LocalHash recorded when the conflict
 // occurred. If the workspace file now has a different SHA-256 digest, FileSync

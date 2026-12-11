@@ -13,8 +13,8 @@ import (
 	"os"
 )
 
-// CompareFileContentDigests examines whether two local files produce identical SHA-256 digests so FileSync
-// imports can skip overwriting an already-synced copy.
+// CompareFileContentDigests checks whether two local files produce identical SHA-256 digests so FileSync
+// an import can reuse an identical workspace file.
 func CompareFileContentDigests(leftFilePath string, rightFilePath string) bool {
 	// Hash each file independently so their contents can be compared without loading
 	// the complete files into memory.

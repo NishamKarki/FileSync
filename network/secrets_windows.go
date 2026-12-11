@@ -16,13 +16,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Mark Windows-encrypted secrets so old plaintext files can still be read.
+// Prefix protected settings to distinguish them from credentials saved by older builds.
 const dpapiSecretVersionPrefix = "DPAPIv1:"
 
 // This Windows credential-protection helper was implemented by Rabindra Neupane.
 //
-// protectLocalSecret encrypts a local credential with Windows DPAPI using the
-// current user's profile, then stores the encrypted bytes as base64 text with
+// protectLocalSecret delegates encryption to Windows DPAPI under the
+// current account, then encodes the result as base64 with
 // a recognizable prefix.
 func protectLocalSecret(inputPlaintextBytes []byte) ([]byte, error) {
 	if len(inputPlaintextBytes) == 0 {
@@ -88,7 +88,7 @@ func unprotectLocalSecret(storedSecretBytes []byte) ([]byte, error) {
 		return nil, fmt.Errorf("DPAPI unprotect failed: %w", currentOperationError)
 	}
 
-	// Windows controls the lifetime of this allocation. Release it after copying the decrypted
+	// Release the DPAPI buffer after copying the recovered
 	// bytes into the returned Go slice.
 	defer windows.LocalFree(windows.Handle(unsafe.Pointer(outputDataBlob.Data)))
 

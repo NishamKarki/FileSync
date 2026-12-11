@@ -29,7 +29,7 @@
 }
 
 
-/* Remove the Settings view completely when it is closed. */
+/* Exclude the closed settings view from the layout. */
 .settings-page[hidden] {
     display: none;
 }
@@ -39,7 +39,7 @@
    SETTINGS TOP BAR
    ========================================================================== */
 
-/* Header containing the Back control and Settings title. */
+/* Heading containing the Back control and Settings title. */
 .settings-top {
     display: flex;
     align-items: center;
@@ -52,7 +52,7 @@
 }
 
 
-/* Compact back-arrow control used to return to the main FileSync workspace. */
+/* Small back-arrow control used to return to the main FileSync workspace. */
 .settings-back {
     display: flex;
     align-items: center;
@@ -78,7 +78,7 @@
 
 /*
    Split the Settings page into a navigation column on the left and the
-   currently selected settings category on the right.
+   at present selected settings category on the right.
 */
 .settings-body {
     flex: 1;
@@ -91,7 +91,7 @@
    SETTINGS NAVIGATION
    ========================================================================== */
 
-/* Left-side list containing the available settings categories. */
+/* Navigation column for settings groups. */
 .settings-nav {
     flex: 0 0 220px;
     display: flex;
@@ -129,7 +129,7 @@
 
 
 /*
-   Highlight the settings category that is currently displayed in the
+   Highlight the settings category that is at present displayed in the
    content area.
 */
 .settings-nav-item.selected {
@@ -140,7 +140,7 @@
 }
 
 
-/* Blue indicator bar marks the currently selected settings category. */
+/* Blue-tinted indicator bar marks the at present selected settings category. */
 .settings-nav-item.selected::before {
     content: "";
     position: absolute;
@@ -190,7 +190,7 @@
 
 /*
    Each row keeps its icon and description together while pushing the active
-   control, such as a dropdown or button, toward the right side.
+   interactive element, such as a button or dropdown, in the right column.
 */
 .settings-row {
     display: flex;
@@ -206,7 +206,7 @@
 }
 
 
-/* Icons inside settings rows use a neutral color instead of navigation blue. */
+/* Use a neutral accent for settings-row icons. */
 .settings-row .settings-icon {
     display: flex;
     color: #d1d5db;
@@ -214,7 +214,7 @@
 
 
 /*
-   Allow the descriptive text to take remaining space so controls stay aligned
+   Let the descriptive text to take remaining space so controls stay aligned
    along the right edge of the settings column.
 */
 .settings-row-text {
@@ -272,7 +272,7 @@
 }
 
 
-/* Informational rows use a slightly darker surface than interactive settings. */
+/* Use a darker background for read-only settings rows. */
 .settings-row-info {
     background: #101319;
 }
@@ -314,7 +314,7 @@
 }
 
 
-/* Button used to open one of FileSync's configured folders. */
+/* Control for opening a managed folder in the file explorer. */
 .settings-open-button {
     flex-shrink: 0;
     height: 30px;
@@ -334,7 +334,7 @@
 }
 
 
-/* Error message displayed when a configured folder cannot be opened or read. */
+/* Feedback shown when the application cannot access a managed folder. */
 .settings-folder-status {
     max-width: 820px;
     margin: 0 0 10px;
@@ -343,7 +343,7 @@
 }
 
 
-/* Folder size shown at the right side of informational folder rows. */
+/* Right-aligned storage total for an informational folder row. */
 .settings-folder-size {
     flex-shrink: 0;
     color: #9ca3af;
@@ -376,7 +376,7 @@
 
 
 /* ==========================================================================
-   RESPONSIVE SETTINGS LAYOUT
+   SETTINGS ON NARROW WINDOWS
    ========================================================================== */
 
 /*

@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// lockTransferPreparation acquires fileProcessingMutex with polling so cancellation remains responsive.
+// lockTransferPreparation polls for the workspace lock and checks cancellation while waiting.
 //
 // A normal blocking mutex lock would prevent the caller from noticing context
 // cancellation while another file operation holds the mutex. Polling TryLock
@@ -46,7 +46,7 @@ func (fileSyncApp *App) lockTransferPreparation(operationRequestContext context.
 	}
 }
 
-// stageTransferCache prepares a replacement chunk directory in staging and returns a commit/rollback hook.
+// stageTransferCache writes the replacement cache and returns a callback to publish or discard it.
 //
 // The existing cache is first checked chunk-by-chunk using SHA-256. If every
 // cached block already matches the newly prepared snapshot, no filesystem swap
@@ -57,7 +57,7 @@ func (fileSyncApp *App) lockTransferPreparation(operationRequestContext context.
 // finishes. Passing committed=true keeps the new cache and indexes it; committed=false restores
 // the prior cache when possible.
 func (fileSyncApp *App) stageTransferCache(operationRequestContext context.Context, workspaceFileName string, orderedFileChunks []Chunk, transferProgressUpdate func(string, int64, int64), totalContentBytes int64) (func(bool) error, error) {
-	// Determine the canonical cache directory for this file.
+	// Resolve the workspace-relative key to the file's published cache path.
 	transferCacheDirectory := filepath.Join(fileSyncApp.chunkStoragePath, filepath.FromSlash(workspaceFileName))
 
 	// Inspect the existing directory before deciding whether its contents can be reused.
@@ -74,7 +74,7 @@ func (fileSyncApp *App) stageTransferCache(operationRequestContext context.Conte
 		}
 	}
 
-	// reusable[i] records whether the existing chunk at this position already
+	// Each reuse flag records whether the block at the corresponding index already
 	// has the exact SHA-256 expected by the new snapshot.
 	isChunkReusable := make([]bool, len(orderedFileChunks))
 
@@ -235,7 +235,7 @@ func (fileSyncApp *App) stageTransferCache(operationRequestContext context.Conte
 	}, nil
 }
 
-// indexTransferCache refreshes the in-memory chunk inventory after a version transaction commits.
+// indexTransferCache updates the in-memory chunk inventory after a version transaction commits.
 //
 // The index is refreshed only after commit so other FileSync operations never
 // advertise chunk paths that belong to an uncommitted or rolled-back snapshot.

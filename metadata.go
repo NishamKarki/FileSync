@@ -13,8 +13,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// InitializeMetadataDatabase opens the SQLite metadata store alongside Synced Files, configures WAL mode,
-// and ensures all required tables and migration columns exist.
+// InitializeMetadataDatabase launches the SQLite metadata store alongside Synced Files, configures WAL mode,
+// and applies the schema changes needed by this build.
 //
 // FileSync retains one metadata database for file versions, chunk identities, conflicts, archive
 // history, synchronization state, and device information. Initialization is designed to work for
@@ -68,7 +68,7 @@ func InitializeMetadataDatabase(syncFolderPath string) (*sql.DB, error) {
 	}
 
 	// Santosh Tripathee's conflict metadata migrations, integrated with the registry.
-	// These columns were introduced after the original tables existed, so they
+	// Installations created before these columns were added already have the tables, so the columns
 	// are checked individually rather than assuming every database is current.
 	metadataSchemaMigrations := [][2]string{
 		{"file_versions", "content_hash"},
@@ -132,7 +132,7 @@ func createMetadataDatabaseTables(metadataDatabaseHandle *sql.DB) error {
 			FOREIGN KEY (file_id) REFERENCES files(id)
 		);`,
 
-		// Record the expected SHA-256 digest and numeric position of each chunk belonging to a
+		// Log the expected SHA-256 digest and numeric position of each chunk belonging to a
 		// particular file version.
 		`CREATE TABLE IF NOT EXISTS chunks (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -182,7 +182,7 @@ func createMetadataDatabaseTables(metadataDatabaseHandle *sql.DB) error {
 	return nil
 }
 
-// executeTableCreation executes an idempotent DDL statement against the SQLite handle.
+// executeTableCreation runs a table creation statement that can be repeated at startup.
 //
 // Keeping the execution in a helper gives createMetadataDatabaseTables one consistent place to
 // propagate schema creation errors.
@@ -193,7 +193,7 @@ func executeTableCreation(metadataDatabaseHandle *sql.DB, databaseQueryText stri
 
 // Author: Santosh Tripathee. Integration: Rabindra Neupane.
 // Rabindra Neupane
-// addColumnIfMissing appends a column to an existing SQLite table when absent.
+// addColumnIfMissing checks SQLite's schema before adding a column for older installations.
 //
 // This supplies a lightweight migration mechanism for FileSync installations created with an older
 // schema. Existing databases gain new fields without dropping tables or losing stored

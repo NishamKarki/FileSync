@@ -19,7 +19,7 @@ import (
 
 const folderArchiveReason = "folder deleted"
 
-// archiveWorkspacePath walks relativePath beneath workspacePath and verifies each component is a real directory.
+// archiveWorkspacePath resolves a directory below the workspace by checking each component on the way down.
 //
 // Each path component is inspected with Lstat before the final path is returned.
 // This prevents a workspace directory path from unexpectedly traversing through
@@ -54,7 +54,7 @@ func archiveWorkspacePath(managedWorkspacePath, relativeWorkspacePath string) (s
 	return currentPathValue, nil
 }
 
-// saveFolderArchive packages a workspace directory into a read-only SHA-256 ZIP and logs it in SQLite.
+// saveFolderArchive stores a read-only ZIP and records its SHA-256 digest in SQLite.
 //
 // The ZIP is fully written and fingerprinted before the database record is
 // committed. If any step fails before commit, the newly created archive file
@@ -163,7 +163,7 @@ func (fileSyncApp *App) saveFolderArchive(relativeWorkspacePath, sourceInputPath
 	return nil
 }
 
-// restoreFolderArchive checks an archived folder ZIP and extracts it back to Synced Files.
+// restoreFolderArchive verifies an archived folder ZIP and extracts it back to Synced Files.
 //
 // Restoration is serialized with other file-processing work, verifies the stored
 // SHA-256 before and after extraction, stages the folder outside Synced Files,
@@ -228,7 +228,7 @@ func (fileSyncApp *App) restoreFolderArchive(archiveRecordID int64, retainedArch
 		return "", fmt.Errorf("the archived folder changed during restore")
 	}
 
-	// Make sure the original parent hierarchy exists before selecting the destination.
+	// Re-create the parent folders before choosing where to put the restored directory.
 	if directoryCreationError := os.MkdirAll(destinationParentDirectory, 0755); directoryCreationError != nil {
 		return "", directoryCreationError
 	}
@@ -278,7 +278,7 @@ func (fileSyncApp *App) restoreFolderArchive(archiveRecordID int64, retainedArch
 	return restoredRelativePath, nil
 }
 
-// pickAvailableRestoreDir reports an unused directory path for a restored folder.
+// pickAvailableRestoreDir returns an unused directory path for a restored folder.
 //
 // The original name is preferred. If that location is already present, FileSync tries
 // "(restored)", "(restored 2)", and subsequent numbered variants rather than overwriting an
@@ -309,7 +309,7 @@ func pickAvailableRestoreDir(destinationParentDirectory, entryBaseName string) (
 	}
 }
 
-// extractArchivedFolder unpacks an archived folder ZIP using an os.Root confined to stagingPath.
+// extractArchivedFolder uses an os.Root to restrict extraction to the staging directory.
 //
 // os.Root confines filesystem operations to the temporary restore directory.
 // Every ZIP entry is additionally required to remain beneath the expected

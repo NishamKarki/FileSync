@@ -13,7 +13,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// recordDetectedConflict logs a preserved conflict copy in SQLite and notifies the Wails UI.
+// recordDetectedConflict stores the incoming copy's location in SQLite and alerts the desktop UI.
 //
 // The transfer layer returns SyncConflictError only after the received version has been preserved
 // safely. This helper extracts that conflict information, records the local/incoming/base hashes

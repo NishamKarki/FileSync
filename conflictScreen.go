@@ -12,7 +12,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// GetOpenFileConflicts reports all open conflict records for the Conflicts panel.
+// GetOpenFileConflicts returns all open conflict records for the Conflicts panel.
 //
 // Only unresolved conflicts are exposed here so the frontend does not have to
 // filter historical records itself.
@@ -38,7 +38,7 @@ const (
 	KeepBothChoice    = "keep-both"
 )
 
-// ConflictResolution represents the outcome returned to the UI after resolving a conflict.
+// ConflictResolution describes the outcome returned to the UI after resolving a conflict.
 //
 // Message supplies a user-facing explanation, while Saved identifies where each retained version
 // can now be found on disk.
@@ -48,16 +48,16 @@ type ConflictResolution struct {
 	SavedConflictVersions     []SavedVersion `json:"saved"`
 }
 
-// SavedVersion determines where one side of a resolved conflict is stored on disk.
+// SavedVersion identifies where one side of a resolved conflict is stored in local storage.
 //
-// Owner distinguishes the local user's copy from the incoming peer copy so the
+// The owner label identifies which revision came from the workspace and which came from the peer so the
 // frontend can clearly explain which version was kept in each location.
 type SavedVersion struct {
 	SavedVersionOwner string `json:"owner"`
 	SavedVersionPath  string `json:"path"`
 }
 
-// ResolveFileVersionConflict executes the chosen file-system action first and persists the DB decision only on success.
+// ResolveFileVersionConflict records the choice in SQLite after the selected filesystem operation succeeds.
 //
 // The filesystem change is intentionally performed before MarkConflictResolved.
 // This prevents FileSync from marking a conflict resolved when the requested

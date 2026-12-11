@@ -12,7 +12,7 @@ import (
 	"os"
 )
 
-// CalculateFileChecksum streams a file through SHA-256 and returns the hex digest.
+// CalculateFileChecksum computes a SHA-256 digest in hexadecimal without loading the entire file into memory.
 //
 // Streaming retains memory usage bounded because only the bytes currently being read by io.Copy
 // need to be held in memory. The resulting digest represents the complete file contents and can
@@ -27,7 +27,7 @@ func CalculateFileChecksum(targetFilePath string) (string, error) {
 	}
 	defer openedInputFile.Close()
 
-	// Set up a fresh SHA-256 state for this file. Each file must be hashed independently so its
+	// Assign up a fresh SHA-256 state for this file. Each file must be hashed independently so its
 	// digest represents only that file's exact byte sequence.
 	computedContentDigest := sha256.New()
 
@@ -43,7 +43,7 @@ func CalculateFileChecksum(targetFilePath string) (string, error) {
 	return fmt.Sprintf("%x", computedContentDigest.Sum(nil)), nil
 }
 
-// VerifyFileIntegrity examines that a reconstructed file matches the original SHA-256 digest.
+// VerifyFileIntegrity checks that a reconstructed file matches the original SHA-256 digest.
 //
 // Both files are hashed from disk at verification time. Matching SHA-256
 // digests indicate that reconstruction produced the same byte sequence as the

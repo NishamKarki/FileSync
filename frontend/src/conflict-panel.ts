@@ -13,13 +13,13 @@ import './conflict-panel.css';
 
 
 /*
- * Check whether Wails has mounted the generated Go backend bindings.
+ * Check whether Wails has mounted the generated Go service bindings.
  */
 const bindingsReady = () => Boolean((window as { go?: unknown }).go);
 
 
 /*
- * Check whether the Wails runtime is available before registering events.
+ * Subscribe to desktop events after confirming the Wails runtime is present.
  */
 const runtimeReady = () => Boolean((window as { runtime?: unknown }).runtime);
 
@@ -45,7 +45,7 @@ const RESOLUTION_OPTIONS = [
 
 
 /*
- * Headings used by the confirmation notice after a conflict is resolved.
+ * Confirmation titles for each completed resolution.
  */
 const OUTCOME_HEADINGS: Record<string, string> = {
     'keep-both': 'Kept both versions',
@@ -73,7 +73,7 @@ export function setupConflictPanel() {
 
     /*
      * Create the immediate conflict notification that blocks the workspace
-     * until the user chooses Take action or Review later.
+     * until Take action or Review later is selected.
      */
     alertBackdrop = document.createElement('div');
     alertBackdrop.className = 'conflict-backdrop';
@@ -143,7 +143,7 @@ export function setupConflictPanel() {
     document.getElementById('conflict-review-later')?.addEventListener('click', dismissAlertBanner);
 
 
-    // Clicking directly on the dialog backdrop closes the conflict window.
+    // A click on the backdrop dismisses the conflict dialog.
     modalDialog.addEventListener('click', (ev) => {
         if (ev.target === modalDialog) closeConflictModal();
     });
@@ -322,7 +322,7 @@ async function renderActiveConflict() {
         details = await GetConflictDetails(head.id);
 
     } catch {
-        // Metadata preview is optional; conflict resolution still works without it.
+        // The resolution controls remain available if preview metadata is missing.
     }
 
 
@@ -343,8 +343,8 @@ async function renderActiveConflict() {
 
 
 /*
- * Build the message displayed when there are currently no unresolved
- * synchronization conflicts.
+ * Assemble the message displayed when there are at present no unresolved
+ * sync conflicts requiring a decision.
  */
 function buildEmptyConflictState(): HTMLElement {
     const box = document.createElement('div');
@@ -537,7 +537,7 @@ function buildConflictComparisonView(
 
 
 /*
- * Build one side of the version comparison using its size, modification time,
+ * Assemble one side of the version comparison using its size, modification time,
  * and optional text preview when the backend provides those details.
  */
 function buildSideCard(
@@ -606,7 +606,7 @@ async function applyResolutionChoice(
     actionsContainer: HTMLElement,
 ) {
 
-    // Disable every resolution button while the backend applies the decision.
+    // Prevent additional selections while the backend works on the chosen action.
     actionsContainer.querySelectorAll('button').forEach(btn => {
         btn.disabled = true;
     });
@@ -697,7 +697,7 @@ function displayToast(
 
 
     /*
-     * When the backend preserved one or more versions, show their ownership
+     * For each copy saved by the backend, display its owner
      * and exact filesystem paths in the confirmation notice.
      */
     if (preserved.length > 0) {
@@ -778,7 +778,7 @@ async function fetchPeerNameMap(): Promise<Map<string, string>> {
         }
 
     } catch {
-        // Fall back to truncated IDs if coordinator lookup stalls.
+        // Use shortened device IDs when coordinator lookup takes too long.
     }
 
     return map;
@@ -815,7 +815,7 @@ function formatPeerLabel(
 
 
 /*
- * Generate the filename FileSync shows when the incoming version is preserved
+ * Produce the filename FileSync shows when the incoming version is preserved
  * as a separate conflict copy.
  */
 function conflictCopyFilename(fileName: string): string {
@@ -838,7 +838,7 @@ function formatByteSize(bytes: number): string {
 
 
 /*
- * Convert an ISO timestamp returned by the backend into the local device
+ * Translate an ISO timestamp returned by the backend into the local device
  * date/time format while preserving the original text if parsing fails.
  */
 function formatIsoTime(iso: string): string {
@@ -856,7 +856,7 @@ function formatIsoTime(iso: string): string {
 
 
 /*
- * Create a standard conflict button and attach its click handler.
+ * Prepare a standard conflict button and attach its click handler.
  */
 function buildButtonEl(
     label: string,

@@ -38,17 +38,17 @@ type VersionDetails struct {
 	WasVersionFound         bool   `json:"found"`
 }
 
-// ConflictDetails contains metadata for both the local and incoming sides of a conflict.
+// ConflictDetails includes metadata for both the local and incoming sides of a conflict.
 //
-// Mine models the version currently in Synced Files, while Other represents the preserved received
+// Mine models the version at present in Synced Files, while Other represents the preserved received
 // version stored in the conflict directory.
 type ConflictDetails struct {
 	LocalVersionDetails    VersionDetails `json:"mine"`
 	IncomingVersionDetails VersionDetails `json:"other"`
 }
 
-// GetConflictDetails reports size, modification timestamp, and a short text preview for both
-// versions.
+// GetConflictDetails returns size, modification timestamp, and a short text preview for both
+// revisions.
 //
 // The conflict record is loaded first so the two paths are derived from the
 // same saved conflict metadata used by the resolution functions.
@@ -84,7 +84,7 @@ func (fileSyncApp *App) GetConflictDetails(conflictRecordID int64) (ConflictDeta
 	return requestedConflictDetails, nil
 }
 
-// readVersionDetails collects stat metadata and a truncated text snippet for one file path.
+// readVersionDetails collects stat metadata and a truncated text snippet for one filesystem path.
 //
 // File metadata is still returned when the file can be statted but cannot be
 // opened for preview, allowing the UI to show useful size/date information
@@ -113,7 +113,7 @@ func readVersionDetails(targetEntryPath string) VersionDetails {
 	}
 	defer openedInputFile.Close()
 
-	// Read only a bounded prefix rather than loading the entire file into memory.
+	// Load only a bounded prefix rather than loading the entire file into memory.
 	// The preview helper decides whether those bytes are suitable for display.
 	previewSampleBytes, _ := io.ReadAll(io.LimitReader(openedInputFile, previewReadBytes))
 	savedVersionDetails.VersionTextPreview = createConflictTextPreview(previewSampleBytes)

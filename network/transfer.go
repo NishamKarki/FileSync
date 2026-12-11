@@ -169,14 +169,14 @@ func readTransferJSON(httpResponseWriter http.ResponseWriter, incomingHTTPReques
 	return nil
 }
 
-// writeTransferJSON serializes a transfer response as application/json.
+// writeTransferJSON sets the response media type and encodes the payload as JSON.
 func writeTransferJSON(httpResponseWriter http.ResponseWriter, requestPayloadBytes interface{}) {
 	httpResponseWriter.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(httpResponseWriter).Encode(requestPayloadBytes)
 }
 
-// reportTransferFailure logs transfer-stage diagnostics and returns the same
-// failure to the remote peer as an HTTP error response.
+// reportTransferFailure records the failing stage and sends the corresponding
+// HTTP error to the requesting peer.
 func reportTransferFailure(httpResponseWriter http.ResponseWriter, activeTransferID, targetFileName, failedTransferStage string, currentOperationError error, currentStatusCode int) {
 	fmt.Printf(
 		"Transfer completion failed: id=%q file=%q stage=%q error=%q\n",
@@ -185,7 +185,7 @@ func reportTransferFailure(httpResponseWriter http.ResponseWriter, activeTransfe
 	http.Error(httpResponseWriter, fmt.Sprintf("%s: %v", failedTransferStage, currentOperationError), currentStatusCode)
 }
 
-// cacheVerifiedTransfer copies a completed transfer's verified staged chunks
+// cacheVerifiedTransfer promotes the validated blocks from a completed transfer
 // into FileSync's persistent File Chunks directory and updates the optional
 // chunk index.
 //

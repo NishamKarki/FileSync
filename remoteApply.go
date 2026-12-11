@@ -22,7 +22,7 @@ import (
 )
 
 // Rabindra Neupane
-// hashStoredFile calculates the lowercase hex SHA-256 digest of a file on disk.
+// hashStoredFile computes the lowercase hex SHA-256 digest of a file in local storage.
 //
 // Files are streamed through SHA-256 rather than loaded completely into memory,
 // allowing the helper to be used for large workspace files, conflict copies,
@@ -36,7 +36,7 @@ func hashStoredFile(currentFilePath string) (string, error) {
 
 	defer openedInputFile.Close()
 
-	// Stream the complete file into SHA-256. A read failure prevents a partial
+	// Feed the complete stream into SHA-256. Propagate read errors to avoid returning a partial
 	// digest from being treated as a valid file fingerprint.
 	computedContentDigest := sha256.New()
 	if _, streamCopyError := io.Copy(computedContentDigest, openedInputFile); streamCopyError != nil {
@@ -49,8 +49,8 @@ func hashStoredFile(currentFilePath string) (string, error) {
 }
 
 // Rabindra Neupane
-// matchesRemoteFile suppresses watcher events triggered by a recently applied remote update
-// while allowing subsequent local modifications to proceed normally. Caller holds fileProcessingMutex.
+// matchesRemoteFile checks whether a watcher notification reflects bytes just installed from a peer
+// so a subsequent local edit still gets processed. Call with fileProcessingMutex held.
 //
 // After FileSync installs a remote file, fsnotify will observe that disk change.
 // The expected remote digest is remembered temporarily so that exact event can
@@ -95,8 +95,8 @@ func (fileSyncApp *App) matchesRemoteFile(currentFilePath string) bool {
 // Rabindra Neupane
 // Reconstruction: Nisham Karki. Version schema: Santosh Tripathee.
 // Remote application and watcher coordination: Rabindra Neupane.
-// applyIncomingTransfer reassembles an received file in isolation, checks conflicts, and commits
-// both the workspace file and its SQLite metadata atomically.
+// applyIncomingTransfer assembles the received revision in staging, checks for divergence, and coordinates updates to
+// the workspace copy and its SQLite version record.
 //
 // The received file is never assembled directly over the active workspace copy. It is
 // reconstructed in temporary storage, verified, checked against the local and shared-base hashes,
@@ -116,7 +116,7 @@ func (fileSyncApp *App) applyIncomingTransfer(proposedFileMetadata network.FileM
 		return fmt.Errorf("receiver storage or metadata database is unavailable")
 	}
 
-	// Check the received identity before using any peer-supplied values in filesystem paths or
+	// Validate the received identity before using any peer-supplied values in filesystem paths or
 	// metadata updates.
 	normalizedRelativePath, currentOperationError := validateSyncedRelativePath(proposedFileMetadata.RelativeFileName)
 	if currentOperationError != nil || proposedFileMetadata.TrackedFileID != normalizedRelativePath || proposedFileMetadata.RelativeFileName != normalizedRelativePath || proposedFileMetadata.FileRevisionNumber < 1 {
@@ -246,7 +246,7 @@ func (fileSyncApp *App) applyIncomingTransfer(proposedFileMetadata network.FileM
 		return fmt.Errorf("destination changed during transfer; retry after local processing")
 	}
 
-	// Atomically promote the fully reconstructed and verified staging file into
+	// Move the verified staging file with a rename into
 	// Synced Files only after conflict and race checks have passed.
 	if currentOperationError := replaceVerifiedFile(stagedOutputFile, targetFileHandle); currentOperationError != nil {
 		return currentOperationError
@@ -317,7 +317,7 @@ func (fileSyncApp *App) applyIncomingTransfer(proposedFileMetadata network.FileM
 // The watcher uses this one-shot content identity to distinguish a remote apply
 // from a genuine local modification.
 func (fileSyncApp *App) rememberRemoteHash(targetEntryPath, computedContentDigest string) {
-	// Lazily create the suppression map when the first remote update is applied.
+	// Initialize the map on the first update that needs a watcher suppression marker.
 	if fileSyncApp.remoteFileHashes == nil {
 		fileSyncApp.remoteFileHashes = make(map[string]string)
 	}
@@ -328,7 +328,7 @@ func (fileSyncApp *App) rememberRemoteHash(targetEntryPath, computedContentDiges
 }
 
 // Rabindra Neupane
-// copyRemoteBackup saves a new file exclusively at destination without clobbering existing files.
+// copyRemoteBackup records a new file exclusively at destination without clobbering existing files.
 //
 // O_EXCL is important for conflict and rollback copies because an existing file
 // must never be silently replaced by another backup.
@@ -340,7 +340,7 @@ func copyRemoteBackup(sourceWorkspacePath, targetOutputFilePath string) error {
 	}
 	defer sourceInputFile.Close()
 
-	// Set up a brand-new destination. O_EXCL guarantees that an already-existing backup or
+	// Assign up a brand-new destination. O_EXCL guarantees that an already-existing backup or
 	// conflict copy remains untouched.
 	destinationFileHandle, inputOpenError := os.OpenFile(targetOutputFilePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if inputOpenError != nil {
@@ -369,7 +369,7 @@ func copyRemoteBackup(sourceWorkspacePath, targetOutputFilePath string) error {
 
 // Rabindra Neupane
 // Version schema: Santosh Tripathee. Receiver mapping: Rabindra Neupane.
-// recordReceivedVersion logs an accepted remote revision using the receiver's local version sequence.
+// recordReceivedVersion assigns the next local version number to the accepted peer revision.
 //
 // Remote version numbers are not copied directly into the receiver database.
 // FileSync preserves its own monotonically increasing local version history while
@@ -392,7 +392,7 @@ func (fileSyncApp *App) recordReceivedVersion(metadataWriteTransaction *sql.Tx, 
 			return currentOperationError
 		}
 
-		// Translate incoming chunk hashes into the same ordered Chunk representation used by the
+		// Convert incoming chunk hashes into the same ordered Chunk representation used by the
 		// local version-comparison helper.
 		incomingFileDetails := make([]Chunk, len(proposedFileMetadata.OrderedChunkDigests))
 		for currentChunkIndex, incomingChunkDigest := range proposedFileMetadata.OrderedChunkDigests {
@@ -478,8 +478,8 @@ func (fileSyncApp *App) recordReceivedVersion(metadataWriteTransaction *sql.Tx, 
 }
 
 // Rabindra Neupane
-// preserveIncomingConflict records the received file inside Synced Files Conflict without altering
-// local state.
+// preserveIncomingConflict stores the received file inside Synced Files Conflict without altering
+// the active workspace copy.
 //
 // The received file has already passed transfer and reconstruction verification. This helper
 // preserves that verified version under a content-addressed conflict name while leaving the active
@@ -530,15 +530,15 @@ func (fileSyncApp *App) preserveIncomingConflict(proposedFileMetadata network.Fi
 }
 
 // Rabindra Neupane
-// errVersionChunksDiffer signals a mismatch between stored DB chunk hashes and current chunks.
+// errVersionChunksDiffer indicates that the database and the file disagree on the ordered block digests.
 //
 // A sentinel error lets recordReceivedVersion distinguish an expected content
 // difference from an actual SQLite or query failure.
 var errVersionChunksDiffer = errors.New("version chunk contents differ")
 
 // Rabindra Neupane
-// compareRecordedChunks examines ordered DB chunk hashes for a version against the supplied chunk
-// slice.
+// compareRecordedChunks checks ordered DB chunk hashes for a version against the supplied chunk
+// list.
 //
 // Exact equality requires the same chunk count, contiguous indexes, and matching
 // SHA-256 digest at every position.

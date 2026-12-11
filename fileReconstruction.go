@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-// StoredChunk contains the sequential index and filesystem location of a cached block.
+// StoredChunk includes the sequential index and filesystem location of a cached block.
 //
 // Reconstruction uses the numeric index to restore the original byte order.
 // FilePath identifies the verified local chunk file that will be streamed into
@@ -107,7 +107,7 @@ func (fileSyncApp *App) ReconstructStoredFileContents(workspaceFileName string) 
 // Rabindra Neupane
 // Reconstruction implementation: Nisham Karki
 // Transfer size and hash verification: Rabindra Neupane
-// reconstructStoredFile gathers cached chunks in order, stages a temporary assembly, and atomically installs it.
+// reconstructStoredFile assembles the cached blocks in staging before renaming the result into place.
 //
 // The final destination is never written directly. Chunks are assembled into a
 // temporary file first so incomplete reconstruction cannot overwrite a previous
@@ -149,7 +149,7 @@ func (fileSyncApp *App) reconstructStoredFile(workspaceFileName string, transfer
 	}
 
 	stagedFilePath := stagedOutputFile.Name()
-	// Register cleanup for the staging path so an early return discards the temporary output.
+	// Enroll cleanup for the staging path so an early return discards the temporary output.
 	defer os.Remove(stagedFilePath)
 
 	// Stream every ordered chunk into the staged output. The helper also checks
@@ -180,7 +180,7 @@ func (fileSyncApp *App) reconstructStoredFile(workspaceFileName string, transfer
 	}
 
 	// Reconstruction implementation: Nisham Karki
-	// Publish the completed staged file only after assembly and integrity
+	// Move the staging file into place after assembly and integrity
 	// verification have succeeded.
 	if currentOperationError := replaceVerifiedFile(stagedFilePath, targetEntryPath); currentOperationError != nil {
 		return fmt.Errorf("failed to replace reconstructed file: %w", currentOperationError)
@@ -190,7 +190,7 @@ func (fileSyncApp *App) reconstructStoredFile(workspaceFileName string, transfer
 	return nil
 }
 
-// collectOrderedChunks discovers FileSync chunk files and returns them in numeric index order.
+// collectOrderedChunks retrieves chunk paths ordered by their numeric filename suffix.
 //
 // Chunk filenames cannot be sorted lexically because chunk_10 would otherwise
 // appear before chunk_2. Numeric parsing ensures reconstruction follows the
@@ -204,7 +204,7 @@ func collectOrderedChunks(chunkStorageDirectory string) ([]StoredChunk, error) {
 
 	var orderedFileChunks []StoredChunk
 
-	// Inspect each directory entry and accept only normal FileSync chunk names.
+	// Examine each directory entry and accept only normal FileSync chunk names.
 	for _, currentDirectoryEntry := range currentDirectoryEntries {
 		if currentDirectoryEntry.IsDir() {
 			continue
@@ -276,7 +276,7 @@ func (fileSyncApp *App) writeEmptyReconstructedFile(workspaceFileName string) er
 	return nil
 }
 
-// assembleOrderedChunks streams cached chunks into the reconstruction output in sequence.
+// assembleOrderedChunks copies the block files to the destination in index order.
 //
 // Contiguous numeric indexes are required. A gap indicates that reconstruction
 // is missing part of the original byte stream and must fail immediately.
@@ -309,7 +309,7 @@ func assembleOrderedChunks(destinationFileHandle *os.File, orderedFileChunks []S
 	return nil
 }
 
-// verifyStagedFileMetadata checks a reconstructed staging file against transfer metadata.
+// verifyStagedFileMetadata verifies a reconstructed staging file against transfer metadata.
 //
 // Both size and SHA-256 are checked. Size catches truncation or extra bytes,
 // while the cryptographic digest detects content changes even when the file
@@ -344,7 +344,7 @@ func verifyStagedFileMetadata(stagedFilePath string, proposedFileMetadata *netwo
 }
 
 // Rabindra Neupane
-// replaceVerifiedFile swaps the staged file into place with brief retries for transient Windows locks.
+// replaceVerifiedFile retries the final rename briefly to accommodate temporary file locks on Windows.
 //
 // Some Windows applications hold files briefly after access. Retrying avoids
 // failing an otherwise valid reconstruction because of a short-lived lock.
@@ -368,7 +368,7 @@ func replaceVerifiedFile(verifiedSourcePath, outputDestinationPath string) error
 }
 
 // Rabindra Neupane
-// recoverMissingChunksFromPeers pulls absent or corrupted chunks from online peers based on the active DB version.
+// recoverMissingChunksFromPeers uses the recorded version's chunk digests to request replacements from peer caches.
 //
 // This compatibility recovery path uses SQLite to determine which chunk hashes
 // belong to the file's current version, then requests only the blocks that are

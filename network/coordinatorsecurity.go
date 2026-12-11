@@ -21,31 +21,31 @@ import (
 )
 
 const (
-	// Identify the device claiming to have signed a request.
+	// Determine the device claiming to have signed a request.
 	deviceIDHeader = "X-FileSync-Device-ID"
 
-	// Carry the request time used to check freshness.
+	// Preserve the request time used to check freshness.
 	coordinatorRequestTimestampHeader = "X-FileSync-Timestamp"
 
-	// Carry the unique value used to reject repeated requests.
+	// Preserve the unique value used to reject repeated requests.
 	coordinatorRequestNonceHeader = "X-FileSync-Nonce"
 
-	// Carry the proof that a device signed the request.
+	// Preserve the proof that a device signed the request.
 	coordinatorRequestSignatureHeader = "X-FileSync-Signature"
 
-	// Allow a small difference between the devices' clocks.
+	// Let a small difference between the devices' clocks.
 	requestTimeSkew = 30 * time.Second
 
-	// Keep used nonce values until they can no longer be reused.
+	// Remember seen nonces for their replay protection window.
 	coordinatorRequestNonceLifetime = 2 * time.Minute
 
-	// Cap how long a coordinator pairing code stays active.
+	// Limit how long a coordinator pairing code stays active.
 	defaultDevicePairingLifetime = 2 * time.Minute
 
-	// Tally failures within five minutes of the first attempt.
+	// Count unsuccessful attempts during the five-minute pairing interval.
 	pairingFailureWindow = 5 * time.Minute
 
-	// Block further pairing attempts for five minutes after too many failures.
+	// Pause pairing for five minutes once failures reach the limit.
 	pairingBlockDuration = 5 * time.Minute
 )
 
@@ -71,13 +71,13 @@ type pairingAttempt struct {
 
 // This authentication-body helper was implemented by Rabindra Neupane.
 //
-// readAuthenticationBody loads a bounded request body for signature verification and restores the
-// same bytes so the endpoint can decode them normally afterward.
+// readAuthenticationBody reads a bounded request payload for signature verification and restores the
+// original payload bytes so the route can still decode the body.
 func readAuthenticationBody(
 	httpResponseWriter http.ResponseWriter,
 	incomingHTTPRequest *http.Request,
 ) ([]byte, error) {
-	// Cap authentication requests before reading them into memory.
+	// Limit authentication requests before reading them into memory.
 	incomingHTTPRequest.Body = http.MaxBytesReader(
 		httpResponseWriter,
 		incomingHTTPRequest.Body,
@@ -90,7 +90,7 @@ func readAuthenticationBody(
 		return nil, bodyReadingError
 	}
 
-	// Restore the same bytes so the endpoint can decode the request normally.
+	// Recover the same bytes so the endpoint can decode the request normally.
 	incomingHTTPRequest.Body = io.NopCloser(
 		bytes.NewReader(requestBodyBytes),
 	)
@@ -100,11 +100,11 @@ func readAuthenticationBody(
 
 // This pairing-code generator was implemented by Rabindra Neupane.
 //
-// newPairingCode sets up a cryptographically random six-digit code for a short-lived coordinator
-// pairing window.
+// newPairingCode initializes a cryptographically random six-digit code for a short-lived coordinator
+// pairing session.
 func newPairingCode() (string, error) {
 	/*
-		Read random values until one falls inside the unbiased range.
+		Load random values until one falls inside the unbiased range.
 		This avoids modulo bias when reducing a 32-bit value to six digits.
 	*/
 	var randomSamplingValue [4]byte
@@ -131,8 +131,8 @@ func newPairingCode() (string, error) {
 
 // This request-signature payload builder was implemented by Rabindra Neupane.
 //
-// requestSignaturePayload constructs the exact byte sequence covered by a
-// coordinator HMAC signature.
+// requestSignaturePayload assembles the canonical request data covered by the
+// HMAC used to authenticate coordinator requests.
 func requestSignaturePayload(
 	requestHTTPMethod string,
 	targetRequestURI string,
@@ -140,7 +140,7 @@ func requestSignaturePayload(
 	uniqueRequestNonce string,
 	requestBodyBytes []byte,
 ) []byte {
-	// Hash the body so large JSON requests do not need to be copied into the signature text.
+	// Represent the JSON body in the signed data by its digest.
 	requestBodyDigest := sha256.Sum256(requestBodyBytes)
 
 	return []byte(
@@ -175,7 +175,7 @@ func signCoordinatorRequest(
 		10,
 	)
 
-	// Create a unique nonce so the signed request cannot be replayed later.
+	// Prepare a unique nonce so the signed request cannot be replayed later.
 	uniqueRequestNonce, currentOperationError := newDeviceToken()
 	if currentOperationError != nil {
 		return currentOperationError
@@ -279,7 +279,7 @@ func verifyRequestSignature(
 		)
 	}
 
-	// Reconstruct the expected signature from the received request.
+	// Calculate the HMAC independently from the received request fields.
 	expectedRevisionValue := hmac.New(
 		sha256.New,
 		localSecretBytes,
@@ -383,7 +383,7 @@ func (localDeviceRegistry *DeviceRegistry) authenticateRegisteredRequest(
 		}
 	}
 
-	// Refuse devices explicitly recorded as revoked by the coordinator.
+	// Reject devices explicitly recorded as revoked by the coordinator.
 	var isDeviceRevoked int
 
 	if currentOperationError :=
@@ -401,7 +401,7 @@ func (localDeviceRegistry *DeviceRegistry) authenticateRegisteredRequest(
 	}
 
 	/*
-		Load the device-specific registration secret. A missing registration is
+		Read the device-specific registration secret. A missing registration is
 		treated as revoked rather than allowing an unknown identity to continue.
 	*/
 	var deviceRegistrationKey string
@@ -462,12 +462,12 @@ func (localDeviceRegistry *DeviceRegistry) authenticateRegisteredRequest(
 // This pairing-code comparison helper was implemented by Rabindra Neupane.
 //
 // pairingCodeMatches requires exactly six digits and compares the two code
-// strings without data-dependent timing shortcuts.
+// strings using a constant-time comparison.
 func pairingCodeMatches(
 	submittedPairingCode string,
 	activePairingCode string,
 ) bool {
-	// Require six digits before comparing both values in constant time.
+	// Expect six digits before comparing both values in constant time.
 	if len(submittedPairingCode) != 6 ||
 		len(activePairingCode) != 6 {
 
@@ -572,7 +572,7 @@ func (localDeviceRegistry *DeviceRegistry) StartDevicePairingWindow() (
 	PairingStatus,
 	error,
 ) {
-	// Set up the code before locking shared coordinator state.
+	// Assign up the code before locking shared coordinator state.
 	devicePairingCode,
 		pairingCodeGenerationError :=
 		newPairingCode()
@@ -697,8 +697,8 @@ func (localDeviceRegistry *DeviceRegistry) RevokeRegisteredPeerDevice(
 	}
 
 	/*
-		Delete the registration, associated chunk locations, and insert the
-		revocation record in one database transaction.
+		Remove the registration, associated chunk locations, and insert the
+		revocation row within the same transaction.
 	*/
 	chunkInventoryTransaction,
 		transactionStartError :=
